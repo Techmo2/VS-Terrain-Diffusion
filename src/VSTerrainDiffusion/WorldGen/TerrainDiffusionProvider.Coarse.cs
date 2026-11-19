@@ -215,6 +215,81 @@ public sealed partial class TerrainDiffusionProvider
         }
     }
 
+    /// <summary>
+    /// The coarse cell a block column lies in (the one whose centre is nearest on both axes): row
+    /// <paramref name="i"/> along Z, column <paramref name="j"/> along X, as <see cref="CoarseCellAt"/> and
+    /// <see cref="CoarseRegion"/> index them.
+    /// </summary>
+    public void CoarseIndexAt(double blockX, double blockZ, out int i, out int j)
+    {
+        CoarseCellAt(blockX, blockZ, out int i0, out int j0, out float fi, out float fj);
+        i = fi < 0.5f ? i0 : i0 + 1;
+        j = fj < 0.5f ? j0 : j0 + 1;
+    }
+
+    /// <summary>The block column at the centre of coarse cell (<paramref name="i"/>, <paramref name="j"/>).</summary>
+    public (double X, double Z) CoarseCellCentre(int i, int j)
+    {
+        int scale = Math.Max(1, _settings.Scale), cells = CoarseCellNativePixels;
+        return (_settings.OriginBlockX + scale * ((j + 0.5) * cells - 0.5),
+                _settings.OriginBlockZ + scale * ((i + 0.5) * cells - 0.5));
+    }
+
+    /// <summary>
+    /// The first block (west, north) of coarse cell (<paramref name="i"/>, <paramref name="j"/>)'s box: the
+    /// blocks nearer its centre than any other's, <see cref="CoarseCellBlocks"/> square. The boxes tile the
+    /// world, each <see cref="CoarseCellBlocks"/> on from the last.
+    /// </summary>
+    public (int X, int Z) CoarseCellBox(int i, int j)
+    {
+        double half = 0.5 * Math.Max(1, _settings.Scale);
+        return ((int)Math.Ceiling(_settings.OriginBlockX + (double)CoarseCellBlocks * j - half),
+                (int)Math.Ceiling(_settings.OriginBlockZ + (double)CoarseCellBlocks * i - half));
+    }
+
+    /// <summary>The coarse cell whose box (<see cref="CoarseCellBox"/>) holds a block column.</summary>
+    public (int I, int J) CoarseCellOfBlock(int blockX, int blockZ)
+    {
+        double half = 0.5 * Math.Max(1, _settings.Scale), size = CoarseCellBlocks;
+        return ((int)Math.Floor((blockZ - _settings.OriginBlockZ + half) / size),
+                (int)Math.Floor((blockX - _settings.OriginBlockX + half) / size));
+    }
+
+    /// <summary>
+    /// The coarse model over a square of <paramref name="size"/>² coarse cells from (<paramref name="i0"/>,
+    /// <paramref name="j0"/>), row-major, in real units: elevation in metres (sea at or below 0), annual
+    /// precipitation in mm and mean annual temperature in °C. Computes the coarse windows it needs (under the
+    /// scheduler). False if the coarse stage failed or a cell came out empty.
+    /// </summary>
+    public bool CoarseRegion(int i0, int j0, int size, float[] elevationM, float[] precipitationMm, float[] temperatureC)
+    {
+        int cells = size * size, weightBase = _pipeline.CoarseSpec.WeightChannel * cells;
+        float[] data;
+        _scheduler.Enter();
+        try
+        {
+            data = _pipeline.GetCoarseSlice(i0, j0, i0 + size, j0 + size).Data;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            _scheduler.Exit();
+        }
+        for (int k = 0; k < cells; k++)
+        {
+            float weight = data[weightBase + k];
+            if (weight <= 1e-6f) return false;
+            float root = data[CoarseChannel.Elevation * cells + k] / weight;
+            elevationM[k] = Math.Sign(root) * root * root;
+            precipitationMm[k] = data[CoarseChannel.Precipitation * cells + k] / weight;
+            temperatureC[k] = data[CoarseChannel.Temperature * cells + k] / weight;
+        }
+        return true;
+    }
+
     /// <summary>Edge of one coarse cell in blocks: 512 at the default scale.</summary>
     public int CoarseCellBlocks => Math.Max(1, _settings.Scale) * CoarseCellNativePixels;
 

@@ -26,7 +26,7 @@ namespace TerrainDiffusion.Water.Meander;
 /// <para>Where the relief is over <c>FreeReliefRatio × ReliefScaleMetres</c>, or the ground is flat, a cell
 /// has no heading and keeps plain steepest descent. Elsewhere the heading also removes the 0°/45° bias of
 /// steepest descent on an even grade (the dither keeps any angle on average). The swing is bounded by the
-/// strictly-downhill rule of <see cref="Routing.FlowDirectionSolver"/>, so a river never turns back uphill, and
+/// strictly-downhill rule of <see cref="Routing.TileFlowInputs"/>, so a river never turns back uphill, and
 /// a valley narrower than its meanders keeps it straight on its own.</para>
 /// <para>A cell's heading depends only on its world position and the fill within <see cref="PaddingFor"/>
 /// cells of its tile, so it is the same whatever order the world's tiles arrive in.</para>
@@ -80,6 +80,26 @@ public sealed class MeanderField
 
     /// <summary>The waves and the sinuosity table.</summary>
     public MeanderTables Tables { get; }
+
+    /// <summary>Whether a river's meander wavelength grows with its drainage area
+    /// (<see cref="MeanderSettings.WavelengthGrowthAreaKm2"/>): then the direction of a cell that aims depends
+    /// on its discharge.</summary>
+    public bool WavelengthGrows => settings.WavelengthGrows;
+
+    /// <summary>Whether each river bends on its own (<see cref="MeanderSettings.FollowsRiver"/>, see
+    /// <see cref="RiverPhase"/>).</summary>
+    public bool FollowsRiver => settings.FollowsRiver;
+
+    /// <summary>Whether a meandering cell's direction depends on what flows into it
+    /// (<see cref="MeanderSettings.DirectionsFollowFlow"/>).</summary>
+    public bool DirectionsFollowFlow => settings.DirectionsFollowFlow;
+
+    /// <summary>The meander wavelength, in cells, of a cell draining <paramref name="dischargeCells"/> cells
+    /// (<see cref="WavelengthScale"/> times the base one).</summary>
+    /// <param name="dischargeCells">The cell's discharge, in upstream cells.</param>
+    /// <returns>The wavelength, cells.</returns>
+    public double WavelengthCells(double dischargeCells) =>
+        settings.WavelengthMetres * WavelengthScale(dischargeCells) / cellSizeMetres;
 
     /// <summary>Cells of fill needed around a tile of <paramref name="tileSize"/> to work out its headings: four
     /// relief scales plus two, at most one tile.</summary>
@@ -140,22 +160,86 @@ public sealed class MeanderField
                 double target = 1.0 + excess / (1.0 + slopeTerm * slopeTerm) / (1.0 + reliefTerm * reliefTerm);
                 output.Sinuosity[i] = target;
                 output.Dither[i] = CellHash.UnitInterval(wr, wc, Seed);
+                output.Field[i] = workspace.Field[i];
                 if (relief > freeRelief)
                 {
                     output.Heading[i] = double.NaN;           // held in: steepest descent
                     output.Swing[i] = double.NaN;
+                    output.SwingAmplitude[i] = double.NaN;
+                    output.Downhill[i] = double.NaN;
                     continue;
                 }
-                double swing = Tables.SwingFor(target) * workspace.Field[i];
+                double amplitude = Tables.SwingFor(target);
+                double swing = amplitude * workspace.Field[i];
+                output.SwingAmplitude[i] = amplitude;
                 output.Swing[i] = swing;
-                // flat: steepest descent here; FlowDirectionSolver turns its way across the flat by the swing
-                output.Heading[i] = slope <= FlatGradient ? double.NaN : Math.Atan2(-gy, -gx) + swing;
+                // flat: steepest descent here; the flow turns its way across the flat by the swing
+                double downhill = slope <= FlatGradient ? double.NaN : Math.Atan2(-gy, -gx);
+                output.Downhill[i] = downhill;
+                output.Heading[i] = slope <= FlatGradient ? double.NaN : downhill + swing;
             }
         }
     }
 
     /// <summary>
-    /// The swing field at the tile's cells (<see cref="MeanderTables.FieldAt"/>), with each wave split by angle
+    /// How much longer than <see cref="MeanderSettings.WavelengthMetres"/> the meanders of a cell draining
+    /// <paramref name="dischargeCells"/> cells are: <c>√(A / WavelengthGrowthAreaKm2)</c> for its drainage area
+    /// A, from 1 up to <c>MaxWavelengthMetres / WavelengthMetres</c> (see
+    /// <see cref="MeanderSettings.WavelengthGrowthAreaKm2"/>). 1 when the wavelength does not grow.
+    /// </summary>
+    /// <param name="dischargeCells">The cell's discharge, in upstream cells.</param>
+    /// <returns>The wavelength scale, at least 1.</returns>
+    public double WavelengthScale(double dischargeCells)
+    {
+        if (!settings.WavelengthGrows)
+        {
+            return 1.0;
+        }
+        double areaKm2 = dischargeCells * cellSizeMetres * cellSizeMetres * 1e-6;
+        if (!(areaKm2 > settings.WavelengthGrowthAreaKm2))
+        {
+            return 1.0;
+        }
+        return Math.Min(Math.Sqrt(areaKm2 / settings.WavelengthGrowthAreaKm2), settings.MaxWavelengthMetres / settings.WavelengthMetres);
+    }
+
+    /// <summary>
+    /// The swing field at a world cell, at <paramref name="scale"/> times its wavelength.
+    /// </summary>
+    /// <remarks>
+    /// Octave <c>j</c> is the field at <c>2^j</c> times the wavelength, the same waves magnified
+    /// (<see cref="MeanderTables.FieldAt(double, double, double)"/>), so every octave has the field's own
+    /// statistics. A scale between octaves blends the two either side by its fraction <c>t</c> of the octave,
+    /// <c>((1 − t) n_j + t n_(j+1)) / √((1 − t)² + t²)</c>, which keeps the spread of a single field, then clips as
+    /// the field is clipped. At scale 1 it is <paramref name="field0"/> exactly, so the wavelength changes
+    /// smoothly with a river's size and not at all below <see cref="MeanderSettings.WavelengthGrowthAreaKm2"/>.
+    /// </remarks>
+    /// <param name="worldRow">World row of the cell.</param>
+    /// <param name="worldColumn">World column of the cell.</param>
+    /// <param name="scale">Wavelength scale (<see cref="WavelengthScale"/>), at least 1.</param>
+    /// <param name="field0">The field at the cell at scale 1 (<see cref="MeanderHeadings.Field"/>).</param>
+    /// <returns>The field, about unit spread, within ±<see cref="MeanderTables.FieldClip"/>.</returns>
+    public double FieldAt(long worldRow, long worldColumn, double scale, double field0)
+    {
+        if (!(scale > 1.0))
+        {
+            return field0;
+        }
+        double octave = Math.Log2(scale);
+        int lower = (int)Math.Floor(octave);
+        double t = octave - lower;
+        double below = lower == 0 ? field0 : Tables.FieldAt(worldRow, worldColumn, Math.ScaleB(1.0, -lower));
+        if (t == 0.0)
+        {
+            return below;
+        }
+        double above = Tables.FieldAt(worldRow, worldColumn, Math.ScaleB(1.0, -(lower + 1)));
+        double blended = ((1.0 - t) * below + t * above) / Math.Sqrt((1.0 - t) * (1.0 - t) + t * t);
+        return Math.Clamp(blended, -MeanderTables.FieldClip, MeanderTables.FieldClip);
+    }
+
+    /// <summary>
+    /// The swing field at the tile's cells (<see cref="MeanderTables.FieldAt(double, double)"/>), with each wave split by angle
     /// addition, <c>sin(a + b) = sin a cos b + cos a sin b</c>, into a row part and a column part computed once per
     /// row and column: two multiplications per wave and cell instead of a sine. Agrees with the direct sum to
     /// rounding (about 1e-15 relative near the origin, growing with the angle far out).
@@ -284,6 +368,9 @@ public sealed class MeanderHeadings
         Dither = new double[tileSize * tileSize];
         Sinuosity = new double[tileSize * tileSize];
         Swing = new double[tileSize * tileSize];
+        Downhill = new double[tileSize * tileSize];
+        SwingAmplitude = new double[tileSize * tileSize];
+        Field = new double[tileSize * tileSize];
     }
 
     /// <summary>Tile side in cells.</summary>
@@ -303,6 +390,18 @@ public sealed class MeanderHeadings
     /// NaN where the relief holds the river in. A cell on a slope already has it in <see cref="Heading"/>; a cell
     /// of a flat adds it to its way across the flat.</summary>
     public double[] Swing { get; }
+
+    /// <summary>Straight downhill, radians (<c>atan2</c> of the falling gradient); NaN where the cell keeps
+    /// steepest descent (held in, or flat ground). <see cref="Heading"/> is this plus <see cref="Swing"/>.</summary>
+    public double[] Downhill { get; }
+
+    /// <summary>Swing amplitude for the target sinuosity, radians; NaN where the relief holds the river in.
+    /// <see cref="Swing"/> is this times <see cref="Field"/>.</summary>
+    public double[] SwingAmplitude { get; }
+
+    /// <summary>The swing field at the cell at its base wavelength (see
+    /// <see cref="MeanderField.FieldAt(long, long, double, double)"/> for longer ones).</summary>
+    public double[] Field { get; }
 }
 
 /// <summary>Scratch memory for <see cref="MeanderField.ComputeHeadings"/>, reused between tiles. Not thread

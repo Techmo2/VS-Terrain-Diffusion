@@ -86,14 +86,49 @@ public static partial class RiversCompat
 
         try
         {
-            object sample = _sampleRiver.Invoke(null, new[] { worldX, worldZ, parts[1], parts[0] });
-            return sample == null ? null : new Sample(_riverDistance(sample), _bankFactor(sample));
+            return _sampleRiver(worldX, worldZ, parts[1], parts[0]);
         }
         catch (Exception)
         {
             return null;
         }
     }
+
+    /// <summary>
+    /// The river network over one chunk, asked without generating it: the same samples
+    /// <see cref="SamplesForChunk"/> takes, without the flow data that call writes into the chunk.
+    /// </summary>
+    /// <remarks>
+    /// Rivers samples a chunk against the segments its region keeps near it. With none, every column
+    /// keeps <c>RiverSample</c>'s default distance of 5000 blocks, far outside any valley, so such a
+    /// chunk is answered with false and no column is sampled. Safe from any thread: Rivers builds its
+    /// regions behind a thread-safe cache.
+    /// </remarks>
+    /// <param name="chunkX">The chunk's X, in chunks.</param>
+    /// <param name="chunkZ">The chunk's Z, in chunks.</param>
+    /// <param name="into">Receives 1024 samples, indexed z * 32 + x; meaningless when false.</param>
+    /// <returns>True when a river is near enough to sample; false when none is or the network cannot say.</returns>
+    public static bool TrySampleChunk(int chunkX, int chunkZ, Sample[] into)
+    {
+        if (ChunkContext(chunkX, chunkZ) is not object[] { Length: 2 } parts) return false;
+        if (parts[1] is Array { Length: 0 }) return false;
+
+        int x0 = chunkX * ChunkBlocks, z0 = chunkZ * ChunkBlocks;
+        try
+        {
+            for (int z = 0; z < ChunkBlocks; z++)
+            for (int x = 0; x < ChunkBlocks; x++)
+                into[z * ChunkBlocks + x] = _sampleRiver(x0 + x, z0 + z, parts[1], parts[0]);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Blocks per chunk edge.</summary>
+    private const int ChunkBlocks = 32;
 
     /// <summary>Whether the river network can be asked about ground no chunk has been made for.</summary>
     public static bool CanSampleNetwork =>
@@ -136,8 +171,7 @@ public static partial class RiversCompat
 
         try
         {
-            object sample = _sampleRiver.Invoke(null, new[] { worldX, worldZ, parts[1], parts[0] });
-            return sample == null ? -1.0 : _riverDistance(sample);
+            return _sampleRiver(worldX, worldZ, parts[1], parts[0]).Distance;
         }
         catch (Exception)
         {

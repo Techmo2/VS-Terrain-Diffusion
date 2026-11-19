@@ -14,21 +14,15 @@ namespace TerrainDiffusion.Water.Grid;
 /// </code>
 /// Rows grow along world Z and columns along world X, the same as every array in this library. A heading is an
 /// angle <c>atan2(rowStep, columnStep)</c> in radians: 0 points along +X (code 4), π/2 along +Z (code 6).
-/// Two further codes mark cells whose water goes nowhere: <see cref="Sink"/> and <see cref="Escape"/>.
+/// One further code, <see cref="Sink"/>, marks the sea, where water ends.
 /// </remarks>
 public static class D8
 {
     /// <summary>Number of neighbours of a cell.</summary>
     public const int NeighbourCount = 8;
 
-    /// <summary>Direction code of a cell where water ends: the sea, or a lake with no outlet.</summary>
+    /// <summary>Direction code of a cell where water ends: the sea (every lake drains, so no land cell).</summary>
     public const sbyte Sink = 8;
-
-    /// <summary>
-    /// Direction code of a cell whose flat (a lake surface) runs out of the window it was routed in. Only seen
-    /// while routing: a tile that still has such cells after the widest window turns them into <see cref="Sink"/>.
-    /// </summary>
-    public const sbyte Escape = 9;
 
     /// <summary>Marker of a cell not decided yet while directions are being worked out.</summary>
     internal const sbyte Undecided = -1;
@@ -57,8 +51,13 @@ public static class D8
     /// <summary>Heading (radians, <c>atan2(rowStep, columnStep)</c>) of each direction code 0-7.</summary>
     public static ReadOnlySpan<double> Heading => Headings;
 
-    /// <summary>Whether <paramref name="code"/> names a neighbour (0-7) rather than <see cref="Sink"/> or
-    /// <see cref="Escape"/>.</summary>
+    /// <summary>The code of the step back: from the neighbour <paramref name="code"/> names to the cell
+    /// (codes are symmetric about 3.5).</summary>
+    /// <param name="code">A direction code 0-7.</param>
+    /// <returns>The opposite code.</returns>
+    public static int Opposite(int code) => NeighbourCount - 1 - code;
+
+    /// <summary>Whether <paramref name="code"/> names a neighbour (0-7) rather than <see cref="Sink"/>.</summary>
     /// <param name="code">A direction code.</param>
     /// <returns>True for a step to a neighbour.</returns>
     public static bool IsStep(int code) => (uint)code < NeighbourCount;

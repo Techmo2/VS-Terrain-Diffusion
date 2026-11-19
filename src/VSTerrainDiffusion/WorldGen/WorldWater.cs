@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
-using TerrainDiffusion.Water;
+using TerrainDiffusion.Water.Valleys;
 using Vintagestory.API.Common;
 using PlayerDistance = System.Func<int, int, long>;
 using VSTerrainDiffusion.Core;
@@ -12,91 +12,50 @@ using static VSTerrainDiffusion.Core.IntMath;
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// Lakes and rivers for the world (TerrainDiffusion.Water's <see cref="RiverGraph"/>), solved on
-/// 256-block water tiles whatever size the terrain tiles are, and handed to the terrain pass chunk by
-/// chunk once final.
-///
-/// Terrain tiles feed the graph in the background as they are generated. A chunk whose water is not
-/// final yet (<see cref="Settle"/>) adds the tiles its water is waiting on, nearest first, generating
-/// them if need be. Released chunks are copied out into <see cref="ChunkWater"/>, which the terrain
-/// pass reads without touching the graph. The water depends only on the terrain and the world's water
-/// settings, never on the order tiles came in, so tiles far from every player can be forgotten and
-/// added again later with the same result.
-///
-/// Every call into the graph holds <see cref="_graphLock"/>; nothing that may run the model does.
+/// Lakes and rivers for the world, worked out one <em>box</em> at a time (a box is one coarse cell's square of
+/// blocks, 512 at the default scale) by TerrainDiffusion.Water's <see cref="ValleyRivers"/>, and handed to the
+/// terrain pass chunk by chunk.
 /// </summary>
+/// <remarks>
+/// <para><b>Coarse order, fine valleys.</b> A flood from the sea over the coarse model's grid
+/// (<see cref="CoarseOrder"/>) says which way the large rivers (trunks) may pass from box to box and how much
+/// they carry. Inside a box the fine terrain decides everything: valley streams follow its own valleys, and a
+/// trunk follows the largest of them out. So rivers always reach the sea and only widen on the way, yet run
+/// where the model's valleys are.</para>
+/// <para><b>What a chunk waits for.</b> A box's water comes from its own terrain and that of the boxes around it
+/// (<see cref="ValleyRiverSettings.Reach"/>) and nothing further, so a chunk never waits for a watershed: only
+/// for the terrain tiles of those boxes, which <see cref="Settle"/> generates if need be. A box's water is the
+/// same whenever and in whatever order it is worked out, so boxes far from every player are dropped and solved
+/// again if they are ever needed.</para>
+/// <para><b>Locks.</b> One box is solved at a time, under <see cref="_solveGate"/>. Solved boxes are read without
+/// it.</para>
+/// </remarks>
 public sealed partial class WorldWater : IDisposable
 {
-    /// <summary>Edge of a water tile, in blocks, whatever size the terrain tiles are.</summary>
-    public const int TileBlocks = 256;
-
     /// <summary>Edge of a chunk, in blocks.</summary>
     private const int ChunkBlocks = 32;
 
-    /// <summary>Chunks along a water tile's edge.</summary>
-    private const int ChunksPerTile = TileBlocks / ChunkBlocks;
-
-    /// <summary>Cells (columns) in a water tile.</summary>
-    private const int Cells = TileBlocks * TileBlocks;
-
-    /// <summary>Most tiles the background thread adds in one call (the lock is held that long).</summary>
-    private const int BackgroundBatch = 16;
-
-    /// <summary>Most already-available tiles a waiting chunk adds in one call.</summary>
-    private const int SettleBatch = 32;
-
-    /// <summary>Memory the held tiles may use before far ones are forgotten.</summary>
-    private const long BudgetBytes = 512L * 1024 * 1024;
-
-    /// <summary>Tiles within this many tiles of a player are never forgotten.</summary>
-    private const int KeepTilesNearPlayers = 4;
-
     /// <summary>
-    /// Nor are the tiles of the last this many arrivals, so a tile a waiting chunk just added back is
-    /// not forgotten again before the chunk is released.
+    /// How many boxes out a box's water reads: 1, the box and its four neighbours (the fine terrain of 5 boxes).
+    /// Reading 2 out lets each box pick its trunk's way out with its neighbours in view, for slightly fewer deep
+    /// cuts at more than twice the terrain.
     /// </summary>
-    private const int KeepRecentArrivals = 128;
+    private const int BoxReach = 1;
 
-    /// <summary>Released chunks kept before those far from every player are dropped (they can be copied out again).</summary>
-    private const int MaxStoredChunks = 65_536;
+    /// <summary>Solved boxes kept before those far from every player are dropped (they can be solved again).</summary>
+    private const int MaxSolvedBoxes = 192;
 
-    /// <summary>Stored chunks within this many blocks of a player are never dropped.</summary>
-    private const long KeepChunksNearPlayersBlocks = 2048;
+    /// <summary>Solved boxes within this many blocks of a player are never dropped.</summary>
+    private const long KeepBoxesNearPlayersBlocks = 4096;
 
-    /// <summary>Tiles waiting for the water above which pregeneration pauses.</summary>
-    public const int PregenBacklogLimit = 24;
+    /// <summary>Boxes whose floods the solver keeps before those far from the last solve are dropped.</summary>
+    private const int MaxSolverBoxes = 48;
 
-    /// <summary>
-    /// Width in metres of the largest lake fill window from water version 2: the library's default 7 x 7
-    /// tiles at the 15 m cells it was tuned on.
-    /// </summary>
-    private const double FillReachMeters = (2 * RiverGraphSettings.DefaultMaxFillRadius + 1) * TileBlocks * 15.0;
+    /// <summary>Boxes around the last one solved whose floods the solver keeps when it drops the rest.</summary>
+    private const int KeepSolverBoxes = 3;
 
-    /// <summary>The most rings of tiles the library lets a lake fill grow to.</summary>
-    private const int LibraryMaxFillRadius = 8;
-
-    /// <summary>
-    /// The most rings of tiles a lake fill may grow to before a lake still decided by the window edge is
-    /// cut off at a tile seam.
-    /// </summary>
-    /// <remarks>
-    /// A lake spans more cells at a finer resolution, so from water version 2 the window keeps the same
-    /// width in metres as the library's default at 15 m: 3 rings at 15 m and coarser, 5 at 10 m, 7 at
-    /// 7.5 m, and the library's limit of 8 at 6 m and finer. Version 1 always used the default, 3.
-    /// Widening only happens for the tiles a lake needs it for.
-    /// </remarks>
-    /// <param name="waterVersion">The world's water version.</param>
-    /// <param name="metersPerBlock">Horizontal metres per block.</param>
-    /// <returns>Rings of tiles around the tile, 3 to 8.</returns>
-    public static int FillRadius(int waterVersion, float metersPerBlock)
-    {
-        if (waterVersion < 2 || metersPerBlock <= 0f) return RiverGraphSettings.DefaultMaxFillRadius;
-
-        // Tiles across the window, rounded up to an odd count centred on the tile.
-        double tilesAcross = FillReachMeters / (TileBlocks * (double)metersPerBlock);
-        int radius = (int)Math.Ceiling((tilesAcross - 1.0) / 2.0 - 1e-9);
-        return Math.Clamp(radius, RiverGraphSettings.DefaultMaxFillRadius, LibraryMaxFillRadius);
-    }
+    /// <summary>Drainage, km², from which a trunk river is drawn (at typical runoff).</summary>
+    public const double TrunkAreaKm2 = 25.0;
 
     /// <summary>The world's terrain.</summary>
     private readonly TerrainDiffusionProvider _provider;
@@ -113,69 +72,61 @@ public sealed partial class WorldWater : IDisposable
     /// <summary>Edge of a terrain tile, in blocks.</summary>
     private readonly int _terrainTile;
 
+    /// <summary>Edge of a box, in blocks: one coarse cell.</summary>
+    private readonly int _box;
+
     /// <summary>The world's sea level, as a block Y.</summary>
     private readonly int _seaLevel;
 
-    /// <summary>Discharge, in cells, from which a cell carries a river; 0 for no rivers.</summary>
-    private readonly double _riverThreshold;
+    /// <summary>Local drainage, in cells, from which a valley stream is drawn; 0 for no rivers.</summary>
+    private readonly double _streamCells;
 
     /// <summary>The world's river width multiplier.</summary>
     private readonly float _riverWidth;
 
-    /// <summary>Lakes stand this many blocks below their spill; what they leave dry is wetland.</summary>
-    private readonly int _wetlandDepth;
+    /// <summary>Width and depth factors applied to rivers after routing (<see cref="RiverGeometry.HumanScale"/>).</summary>
+    private readonly (double Horizontal, double Vertical) _humanScale;
 
     /// <summary>
-    /// The lake and river solver, over every held water tile. Only touched under <see cref="_graphLock"/>.
+    /// Lowers the heights the water is worked out on into Rivers' valleys when Rivers cuts them
+    /// (<see cref="UsesRiverValleys"/>); null otherwise, when the water sees the model's own heights.
     /// </summary>
-    private readonly RiverGraph _graph;
+    private readonly RiverValleyGround _valleys;
 
-    /// <summary>Guards <see cref="_graph"/> and <see cref="_runoff"/>.</summary>
-    private readonly object _graphLock = new();
+    /// <summary>The coarse order; null without rivers, when no box has a trunk.</summary>
+    private readonly CoarseOrder _coarse;
 
-    /// <summary>Runoff (mm/yr) per cell of every held tile, for river geometry. Under the lock.</summary>
-    private readonly Dictionary<TileCoord, float[]> _runoff = new();
+    /// <summary>The box solver. Only touched under <see cref="_solveGate"/>.</summary>
+    private readonly ValleyRivers _solver;
 
-    /// <summary>Released chunks' water, by <see cref="ChunkKey"/>.</summary>
-    private readonly ConcurrentDictionary<long, ChunkWater> _chunks = new();
+    /// <summary>Serialises solves: guards <see cref="_solver"/> and <see cref="_inputs"/>.</summary>
+    private readonly object _solveGate = new();
 
-    /// <summary>How many chunks <see cref="_chunks"/> holds.</summary>
-    private int _storedChunks;
+    /// <summary>Heights and runoff of the boxes the solver holds. Under <see cref="_solveGate"/>.</summary>
+    private readonly Dictionary<BoxCoord, BoxInput> _inputs = new();
 
-    /// <summary>Terrain tiles queued for the water thread.</summary>
-    private readonly BlockingCollection<TerrainTile> _arrivals = new();
+    /// <summary>Solved boxes' water.</summary>
+    private readonly ConcurrentDictionary<BoxCoord, BoxWater> _boxes = new();
 
-    /// <summary>The water thread.</summary>
-    private readonly Thread _thread;
-
-    /// <summary>Set once background feeding stops.</summary>
+    /// <summary>Set once the world is closing: chunks stop being settled.</summary>
     private volatile bool _stopping;
 
-    /// <summary>Tiles the water thread has taken but not finished.</summary>
-    private int _inFlight;
+    /// <summary>Boxes solved, for <see cref="Describe"/>.</summary>
+    private long _boxesSolved;
 
-    /// <summary>Water tiles added for waiting chunks, for <see cref="Describe"/>.</summary>
-    private long _tilesForChunks;
+    /// <summary>Stopwatch ticks spent solving boxes (terrain generation not counted), for <see cref="Describe"/>.</summary>
+    private long _solveTicks;
 
-    /// <summary>Stopwatch ticks chunks spent waiting, for <see cref="Describe"/>.</summary>
+    /// <summary>Stopwatch ticks chunks spent waiting for their boxes, terrain generation included.</summary>
     private long _chunkWaitTicks;
 
-    /// <summary>Water tiles forgotten to stay within budget.</summary>
-    private long _tilesForgotten;
+    /// <summary>Solved boxes dropped to stay within <see cref="MaxSolvedBoxes"/>.</summary>
+    private long _boxesDropped;
 
-    /// <summary>Chunks released a second time.</summary>
-    private long _releasedTwice;
-
-    /// <summary>Chunks released a second time with different water; should stay 0.</summary>
-    private long _mismatches;
-
-    /// <summary>Batches the water thread failed to add.</summary>
-    private long _backgroundFailures;
-
-    /// <summary>Creates the world's water and starts feeding it from generated terrain.</summary>
+    /// <summary>Creates the world's water.</summary>
     /// <param name="provider">The world's terrain.</param>
     /// <param name="settings">The world's settings.</param>
-    /// <param name="seed">The world seed, for meanders.</param>
+    /// <param name="seed">The world seed, for the wandering of trunks across open ground.</param>
     /// <param name="rivers">False when another mod supplies the rivers.</param>
     /// <param name="distanceToPlayers">Distance in blocks from a position to the nearest player.</param>
     /// <param name="logger">The server log.</param>
@@ -187,112 +138,88 @@ public sealed partial class WorldWater : IDisposable
         _logger = logger;
         _distanceToPlayers = distanceToPlayers;
         _terrainTile = provider.TileSize;
+        _box = provider.CoarseCellBlocks;
         _seaLevel = settings.SeaLevel;
         RiverMode = rivers ? settings.RiverMode : RiverMode.Off;
-        // The stricter of the mode's threshold and the trim, a share of the peak (the cap).
-        _riverThreshold = RiverMode == RiverMode.Off
-            ? 0.0
-            : Math.Max(RiverGeometry.ThresholdCells(RiverMode), settings.RiverTrim * RiverGraphSettings.DefaultDischargeCap);
+        _streamCells = RiverGeometry.ThresholdCells(RiverMode, settings);
         _riverWidth = settings.RiverWidth;
-        _wetlandDepth = settings.WetlandDepth;
+        _humanScale = RiverGeometry.HumanScale(settings);
+        _valleys = UsesRiverValleys ? new RiverValleyGround(provider, settings) : null;
 
-        Settings = new RiverGraphSettings
+        double metres = settings.MetersPerBlock, cellKm2 = metres * metres / 1e6;
+        TrunkCells = TrunkAreaKm2 / cellKm2;
+        ICoarseOrder order = NoTrunks.Instance;
+        if (HasRivers)
         {
-            TileSize = TileBlocks,
-            ChunksPerTileSide = ChunksPerTile,
-            CellSizeMetres = settings.MetersPerBlock,
-            Seed = seed,
-            LakeCells = TileBlocks * TileBlocks,
-            FillMargin = null,
-            MaxFillRadius = FillRadius(settings.WaterVersion, settings.MetersPerBlock),
-            FlatGroundWeight = RiverGraphSettings.DefaultFlatGroundWeight,
-            DischargeCap = RiverGraphSettings.DefaultDischargeCap,
-            Meander = settings.MeanderSinuosity <= 1f ? null : new MeanderSettings
-            {
-                MaxSinuosity = settings.MeanderSinuosity,
-                WavelengthMetres = settings.MeanderWavelengthMeters,
-                SlopeScale = settings.MeanderSlope,
-                ReliefScaleMetres = settings.MeanderReliefMeters,
-                ConfinementMetres = settings.MeanderConfinementMeters,
-                FreeReliefRatio = settings.MeanderFreeRelief,
-                WaveCount = 9
-            },
-            MaxDegreeOfParallelism = settings.WaterThreads > 0
-                ? settings.WaterThreads
-                : RiverGraphSettings.DefaultMaxDegreeOfParallelism
-        };
-        _graph = new RiverGraph(Settings);
+            _coarse = new CoarseOrder(provider, settings, RiverGeometry.WidestAreaCells(settings, settings.RiverWidth), logger);
+            order = _coarse;
+        }
 
-        _provider.TileGenerated += OnTileGenerated;
-        _thread = new Thread(Run) { IsBackground = true, Name = "TerrainDiffusion water" };
-        _thread.Start();
+        // The solver's distances were tuned on 30 m cells; they are kept the same on the ground at any scale
+        double perLabCell = LabCellMetres / metres;
+        Solver = new ValleyRiverSettings
+        {
+            Size = _box,
+            // Without rivers no stream is ever drawn, and the boxes' own lakes are all the water there is
+            StreamCells = HasRivers ? (float)_streamCells : float.MaxValue,
+            TrunkCells = TrunkCells,
+            ClimbCost = (float)(4.0 * perLabCell),
+            WanderCells = Math.Max(2, (int)Math.Round(12.0 * perLabCell)),
+            Seed = seed,
+            Reach = BoxReach,
+            Carve = new CarveSettings
+            {
+                CellMetres = (float)metres,
+                MinReach = (float)(4.0 * perLabCell),
+                MaxReach = (float)(48.0 * perLabCell),
+            },
+        };
+        _solver = new ValleyRivers(BoxHeights, order, Solver);
     }
 
-    /// <summary>The river graph's settings, derived from the world's.</summary>
-    public RiverGraphSettings Settings { get; }
+    /// <summary>Cell size, metres, the solver's distances were tuned at.</summary>
+    private const double LabCellMetres = 30.0;
+
+    /// <summary>
+    /// Whether lakes are worked out on the ground Rivers' valleys leave: when Rivers cuts its valleys into
+    /// this world and its network can be asked about ground not yet generated.
+    /// </summary>
+    public static bool UsesRiverValleys => RiversCompat.Installed && RiversCompat.CanSampleNetwork;
+
+    /// <summary>The box solver's settings, derived from the world's.</summary>
+    public ValleyRiverSettings Solver { get; }
+
+    /// <summary>Discharge, in cells of drainage at typical runoff, from which a trunk river is drawn.</summary>
+    public double TrunkCells { get; }
 
     /// <summary>The rivers cut into the land: the world's setting, or off when another mod has rivers.</summary>
     public RiverMode RiverMode { get; }
 
     /// <summary>Whether rivers are cut at all.</summary>
-    private bool HasRivers => _riverThreshold > 0.0;
-
-    /// <summary>Terrain tiles waiting to be added in the background.</summary>
-    public int Backlog => _arrivals.Count + Volatile.Read(ref _inFlight);
+    private bool HasRivers => _streamCells > 0.0;
 
     /// <summary>
-    /// The water of chunk column (chunkX, chunkZ) once it is final, with the river cells of its 8
-    /// neighbours when there are rivers (a channel reaches up to 31 blocks). Adds, and if need be
-    /// generates, the terrain tiles it is waiting on.
+    /// The water of chunk column (chunkX, chunkZ), with the river cells of the chunks around it when there are
+    /// rivers (<see cref="RiverGeometry.HaloChunks"/>: a channel reaches that far). Solves the boxes it lies
+    /// in, generating the terrain tiles they need.
     /// </summary>
+    /// <param name="chunkX">Chunk column.</param>
+    /// <param name="chunkZ">Chunk row.</param>
+    /// <returns>The chunk's water.</returns>
     public SettledWater Settle(int chunkX, int chunkZ)
     {
-        int halo = HasRivers ? 1 : 0;
-        if (TryAssemble(chunkX, chunkZ, halo, fromGraph: false, out SettledWater water)) return water;
+        int halo = HasRivers ? RiverGeometry.HaloChunks : 0;
+        if (TryAssemble(chunkX, chunkZ, halo, out SettledWater water)) return water;
 
-        double row = (chunkZ + 0.5) / ChunksPerTile, column = (chunkX + 0.5) / ChunksPerTile;
-        double radius = 0.5 + (halo + 0.5) * ChunkBlocks / (double)TileBlocks;
         long start = Stopwatch.GetTimestamp();
         try
         {
-            while (true)
+            foreach (BoxCoord box in BoxesUnder(chunkX, chunkZ, halo)) SolveBox(box);
+            if (!TryAssemble(chunkX, chunkZ, halo, out water))
             {
-                var wanted = new List<TileCoord>();
-                lock (_graphLock)
-                {
-                    if (TryAssemble(chunkX, chunkZ, halo, fromGraph: true, out water)) return water;
-                    wanted.AddRange(_graph.GetWantedTiles(row, column, radius));
-                }
-
-                if (wanted.Count == 0)
-                {
-                    throw new InvalidOperationException(
-                        $"The water of chunk ({chunkX}, {chunkZ}) is not final, and the river graph is waiting on no tile.");
-                }
-
-                wanted.Sort((a, b) =>
-                {
-                    int byDistance = TileDistance(a, row, column).CompareTo(TileDistance(b, row, column));
-                    return byDistance != 0 ? byDistance : a.CompareTo(b);
-                });
-
-                // Whatever needs no model goes in at once, as one batch; otherwise the nearest tile is
-                // generated, and the chunk looked at again.
-                var batch = new List<TileCoord>();
-                foreach (TileCoord tile in wanted)
-                {
-                    if (batch.Count < SettleBatch && PartsAvailable(tile)) batch.Add(tile);
-                }
-                if (batch.Count == 0) batch.Add(wanted[0]);
-
-                var built = new List<(TileCoord, float[], float[])>(batch.Count);
-                foreach (TileCoord tile in batch)
-                {
-                    if (TryBuild(tile, (x, z) => _provider.GetTile(x, z), out float[] heights, out float[] runoff))
-                        built.Add((tile, heights, runoff));
-                }
-                Interlocked.Add(ref _tilesForChunks, Add(built));
+                throw new InvalidOperationException($"The water of chunk ({chunkX}, {chunkZ}) could not be put together.");
             }
+            return water;
         }
         finally
         {
@@ -301,40 +228,34 @@ public sealed partial class WorldWater : IDisposable
     }
 
     /// <summary>
-    /// The lakes of a chunk as far as they are known, for a throwaway peek: never waits, never
+    /// The lakes of a chunk if its boxes happen to be solved, for a throwaway peek: never waits, never
     /// generates, and has no rivers.
     /// </summary>
-    public SettledWater Peek(int chunkX, int chunkZ)
-    {
-        if (_chunks.TryGetValue(ChunkKey(chunkX, chunkZ), out ChunkWater stored))
-            return new SettledWater(stored.LakeTop, stored.Wetland, Array.Empty<RiverCell>());
+    /// <param name="chunkX">Chunk column.</param>
+    /// <param name="chunkZ">Chunk row.</param>
+    /// <returns>The chunk's lakes, or dry where they are not known.</returns>
+    public SettledWater Peek(int chunkX, int chunkZ) =>
+        TryAssemble(chunkX, chunkZ, 0, out SettledWater water)
+            ? new SettledWater(water.LakeTop, Array.Empty<RiverCell>(), water.GroundShift)
+            : SettledWater.Dry;
 
-        if (!Monitor.TryEnter(_graphLock)) return SettledWater.Dry;
-        try
-        {
-            var tile = new TileCoord(FloorDiv(chunkZ, ChunksPerTile), FloorDiv(chunkX, ChunksPerTile));
-            if (!_graph.TryGetTile(tile, out TileWater water) || !water.IsFilled) return SettledWater.Dry;
-            return new SettledWater(LakeTops(water, chunkX - tile.Column * ChunksPerTile, chunkZ - tile.Row * ChunksPerTile), null,
-                Array.Empty<RiverCell>());
-        }
-        finally
-        {
-            Monitor.Exit(_graphLock);
-        }
-    }
-
-    /// <summary>Whether a column gets lake or river water. Waits for its chunk to be final.</summary>
+    /// <summary>Whether a column gets lake or river water. Solves its chunk's water.</summary>
+    /// <param name="blockX">Column X.</param>
+    /// <param name="blockZ">Column Z.</param>
+    /// <returns>True for a column under a lake or in a river's channel.</returns>
     public bool IsWater(int blockX, int blockZ)
     {
         int chunkX = FloorDiv(blockX, ChunkBlocks), chunkZ = FloorDiv(blockZ, ChunkBlocks);
         SettledWater water = Settle(chunkX, chunkZ);
+        int column = (blockZ - chunkZ * ChunkBlocks) * ChunkBlocks + blockX - chunkX * ChunkBlocks;
 
         TerrainTile tile = _provider.GetTileAt(blockX, blockZ);
         int index = tile.Index(blockX - tile.BlockX, blockZ - tile.BlockZ);
-        int surface = tile.SurfaceY[index];
+        int surface = tile.SurfaceY[index] + (water.GroundShift?[column] ?? 0);
         if (tile.ElevationMeters[index] < 0f) return false;   // the sea, not a lake or river
+        if (_valleys != null) surface = _provider.BuiltSurfaceY(surface, blockX, blockZ);
 
-        int lake = water.LakeTop?[(blockZ - chunkZ * ChunkBlocks) * ChunkBlocks + blockX - chunkX * ChunkBlocks] ?? 0;
+        int lake = water.LakeTop?[column] ?? 0;
         if (lake >= _seaLevel && lake > surface) return true;
 
         foreach (RiverCell cell in water.Rivers)
@@ -349,59 +270,38 @@ public sealed partial class WorldWater : IDisposable
     /// <returns>The line.</returns>
     public string Describe()
     {
-        RiverGraphStatistics stats;
-        int held;
-        lock (_graphLock)
-        {
-            stats = _graph.GetStatistics();
-            held = _runoff.Count;
-        }
-
-        double solveMillis = stats.FillMilliseconds + stats.RouteMilliseconds + stats.DischargeMilliseconds;
-        long bytes = stats.Bytes + (long)held * Cells * sizeof(float);
+        long solved = Interlocked.Read(ref _boxesSolved);
+        double solveSeconds = Interlocked.Read(ref _solveTicks) / (double)Stopwatch.Frequency;
         string text =
-            $"rivers {RiverMode.ToString().ToLowerInvariant()}; {held} tiles held ({bytes / 1048576.0:0} of {BudgetBytes / 1048576} MB), " +
-            $"{Volatile.Read(ref _storedChunks)} chunks ready, backlog {Backlog}; " +
-            $"{(stats.Step > 0 ? solveMillis / stats.Step : 0):0} ms per tile over {stats.Step}; " +
-            $"{Interlocked.Read(ref _tilesForChunks)} added for waiting chunks " +
-            $"({Interlocked.Read(ref _chunkWaitTicks) / (double)Stopwatch.Frequency:0.#} s waited); " +
-            $"{Interlocked.Read(ref _tilesForgotten)} forgotten; violations {stats.Violations}";
-        long twice = Interlocked.Read(ref _releasedTwice);
-        if (twice > 0) text += $"; {twice} chunks released again, {Interlocked.Read(ref _mismatches)} differing";
-        long failures = Interlocked.Read(ref _backgroundFailures);
-        if (failures > 0) text += $"; {failures} background FAILURES";
+            $"rivers {RiverMode.ToString().ToLowerInvariant()}; {_boxes.Count} boxes ready, {solved} solved " +
+            $"({(solved > 0 ? 1000.0 * solveSeconds / solved : 0):0} ms each), {Interlocked.Read(ref _boxesDropped)} dropped; " +
+            $"chunks waited {Interlocked.Read(ref _chunkWaitTicks) / (double)Stopwatch.Frequency:0.#} s in all";
+        if (_coarse != null) text += $"; {_coarse.TileCount} coarse squares read for the river order";
         return text;
     }
 
-    /// <summary>Stops feeding tiles in the background; waiting chunks still add their own.</summary>
-    public void StopBackground()
+    /// <summary>Stops settling chunks' water for good: the world is closing.</summary>
+    public void StopBackground() => _stopping = true;
+
+    /// <summary>Stops the water.</summary>
+    public void Dispose() => StopBackground();
+
+    /// <summary>
+    /// A coarse order with no trunks anywhere: every box counts as sea by the coarse map. For worlds whose rivers
+    /// another mod supplies, or that have none.
+    /// </summary>
+    private sealed class NoTrunks : ICoarseOrder
     {
-        if (_stopping) return;
-        _stopping = true;
-        _provider.TileGenerated -= OnTileGenerated;
-        _arrivals.CompleteAdding();
+        /// <summary>The one instance.</summary>
+        public static readonly NoTrunks Instance = new();
+
+        /// <inheritdoc />
+        public int ParentSide(BoxCoord box) => BoxSide.None;
+
+        /// <inheritdoc />
+        public double Discharge(BoxCoord box) => 0.0;
+
+        /// <inheritdoc />
+        public bool RanksBelow(BoxCoord box, BoxCoord than) => false;
     }
-
-    /// <summary>Stops the background thread and cancels any solve in progress.</summary>
-    public void Dispose()
-    {
-        StopBackground();
-        _graph.Cancel();
-        if (!_thread.Join(TimeSpan.FromSeconds(10)))
-            _logger.Warning("[{0}] The water thread did not stop within 10 s.", DiffusionPaths.ModId);
-    }
-
-    /// <summary>Squared distance from a tile's centre to a point, in tiles.</summary>
-    /// <param name="tile">The tile.</param>
-    /// <param name="row">The point's row, in tiles.</param>
-    /// <param name="column">The point's column, in tiles.</param>
-    /// <returns>The squared distance.</returns>
-    private static double TileDistance(TileCoord tile, double row, double column) =>
-        Math.Pow(tile.Row + 0.5 - row, 2) + Math.Pow(tile.Column + 0.5 - column, 2);
-
-    /// <summary>A chunk's key in <see cref="_chunks"/>: X in the high half, Z in the low.</summary>
-    /// <param name="chunkX">Chunk column.</param>
-    /// <param name="chunkZ">Chunk row.</param>
-    /// <returns>The key.</returns>
-    private static long ChunkKey(int chunkX, int chunkZ) => ((long)chunkX << 32) | (uint)chunkZ;
 }

@@ -57,8 +57,6 @@ public sealed class PregenerationController
     public TilePregenerator Start(TerrainDiffusionProvider provider, int x, int z, int radius, string playerUid)
     {
         var job = new TilePregenerator(provider, _api.Logger, x, z, radius, _api.WorldManager.RegionSize);
-        // A fast GPU would otherwise queue tiles for the water without bound.
-        job.Hold = () => _water() is { } water && water.Backlog > WorldWater.PregenBacklogLimit;
         job.Progress += j =>
         {
             string line = "Pregen: " + j.Describe();

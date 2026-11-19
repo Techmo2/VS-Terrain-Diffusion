@@ -46,7 +46,7 @@ public static partial class RiversCompat
     /// <summary>Reads a boxed <c>RiverSample.bankFactor</c>.</summary>
     private static System.Func<object, double> _bankFactor;
 
-    /// <summary>Rivers' own valley-width noise, so valleys match the ones it would cut.</summary>
+    /// <summary>Rivers' own valley-width noise, so valleys match the ones it would cut. Bound once, called directly.</summary>
     private static System.Func<double, double, float> _valleyNoise;
 
     /// <summary>The <c>RiversApi</c> instance, for asking about the network ahead of generation.</summary>
@@ -58,8 +58,11 @@ public static partial class RiversCompat
     /// <summary><c>RiversApi.GetSegmentsInRangeOfChunk</c>.</summary>
     private static MethodInfo _getSegments;
 
-    /// <summary><c>RiversApi.SampleRiver</c>.</summary>
-    private static MethodInfo _sampleRiver;
+    /// <summary>
+    /// <c>RiversApi.SampleRiver(x, z, segments, region)</c> compiled once into a direct call that returns
+    /// a <see cref="Sample"/>, since it is asked for every column of a chunk.
+    /// </summary>
+    private static System.Func<int, int, object, object, Sample> _sampleRiver;
 
     /// <summary>
     /// Rivers' <c>maxValleyWidth</c>: blocks from a river within which the ground is pulled down. Read once
@@ -173,15 +176,16 @@ public static partial class RiversCompat
             MethodInfo getNoise = noise == null
                 ? null
                 : AccessTools.Method(noise.GetType(), "GetNoise", new[] { typeof(double), typeof(double) });
-            if (getNoise == null) return;
-            _valleyNoise = (x, z) => (float)getNoise.Invoke(noise, new object[] { x, z });
+            if (getNoise == null || getNoise.ReturnType != typeof(float)) return;
+            _valleyNoise = (System.Func<double, double, float>)Delegate.CreateDelegate(
+                typeof(System.Func<double, double, float>), noise, getNoise);
 
             // The network itself, for conditioning the model on where the rivers will be. Optional:
             // without it the channels are still cut, just into terrain that did not expect them.
             _instance = AccessTools.Property(riversApi, "Instance")?.GetValue(null);
             _getRiverRegion = AccessTools.Method(riversApi, "GetRiverRegion");
             _getSegments = AccessTools.Method(riversApi, "GetSegmentsInRangeOfChunk");
-            _sampleRiver = AccessTools.Method(riversApi, "SampleRiver");
+            _sampleRiver = SampleReader(AccessTools.Method(riversApi, "SampleRiver"), sampleType);
 
             _available = true;
             Installed = true;
@@ -238,6 +242,40 @@ public static partial class RiversCompat
         Expression read = Expression.Field(Expression.Unbox(boxed, owner), info);
         return Expression.Lambda<System.Func<object, double>>(
             Expression.Convert(read, typeof(double)), boxed).Compile();
+    }
+
+    /// <summary>
+    /// Compiles <c>RiversApi.SampleRiver</c> into a typed call: the segments and region go in as objects
+    /// and the river sample comes out as a <see cref="Sample"/>, with no reflection or boxing per column.
+    /// </summary>
+    /// <param name="method"><c>RiversApi.SampleRiver</c>, or null.</param>
+    /// <param name="sampleType"><c>Rivers.RiverSample</c>.</param>
+    /// <returns>The compiled call, or null when the method or a field it needs is missing.</returns>
+    private static System.Func<int, int, object, object, Sample> SampleReader(MethodInfo method, Type sampleType)
+    {
+        FieldInfo distance = AccessTools.Field(sampleType, "riverDistance");
+        FieldInfo bank = AccessTools.Field(sampleType, "bankFactor");
+        ParameterInfo[] parameters = method?.GetParameters();
+        if (parameters is not { Length: 4 } || method.ReturnType != sampleType || distance == null || bank == null)
+            return null;
+
+        ParameterExpression x = Expression.Parameter(typeof(int), "worldX");
+        ParameterExpression z = Expression.Parameter(typeof(int), "worldZ");
+        ParameterExpression segments = Expression.Parameter(typeof(object), "segments");
+        ParameterExpression region = Expression.Parameter(typeof(object), "region");
+        ParameterExpression sample = Expression.Variable(sampleType, "sample");
+
+        Expression call = Expression.Call(method, x, z,
+            Expression.Convert(segments, parameters[2].ParameterType),
+            Expression.Convert(region, parameters[3].ParameterType));
+        ConstructorInfo create = typeof(Sample).GetConstructor(new[] { typeof(double), typeof(double) });
+        Expression body = Expression.Block(new[] { sample },
+            Expression.Assign(sample, call),
+            Expression.New(create,
+                Expression.Convert(Expression.Field(sample, distance), typeof(double)),
+                Expression.Convert(Expression.Field(sample, bank), typeof(double))));
+
+        return Expression.Lambda<System.Func<int, int, object, object, Sample>>(body, x, z, segments, region).Compile();
     }
 
     /// <summary>Reads a field of a Rivers object by name, converted.</summary>
@@ -312,5 +350,6 @@ public static partial class RiversCompat
         _riverDistance = null;
         _bankFactor = null;
         _valleyNoise = null;
+        _sampleRiver = null;
     }
 }

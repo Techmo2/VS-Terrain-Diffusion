@@ -7,7 +7,8 @@ model is conditioned on whatever map is installed.
 
 ## sneeze's Rivers
 
-Rivers keeps its own rivers, and this mod adds only its lakes. Rivers routes from the coast the model
+Rivers keeps its own rivers, and this mod adds only its lakes. In new worlds the lakes sit on the
+ground Rivers' valleys leave and drain into its rivers. Rivers routes from the coast the model
 draws, not from the ocean map. It caches each world's zones under `RiverCache/`, so a world keeps the
 coast its rivers were first routed from.
 

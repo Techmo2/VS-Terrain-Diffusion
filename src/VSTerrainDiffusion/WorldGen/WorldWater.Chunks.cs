@@ -1,184 +1,199 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
-using TerrainDiffusion.Water;
-using VSTerrainDiffusion.Core;
-using static VSTerrainDiffusion.Core.IntMath;
+using TerrainDiffusion.Water.Valleys;
 
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// Released chunks: copied out of the graph into ChunkWater, kept for the terrain pass, and dropped
-/// when far from every player.
+/// Chunks: a chunk's water put together from the solved boxes it lies in, and the current a river carries
+/// through a lake.
 /// </summary>
 public sealed partial class WorldWater
 {
     /// <summary>
-    /// The chunk and, with rivers, its 8 neighbours, if all are released. Copies released chunks out
-    /// of the graph when <paramref name="fromGraph"/> (under the lock).
+    /// The water of a chunk and the river cells of the chunks within <paramref name="halo"/> of it, if every box
+    /// they lie in is solved.
     /// </summary>
-    private bool TryAssemble(int chunkX, int chunkZ, int halo, bool fromGraph, out SettledWater water)
+    /// <remarks>Boxes do not line up with chunks (a box starts a block before a chunk does), so a chunk's
+    /// columns can come from up to four boxes.</remarks>
+    private bool TryAssemble(int chunkX, int chunkZ, int halo, out SettledWater water)
     {
         water = null;
-        ChunkWater centre = null;
+        var boxes = new List<BoxWater>(4);
+        foreach (BoxCoord box in BoxesUnder(chunkX, chunkZ, halo))
+        {
+            if (!_boxes.TryGetValue(box, out BoxWater solved)) return false;
+            boxes.Add(solved);
+        }
+
+        // The chunk's own columns: lake tops and ground moved to fit the trunks
+        short[] lakeTop = null, shift = null;
+        int x0 = chunkX * ChunkBlocks, z0 = chunkZ * ChunkBlocks;
+        foreach (BoxWater box in boxes)
+        {
+            if (box.LakeTop == null && box.GroundShift == null) continue;
+            int fromX = Math.Max(x0, box.BlockX), toX = Math.Min(x0 + ChunkBlocks, box.BlockX + box.Size);
+            int fromZ = Math.Max(z0, box.BlockZ), toZ = Math.Min(z0 + ChunkBlocks, box.BlockZ + box.Size);
+            for (int z = fromZ; z < toZ; z++)
+            for (int x = fromX; x < toX; x++)
+            {
+                int cell = (z - box.BlockZ) * box.Size + x - box.BlockX, column = (z - z0) * ChunkBlocks + x - x0;
+                if (box.LakeTop != null && box.LakeTop[cell] != 0)
+                    (lakeTop ??= new short[ChunkBlocks * ChunkBlocks])[column] = box.LakeTop[cell];
+                if (box.GroundShift != null && box.GroundShift[cell] != 0)
+                    (shift ??= new short[ChunkBlocks * ChunkBlocks])[column] = box.GroundShift[cell];
+            }
+        }
+
+        // The river cells of the chunk and those around it
         List<RiverCell> rivers = null;
         for (int dz = -halo; dz <= halo; dz++)
         for (int dx = -halo; dx <= halo; dx++)
         {
-            ChunkWater chunk = Stored(chunkX + dx, chunkZ + dz, fromGraph);
-            if (chunk == null) return false;
-            if (dx == 0 && dz == 0) centre = chunk;
-            if (chunk.Rivers.Length > 0) (rivers ??= new List<RiverCell>()).AddRange(chunk.Rivers);
+            long key = ChunkKey(chunkX + dx, chunkZ + dz);
+            foreach (BoxWater box in boxes)
+            {
+                if (box.Rivers.TryGetValue(key, out RiverCell[] cells)) (rivers ??= new List<RiverCell>()).AddRange(cells);
+            }
         }
 
-        water = new SettledWater(centre.LakeTop, centre.Wetland, rivers?.ToArray() ?? Array.Empty<RiverCell>());
+        water = lakeTop == null && shift == null && rivers == null
+            ? SettledWater.Dry
+            : new SettledWater(lakeTop, rivers?.ToArray() ?? Array.Empty<RiverCell>(), shift);
         return true;
     }
 
-    /// <summary>
-    /// A released chunk's water from the store, or, when <paramref name="fromGraph"/>, copied out of the
-    /// graph again if its tile is still held (under the lock).
-    /// </summary>
+    /// <summary>A chunk's key among a box's river cells: X in the high half, Z in the low.</summary>
     /// <param name="chunkX">Chunk column.</param>
     /// <param name="chunkZ">Chunk row.</param>
-    /// <param name="fromGraph">Whether the lock is held and the graph may be read.</param>
-    /// <returns>The water, or null if the chunk is not released.</returns>
-    private ChunkWater Stored(int chunkX, int chunkZ, bool fromGraph)
-    {
-        if (_chunks.TryGetValue(ChunkKey(chunkX, chunkZ), out ChunkWater water)) return water;
-        if (!fromGraph) return null;
+    /// <returns>The key.</returns>
+    public static long ChunkKey(int chunkX, int chunkZ) => ((long)chunkX << 32) | (uint)chunkZ;
 
-        // Dropped from the store while its tile is still held: released chunks never change, so it
-        // can be copied out again.
-        var tile = new TileCoord(FloorDiv(chunkZ, ChunksPerTile), FloorDiv(chunkX, ChunksPerTile));
-        if (!_graph.TryGetTile(tile, out TileWater held)) return null;
-        int local = (chunkZ - tile.Row * ChunksPerTile) * ChunksPerTile + chunkX - tile.Column * ChunksPerTile;
-        if (held.ChunkReleaseSteps[local] < 0) return null;
-
-        water = Extract(chunkX, chunkZ);
-        Store(chunkX, chunkZ, water);
-        return water;
-    }
+    /// <summary>Cells either way along the river whose lake sections are averaged (<see cref="BoxBuild.LakeFlow"/>).</summary>
+    private const int LakeSectionSteps = 8;
 
     /// <summary>
-    /// Keeps a released chunk's water. A chunk released a second time (its tile forgotten and added back)
-    /// must come out the same; a difference is counted and reported.
+    /// How far either side of its path a river's current spreads through a lake, blocks
+    /// (<see cref="RiverCell.LakeSpread"/>): just past the widest channel's reach, so it stays within the
+    /// halo every chunk is given.
     /// </summary>
-    /// <param name="chunkX">Chunk column.</param>
-    /// <param name="chunkZ">Chunk row.</param>
-    /// <param name="water">The water.</param>
-    private void Store(int chunkX, int chunkZ, ChunkWater water)
+    private static double LakeSpreadBlocks => Math.Floor(RiverCell.ReachOf(RiverGeometry.MaxWidthBlocks)) + 1.0;
+
+    private sealed partial class BoxBuild
     {
-        long key = ChunkKey(chunkX, chunkZ);
-        if (_chunks.TryAdd(key, water))
+        /// <summary>
+        /// How a river's water moves through a lake at one of its cells, by the lubrication approximation
+        /// (<see cref="RiverCell.SpeedAcross"/>): the river's discharge spread over the lake's section across
+        /// its path, u = Q w h² / ∫ w h³ dy, depths in blocks and w the taper away from the path
+        /// (<see cref="RiverCell.LakeSpread"/>).
+        /// </summary>
+        /// <remarks>
+        /// <para>Each section runs square to the river's heading from shore to shore, at most
+        /// <see cref="LakeSpreadBlocks"/> either way and no further than the box, so every chunk around draws
+        /// the same current from what the cell's own box holds. Its depths are the lake's top less the ground,
+        /// as placed.</para>
+        /// <para>∫ h³ is averaged over the sections through the cells within <see cref="LakeSectionSteps"/> of
+        /// this one along the river, so the current changes evenly through the lake instead of jumping
+        /// wherever one section catches a shoal.</para>
+        /// <para>A lake narrower or shallower than the river's own channel counts as that channel, which the
+        /// river would have cut there, so water in a lake never runs faster than in the river feeding it.</para>
+        /// </remarks>
+        /// <param name="cell">The cell, row-major within the box.</param>
+        /// <param name="river">The cell's river, for its discharge and heading.</param>
+        /// <returns>Current per square block of depth on the path, and how far either way it spreads, blocks.</returns>
+        private (float Flux, float Reach) LakeFlow(int cell, in RiverCell river)
         {
-            Interlocked.Increment(ref _storedChunks);
-            return;
-        }
+            if (river.Dry) return (0f, 0f);
+            double spread = LakeSpreadBlocks;
+            double acrossX = -Math.Sin(river.Heading), acrossZ = Math.Cos(river.Heading);
+            int top = _lakeTop[cell];
 
-        // A forgotten tile added back releases its chunks again, with the same water.
-        Interlocked.Increment(ref _releasedTwice);
-        if (_chunks.TryGetValue(key, out ChunkWater before) && !before.SameAs(water))
-        {
-            Interlocked.Increment(ref _mismatches);
-            _logger.Warning("[{0}] Chunk ({1}, {2}) was released again with different water. Please report this.",
-                DiffusionPaths.ModId, chunkX, chunkZ);
-        }
-    }
-
-    /// <summary>Copies a released chunk's lakes and rivers out of the graph (under the lock).</summary>
-    private ChunkWater Extract(int chunkX, int chunkZ)
-    {
-        var tile = new TileCoord(FloorDiv(chunkZ, ChunksPerTile), FloorDiv(chunkX, ChunksPerTile));
-        _graph.TryGetTile(tile, out TileWater water);
-        float[] runoff = _runoff[tile];
-        int localX = chunkX - tile.Column * ChunksPerTile, localZ = chunkZ - tile.Row * ChunksPerTile;
-
-        ReadOnlySpan<float> level = water.Level, elevation = water.Elevation, discharge = water.Discharge;
-        short[] lakeTop = null;
-        byte[] wetland = null;
-        List<RiverCell> rivers = null;
-
-        for (int lz = 0; lz < ChunkBlocks; lz++)
-        for (int lx = 0; lx < ChunkBlocks; lx++)
-        {
-            int row = localZ * ChunkBlocks + lz, column = localX * ChunkBlocks + lx;
-            int cell = row * TileBlocks + column;
-            int index = lz * ChunkBlocks + lx;
-            float e = elevation[cell];
-            int ground = _settings.ElevationToBlockY(e);
-            int top = ground;
-
-            if (level[cell] > e)
+            double sum = LakeSection(cell, top, acrossX, acrossZ, spread);
+            if (!(sum > 0.0)) return (0f, 0f);
+            int sections = 1;
+            int down = cell, up = cell;
+            Span<int> ends = stackalloc int[2];
+            for (int step = 0; step < LakeSectionSteps; step++)
             {
-                (top, bool lake, byte wetness) = LakeColumn(level[cell], e, ground);
-                if (lake)
+                if (down >= 0) down = _net.Downstream(down);
+                if (up >= 0) up = _net.MainInflow(up);
+                ends[0] = down;
+                ends[1] = up;
+                foreach (int at in ends)
                 {
-                    (lakeTop ??= new short[ChunkBlocks * ChunkBlocks])[index] = (short)top;
-                    continue;
+                    if (at < 0) continue;
+                    double more = LakeSection(at, top, acrossX, acrossZ, spread);
+                    if (!(more > 0.0)) continue;
+                    sum += more;
+                    sections++;
                 }
-                if (wetness > 0) (wetland ??= new byte[ChunkBlocks * ChunkBlocks])[index] = wetness;
             }
 
-            // Ground at or above the water, wetland included, may carry a river; its surface is no higher than the lake's.
-            if (!HasRivers || !(e > 0f) || !(discharge[cell] >= _riverThreshold)) continue;
-
-            (rivers ??= new List<RiverCell>()).Add(RiverGeometry.Cell(water, runoff, cell, tile.Column * TileBlocks,
-                tile.Row * TileBlocks, Math.Min(top, ground), _settings, Settings.DischargeCap, _riverWidth));
+            double mean = Math.Max(sum / sections, river.ChannelDepthCubed);
+            return ((float)(river.DischargeBlocks / mean), (float)spread);
         }
 
-        if (lakeTop == null && wetland == null && rivers == null) return ChunkWater.Dry;
-        return new ChunkWater(lakeTop, wetland, rivers?.ToArray() ?? Array.Empty<RiverCell>());
-    }
-
-    /// <summary>
-    /// A column under a filled level: the lake stands <see cref="_wetlandDepth"/> blocks below its
-    /// spill block, so columns that deep or shallower are wetland, saturated ground at the lake's
-    /// waterline. Returns the water surface block, whether the column holds lake water, and its
-    /// wetness (1 to 255, how much of the dropped water stood over it; 0 if neither).
-    /// </summary>
-    private (int Top, bool Lake, byte Wetness) LakeColumn(float level, float elevation, int ground)
-    {
-        int spill = _settings.ElevationToBlockY(level);
-        if (spill <= ground || spill < _seaLevel) return (ground, false, 0);
-
-        int top = spill - _wetlandDepth;
-        if (top > ground && top >= _seaLevel) return (top, true, 0);
-
-        double vertical = _settings.MetersPerBlockVertical;
-        double share = vertical > 0.0 ? (level - elevation) / (vertical * Math.Max(1, _wetlandDepth)) : 1.0;
-        return (Math.Max(top, _seaLevel - 1), false, (byte)Math.Clamp((int)Math.Round(share * 255.0), 1, 255));
-    }
-
-    /// <summary>Lake tops of a chunk from a filled tile's current levels (for peeks; may not be final).</summary>
-    private short[] LakeTops(in TileWater water, int localX, int localZ)
-    {
-        ReadOnlySpan<float> level = water.Level, elevation = water.Elevation;
-        short[] lakeTop = null;
-        for (int lz = 0; lz < ChunkBlocks; lz++)
-        for (int lx = 0; lx < ChunkBlocks; lx++)
+        /// <summary>
+        /// ∫ w h³ dy, blocks⁴, over the lake's section through a cell along a direction, w the taper
+        /// <see cref="RiverCell.LakeSpread"/>: from shore to shore of the lake at <paramref name="top"/>, short
+        /// of <paramref name="spread"/> either way and within the box. 0 where the cell is not in that lake.
+        /// </summary>
+        private double LakeSection(int cell, int top, double acrossX, double acrossZ, double spread)
         {
-            int cell = (localZ * ChunkBlocks + lz) * TileBlocks + localX * ChunkBlocks + lx;
-            if (!(level[cell] > elevation[cell])) continue;
-            (int top, bool lake, _) = LakeColumn(level[cell], elevation[cell], _settings.ElevationToBlockY(elevation[cell]));
-            if (lake) (lakeTop ??= new short[ChunkBlocks * ChunkBlocks])[lz * ChunkBlocks + lx] = (short)top;
+            int row0 = cell / _size, column0 = cell % _size;
+            double depthCubed = 0.0;
+            for (int side = -1; side <= 1; side += 2)
+            for (int step = side < 0 ? 0 : 1; step < spread; step++)
+            {
+                int row = row0 + (int)Math.Round(side * step * acrossZ), column = column0 + (int)Math.Round(side * step * acrossX);
+                if ((uint)row >= (uint)_size || (uint)column >= (uint)_size) break;
+                int at = row * _size + column;
+                if (_lakeTop[at] != top) break;
+                double depth = top - _groundY[at];
+                depthCubed += RiverCell.LakeSpread(step / spread) * depth * depth * depth;
+            }
+            return depthCubed;
         }
-        return lakeTop;
-    }
 
-    /// <summary>Drops stored chunks far from every player once there are too many.</summary>
-    private void DropFarChunks()
-    {
-        if (Volatile.Read(ref _storedChunks) <= MaxStoredChunks) return;
-        foreach (KeyValuePair<long, ChunkWater> entry in _chunks)
+        /// <summary>
+        /// How far a lake reaches either side of a river's path through a cell, square to the path: the
+        /// distance to the nearer shore, cells. 0 where the cell is not under a lake.
+        /// </summary>
+        /// <remarks>
+        /// The path's direction is the chord from the main inflow to the next cell downstream. The walk
+        /// stays within the box and on the cell's own lake, like the lake sections (<see cref="LakeSection"/>).
+        /// </remarks>
+        /// <param name="cell">The cell, row-major within the box.</param>
+        /// <returns>The reach, cells.</returns>
+        private int LakeAcross(int cell)
         {
-            int chunkX = (int)(entry.Key >> 32), chunkZ = (int)entry.Key;
-            long distance = _distanceToPlayers(chunkX * ChunkBlocks + ChunkBlocks / 2, chunkZ * ChunkBlocks + ChunkBlocks / 2);
-            if (distance <= KeepChunksNearPlayersBlocks) continue;
-            // A held tile's chunks stay: they would need its neighbours to be copied out again.
-            if (_graph.Contains(new TileCoord(FloorDiv(chunkZ, ChunksPerTile), FloorDiv(chunkX, ChunksPerTile)))) continue;
-            if (_chunks.TryRemove(entry.Key, out _))
-                Interlocked.Decrement(ref _storedChunks);
+            int top = _lakeTop[cell];
+            if (top == 0) return 0;
+
+            int from = _net.MainInflow(cell), to = _net.Downstream(cell);
+            if (from < 0) from = cell;
+            if (to < 0) to = cell;
+            double alongX = to % _size - from % _size, alongZ = to / _size - from / _size;
+            double length = Math.Sqrt(alongX * alongX + alongZ * alongZ);
+            if (!(length > 0.0)) return 0;
+            double acrossX = -alongZ / length, acrossZ = alongX / length;
+
+            int row0 = cell / _size, column0 = cell % _size, nearer = MaxLakeAcross;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                int reach = 0;
+                for (int step = 1; step <= nearer; step++, reach++)
+                {
+                    int row = row0 + (int)Math.Round(side * step * acrossZ), column = column0 + (int)Math.Round(side * step * acrossX);
+                    if ((uint)row >= (uint)_size || (uint)column >= (uint)_size) break;
+                    if (_lakeTop[row * _size + column] != top) break;
+                }
+                nearer = Math.Min(nearer, reach);
+            }
+            return nearer;
         }
+
+        /// <summary>Furthest a lake's shore is looked for either side of a river's path, cells.</summary>
+        private const int MaxLakeAcross = 128;
     }
 }

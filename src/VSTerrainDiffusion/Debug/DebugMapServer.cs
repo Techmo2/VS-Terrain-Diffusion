@@ -115,6 +115,9 @@ public sealed partial class DebugMapServer : IDisposable
         public byte[] Data;
     }
 
+    /// <summary>The world as built (<see cref="BuiltSurfaceMap"/>), or null without the overlay.</summary>
+    private readonly BuiltSurfaceMap _built;
+
     /// <summary>Where everyone is, for the markers. Supplied by the mod system, which can see them.</summary>
     private readonly System.Func<IReadOnlyList<(string Name, int X, int Z)>> _players;
 
@@ -131,11 +134,14 @@ public sealed partial class DebugMapServer : IDisposable
     /// <param name="riverBasins">What the model was told about rivers, or null.</param>
     /// <param name="players">Where the players are, or null for no markers.</param>
     /// <param name="vegetation">The forest and shrub map layers, or null.</param>
+    /// <param name="built">The world as built, for the built-world overlay, or null for none.</param>
     public DebugMapServer(ILogger logger, TerrainDiffusionProvider provider, DiffusionWorldSettings settings,
                           IRiverBasinSource riverBasins = null,
                           System.Func<IReadOnlyList<(string Name, int X, int Z)>> players = null,
-                          System.Func<(DiffusionForestMapLayer, DiffusionForestMapLayer)> vegetation = null)
+                          System.Func<(DiffusionForestMapLayer, DiffusionForestMapLayer)> vegetation = null,
+                          BuiltSurfaceMap built = null)
     {
+        _built = built;
         _players = players;
         _vegetation = vegetation;
         _log = logger;

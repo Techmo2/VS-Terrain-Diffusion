@@ -85,26 +85,44 @@ public sealed partial class DiffusionWorldSettings
     public bool WaterFill { get; private set; }
 
     /// <summary>
-    /// Blocks lakes stand below where they would spill; the ground they leave is wetland, marsh at
-    /// the waterline with pools. 0 fills lakes to the brim (<c>terraindiffusionWetlandDepth</c>).
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public int WetlandDepth { get; private set; } = 1;
-
-    /// <summary>
-    /// Share of the peak discharge (the discharge cap) a river section must carry to be cut, on top
-    /// of the river mode's threshold: trims the small tributaries (<c>terraindiffusionRiverTrim</c>, percent).
+    /// Share of the river horizon a river section had to drain to be cut (<c>terraindiffusionRiverTrim</c>,
+    /// percent). Read for worlds that carry it; water version 7 draws every valley stream of the river mode's
+    /// size and does not use it.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
     public float RiverTrim { get; private set; } = 0.3f;
+
+    /// <summary>
+    /// The reference drainage area, km², of the earlier water (<c>terraindiffusionRiverHorizon</c>). Read for
+    /// worlds that carry it; water version 7 fixes where trunk rivers start
+    /// (<see cref="WorldGen.WorldWater.TrunkAreaKm2"/>) and does not use it.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public float RiverHorizonKm2 { get; private set; } = 128f;
+
+    /// <summary>
+    /// How far up its main stem each river was traced when rivers were pruned
+    /// (<c>terraindiffusionRiverReach</c>, tenths of a percent). Read for worlds that carry it; water version 7
+    /// does not prune and does not use it.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public float RiverReach { get; private set; } = 0.01f;
+
+    /// <summary>
+    /// Share of the flow a tributary had to bring to be kept when rivers were pruned
+    /// (<c>terraindiffusionRiverTributaries</c>, percent). Read for worlds that carry it; water version 7 does
+    /// not use it.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public float RiverTributaryShare { get; private set; } = 0.25f;
 
     /// <summary>Which rivers are cut into the land (<c>terraindiffusionRiverMode</c>).</summary>
     [Newtonsoft.Json.JsonIgnore]
     public RiverMode RiverMode { get; private set; } = RiverMode.Trunk;
 
     /// <summary>
-    /// Multiplies every river's physical width and depth; 1 is true to scale
-    /// (<c>terraindiffusionRiverWidth</c>, in percent).
+    /// Multiplies every river's physical width and depth (<c>terraindiffusionRiverWidth</c>, in percent).
+    /// At 1 a river is its real width in blocks from water version 4, and its width at the terrain's scale before.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
     public float RiverWidth { get; private set; } = 20f;
@@ -268,8 +286,11 @@ public sealed partial class DiffusionWorldSettings
             // before lakes reads off, as it was generated.
             WaterFill = ReadWorldConfig(worldConfig, "terraindiffusionWaterFill", "false").ToBool(false),
             // Pinned like WaterFill; the defaults equal worldconfig.json's. Integer sliders in fixed units.
-            WetlandDepth = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWetlandDepth", "1").ToInt(1), 0, 4),
-            RiverTrim = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverTrim", "30").ToInt(30), 0, 100) / 100f,
+            RiverTrim = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverTrim", "15").ToInt(15), 0, 100) / 100f,
+            RiverHorizonKm2 = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverHorizon", "128").ToInt(128), 8, 1024),
+            RiverReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverReach", "10").ToInt(10), 0, 1000) / 1000f,
+            RiverTributaryShare = Math.Clamp(
+                ReadWorldConfig(worldConfig, "terraindiffusionRiverTributaries", "25").ToInt(25), 0, 100) / 100f,
             RiverMode = ParseRiverMode(ReadWorldConfig(worldConfig, "terraindiffusionRiverMode", "trunk")),
             RiverWidth = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionRiverWidth", "2000").ToInt(2000), 100, 4000) / 100f,

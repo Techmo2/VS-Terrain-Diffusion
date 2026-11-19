@@ -74,6 +74,14 @@ public sealed partial class DebugMapServer
             case "/api/players":
                 WritePlayers(context);
                 return;
+            case "/api/built.png":
+                WriteBuilt(context);
+                return;
+            case "/api/built/seq":
+                context.Response.Headers["Cache-Control"] = "no-store";
+                Write(context, "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes((_built?.Sequence ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                return;
             default:
                 context.Response.StatusCode = 404;
                 Write(context, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found"));
@@ -207,6 +215,34 @@ public sealed partial class DebugMapServer
 
         context.Response.Headers["Cache-Control"] = "no-store";
         Write(context, "application/octet-stream", buffer.ToArray());
+    }
+
+    /// <summary>Most pixels along either side of a built-world image.</summary>
+    private const int MaxBuiltPixels = 4096;
+
+    /// <summary>
+    /// <c>/api/built.png?x0=&amp;z0=&amp;w=&amp;h=&amp;zoom=</c>: the world as built over a region, one pixel per
+    /// <c>zoom</c> × <c>zoom</c> blocks from block (x0, z0), <c>w</c> × <c>h</c> pixels, transparent where no
+    /// chunk column has been recorded (<see cref="BuiltSurfaceMap.Render"/>).
+    /// </summary>
+    private void WriteBuilt(HttpListenerContext context)
+    {
+        if (_built == null)
+        {
+            context.Response.StatusCode = 404;
+            Write(context, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("No built-world map on this server"));
+            return;
+        }
+        int Query(string key, int fallback) =>
+            int.TryParse(context.Request.QueryString[key], System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int value) ? value : fallback;
+
+        int x0 = Query("x0", 0), z0 = Query("z0", 0);
+        int width = Math.Clamp(Query("w", 512), 1, MaxBuiltPixels), height = Math.Clamp(Query("h", 512), 1, MaxBuiltPixels);
+        int zoom = Math.Clamp(Query("zoom", 1), 1, 1024);
+        byte[] png = PngWriter.EncodeRgba(_built.Render(x0, z0, width, height, zoom), width, height);
+        context.Response.Headers["Cache-Control"] = "no-store";
+        Write(context, "image/png", png);
     }
 
     /// <summary>Sends a complete response and closes it.</summary>

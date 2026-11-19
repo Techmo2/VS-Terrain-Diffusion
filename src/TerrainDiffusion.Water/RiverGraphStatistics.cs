@@ -9,53 +9,49 @@ public sealed class RiverGraphStatistics
     /// <summary>Tiles held.</summary>
     public int TilesKnown { get; init; }
 
-    /// <summary>Tiles with their fill.</summary>
+    /// <summary>Tiles every level of which is final.</summary>
     public int TilesFilled { get; init; }
 
-    /// <summary>Tiles with directions.</summary>
+    /// <summary>Tiles prepared: their directions and discharge are being decided, or are.</summary>
     public int TilesRouted { get; init; }
 
-    /// <summary>Tiles whose flats needed 5 × 5 tiles of fill.</summary>
-    public int TilesWide { get; init; }
+    /// <summary>Perimeter cells (ports) whose level still depends on tiles not generated yet.</summary>
+    public long OpenPorts { get; init; }
 
-    /// <summary>Filled cells whose level was decided only by the edge of their fill window, even the widest
-    /// allowed (<see cref="RiverGraphSettings.MaxFillRadius"/>): where a lake may still end at a tile seam.
-    /// Every other level is the one a fill of the whole world would give.</summary>
-    public long UncertainCells { get; init; }
+    /// <summary>Lakes (flats) known whole and given their distances.</summary>
+    public long Lakes { get; init; }
 
-    /// <summary>Tiles whose fill needed more than their 8 neighbours, to see a lake whole.</summary>
-    public int TilesFillWidened { get; init; }
+    /// <summary>Cells of the largest of those lakes.</summary>
+    public long LargestLakeCells { get; init; }
 
-    /// <summary>Lakes without an outlet found while routing.</summary>
-    public long TerminalFlats { get; init; }
+    /// <summary>Land cells prepared with no way down, and lakes found with no outlet. Never expected: every
+    /// level is filled from the sea.</summary>
+    public long LandSinks { get; init; }
 
-    /// <summary>Cells of flats wider than 5 × 5 tiles, made sinks.</summary>
-    public long EscapedCells { get; init; }
-
-    /// <summary>Discharge sweeps of a tile.</summary>
+    /// <summary>Sweeps of a tile deciding its directions and discharge.</summary>
     public long Sweeps { get; init; }
 
-    /// <summary>Sweeps that would have changed a final cell (never expected: 0).</summary>
+    /// <summary>Always 0: a decided cell is never revisited (kept for compatibility).</summary>
     public long Violations { get; init; }
 
-    /// <summary>Mean target sinuosity over the routed land cells; null before any (or without meandering).</summary>
+    /// <summary>Mean target sinuosity over prepared land cells; null without meandering or before any.</summary>
     public double? MeanSinuosity { get; init; }
 
-    /// <summary>Wall time spent filling, milliseconds.</summary>
+    /// <summary>Wall time spent on levels and lakes (spill graphs, the flood, cell levels, lake distances), ms.</summary>
     public double FillMilliseconds { get; init; }
 
-    /// <summary>Wall time spent routing (directions and headings), milliseconds.</summary>
+    /// <summary>Wall time spent preparing tiles' flow (headings included), ms.</summary>
     public double RouteMilliseconds { get; init; }
 
-    /// <summary>Time spent on meander headings, summed over threads, milliseconds.</summary>
+    /// <summary>Time spent on meander headings, summed over threads, ms.</summary>
     public double MeanderMilliseconds { get; init; }
 
-    /// <summary>Wall time spent on discharge and release, milliseconds.</summary>
+    /// <summary>Wall time spent deciding directions and discharge, and releasing, ms.</summary>
     public double DischargeMilliseconds { get; init; }
 
-    /// <summary>Wall time of the last <see cref="RiverGraph.AddTile"/>, milliseconds.</summary>
+    /// <summary>Wall time of the last <see cref="RiverGraph.AddTiles"/>, ms.</summary>
     public double LastAddMilliseconds { get; init; }
 
-    /// <summary>Approximate memory held by the tiles, bytes.</summary>
+    /// <summary>Memory held by the tiles, bytes (approximate).</summary>
     public long Bytes { get; init; }
 }

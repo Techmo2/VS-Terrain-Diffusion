@@ -107,6 +107,22 @@ public sealed class MeanderTables
         return Math.Clamp(sum * Normalisation, -FieldClip, FieldClip);
     }
 
+    /// <summary>The swing field at a world position with every wavenumber times <paramref name="wavenumberScale"/>
+    /// (the field magnified <c>1 / wavenumberScale</c> times), clipped as <see cref="FieldAt(double, double)"/>.</summary>
+    /// <param name="row">World row (cells).</param>
+    /// <param name="column">World column (cells).</param>
+    /// <param name="wavenumberScale">Factor on every wavenumber, e.g. ½ for twice the wavelength.</param>
+    /// <returns>The field value, about unit spread.</returns>
+    public double FieldAt(double row, double column, double wavenumberScale)
+    {
+        double sum = 0.0;
+        foreach (PlaneWave wave in waves)
+        {
+            sum += Math.Sin(wavenumberScale * wave.RowWavenumber * row + wavenumberScale * wave.ColumnWavenumber * column + wave.Phase);
+        }
+        return Math.Clamp(sum * Normalisation, -FieldClip, FieldClip);
+    }
+
     /// <summary>The swing amplitude whose expected sinuosity is <paramref name="targetSinuosity"/>
     /// (interpolated, and clamped to the table).</summary>
     /// <param name="targetSinuosity">Target sinuosity (≥ 1).</param>

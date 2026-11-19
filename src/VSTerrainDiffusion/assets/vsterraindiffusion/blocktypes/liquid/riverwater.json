@@ -1,0 +1,86 @@
+{
+	code: "riverwater",
+	// Full-height river water with a current: vanilla's renderer scrolls the surface along the block's flow
+	// direction times flowSpeed, and pushVector carries swimmers and boats. Always a source to vanilla water.
+	// Holes beside it are filled with vanilla water (TerrainDiffusionRiverWaterSource), and the block itself
+	// never changes, so a river keeps its current whatever happens around it.
+	class: "BlockWater",
+	behaviors: [ { name: "TerrainDiffusionRiverWaterSource" } ],
+	variantgroups: [
+		{ code: "speed", states: ["1", "2", "3", "4"] },
+		{ code: "flow", states: ["n", "ne", "e", "se", "s", "sw", "w", "nw"] }
+	],
+	attributes: {
+		smothersFire: true,
+		freezable: false,
+		iceBlockCode: "game:lakeice",
+		flowSpeedByType: {
+			"riverwater-1-*": 1,
+			"riverwater-2-*": 2,
+			"riverwater-3-*": 3,
+			"riverwater-4-*": 4
+		},
+		pushVectorByType: {
+			"riverwater-1-n": { x: 0.0, y: 0, z: -0.001 },
+			"riverwater-1-ne": { x: 0.00071, y: 0, z: -0.00071 },
+			"riverwater-1-e": { x: 0.001, y: 0, z: 0.0 },
+			"riverwater-1-se": { x: 0.00071, y: 0, z: 0.00071 },
+			"riverwater-1-s": { x: 0.0, y: 0, z: 0.001 },
+			"riverwater-1-sw": { x: -0.00071, y: 0, z: 0.00071 },
+			"riverwater-1-w": { x: -0.001, y: 0, z: 0.0 },
+			"riverwater-1-nw": { x: -0.00071, y: 0, z: -0.00071 },
+			"riverwater-2-n": { x: 0.0, y: 0, z: -0.002 },
+			"riverwater-2-ne": { x: 0.00141, y: 0, z: -0.00141 },
+			"riverwater-2-e": { x: 0.002, y: 0, z: 0.0 },
+			"riverwater-2-se": { x: 0.00141, y: 0, z: 0.00141 },
+			"riverwater-2-s": { x: 0.0, y: 0, z: 0.002 },
+			"riverwater-2-sw": { x: -0.00141, y: 0, z: 0.00141 },
+			"riverwater-2-w": { x: -0.002, y: 0, z: 0.0 },
+			"riverwater-2-nw": { x: -0.00141, y: 0, z: -0.00141 },
+			"riverwater-3-n": { x: 0.0, y: 0, z: -0.003 },
+			"riverwater-3-ne": { x: 0.00212, y: 0, z: -0.00212 },
+			"riverwater-3-e": { x: 0.003, y: 0, z: 0.0 },
+			"riverwater-3-se": { x: 0.00212, y: 0, z: 0.00212 },
+			"riverwater-3-s": { x: 0.0, y: 0, z: 0.003 },
+			"riverwater-3-sw": { x: -0.00212, y: 0, z: 0.00212 },
+			"riverwater-3-w": { x: -0.003, y: 0, z: 0.0 },
+			"riverwater-3-nw": { x: -0.00212, y: 0, z: -0.00212 },
+			"riverwater-4-n": { x: 0.0, y: 0, z: -0.004 },
+			"riverwater-4-ne": { x: 0.00283, y: 0, z: -0.00283 },
+			"riverwater-4-e": { x: 0.004, y: 0, z: 0.0 },
+			"riverwater-4-se": { x: 0.00283, y: 0, z: 0.00283 },
+			"riverwater-4-s": { x: 0.0, y: 0, z: 0.004 },
+			"riverwater-4-sw": { x: -0.00283, y: 0, z: 0.00283 },
+			"riverwater-4-w": { x: -0.004, y: 0, z: 0.0 },
+			"riverwater-4-nw": { x: -0.00283, y: 0, z: -0.00283 }
+		},
+		waterTightContainerProps: {
+			containable: true,
+			itemsPerLitre: 0.001,
+			whenFilled: { stack: { type: "item", code: "game:waterportion" } }
+		}
+	},
+	shape: { base: "game:block/basic/cube" },
+	drawtype: "liquid",
+	renderpass: "liquid",
+	matterstate: "liquid",
+	blockmaterial: "water",
+	faceCullMode: "liquid",
+	liquidCode: "water",
+	liquidLevel: 7,
+	snowCoverage: false,
+	materialdensity: 1000,
+	replaceable: 9500,
+	lightAbsorption: 1,
+	climateColorMap: "climateWaterTint",
+	drops: [],
+	textures: {
+		all: { base: "game:block/liquid/water" },
+		specialSecondTexture: { base: "game:block/liquid/water2" }
+	},
+	sidesolid: { all: false },
+	sideopaque: { all: false },
+	collisionbox: null,
+	selectionbox: null,
+	sounds: { place: "game:block/water", inside: "game:walk/water", ambient: "game:environment/creek" }
+}

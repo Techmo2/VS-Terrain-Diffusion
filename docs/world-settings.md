@@ -39,17 +39,15 @@ See [Lakes and rivers](how-it-works.md#lakes-and-rivers).
 | Code                     | Default | Effect |
 | ------------------------ | ------- | ------ |
 | `WaterFill`              | on      | Lakes and rivers. |
-| `WetlandDepth`           | 1       | Blocks lakes stand below their spill. 0 fills them to the brim. |
-| `RiverMode`              | trunk   | How much drainage makes a river, from `off` through `creek` and `river` to `trunk`. |
-| `RiverTrim`              | 30%     | Share of peak discharge a river needs. Trims tributaries. |
-| `RiverWidth`             | x20     | Multiplies width and depth. x1 is true scale. |
-| `MeanderSinuosity`       | 1.9     | Path length over straight distance on open plains. |
-| `MeanderWavelength`      | 600 m   | Distance between bends. |
-| `MeanderSlope`           | 0.015   | Gradient that halves the meander. |
-| `MeanderRelief`          | 4 m     | Local relief that halves the meander. |
-| `MeanderConfinement`     | 240 m   | Distance over which relief holds a river in. |
-| `MeanderFreeRelief`      | x2      | Relief above this multiple of `MeanderRelief` runs straight downhill. |
-| `WaterThreads`           | auto    | CPU threads. Auto is half the logical processors, at most 8. |
+| `RiverMode`              | trunk   | How much of a box must drain through a column for a valley stream: `creek` 1.5 km², `river` 3, `trunk` 6. `off` leaves lakes only. |
+| `RiverWidth`             | x2      | Multiplies width and depth. At x1 a river is its real width and depth in blocks. |
+
+`RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, the `Meander…` settings and `WaterThreads`
+belong to earlier water versions. They are still read and kept with the world, but water version 7 does not
+use them.
+
+A world made with another water version gets a warning when it loads: its new chunks no longer
+match the water already built, so the explored edge shows a seam.
 
 Inference settings (device, precision, GPU limit) are in the same tab. See
 [Performance](performance.md).

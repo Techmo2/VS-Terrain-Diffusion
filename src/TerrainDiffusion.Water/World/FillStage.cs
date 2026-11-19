@@ -1,152 +1,200 @@
 using System;
+using System.Collections.Generic;
+using TerrainDiffusion.Water.Grid;
 using TerrainDiffusion.Water.Lakes;
 
 namespace TerrainDiffusion.Water.World;
 
 /// <summary>
-/// Stage 1 of a tile: its water level, from the fill of a window of the tile and its neighbours (see
-/// <see cref="DepressionFill"/>).
+/// Stage 1: the water level of every cell, filled from the sea over the whole generated world with no limit on
+/// a lake's size or reach, each level final once nothing still to be generated can change it; and, once a lake
+/// is known whole, the distances across it.
 /// </summary>
 /// <remarks>
-/// <para>The window is the tile plus <c>FillMargin</c> cells of its 8 neighbours. A level decided only by the
-/// window edge is uncertain: a lake may run on beyond the window, and a neighbour (whose window ends elsewhere)
-/// would give the same lake another level, a hard lake edge at the tile seam (on the side that drained it early,
-/// the cells come out dry). Every other level is the one a fill of the whole world would give, whatever the
-/// window (see <see cref="DepressionFill"/>). So a tile with any uncertain cell of its own is filled again with
-/// one more ring of tiles (<see cref="TileState.FillRadius"/>), up to
-/// <see cref="RiverGraphSettings.MaxFillRadius"/>, waiting for those tiles to arrive if need be; neighbours then
-/// agree wherever neither is left uncertain. Whether a tile grows depends only on the terrain, never on the order
-/// tiles arrive in.</para>
-/// <para>Thread safe: several tiles may be filled at once (each writes only its own levels and radius).</para>
+/// <para>Each arriving tile is reduced to its spill graph (<see cref="TileSpillGraph"/>, in parallel). One flood
+/// over the open ports of every tile (<see cref="OceanFlood"/>) then bounds their levels, and each cell whose port
+/// changed takes its level from it: <c>max(Prefill, λ)</c>, exact where the port is final or where the cell's
+/// prefill already reaches the port's upper bound. A terminal basin fills until it overflows, however large; a
+/// basin with no known way to the sea simply stays open, waiting for the tiles toward its lowest way out.</para>
+/// <para>The levels do not depend on the order tiles arrive in, nor on which tiles are forgotten: a final level is
+/// the fill of the whole world.</para>
+/// <para>Not thread safe: one update at a time.</para>
 /// </remarks>
 internal sealed class FillStage
 {
     /// <summary>The tiles.</summary>
     private readonly TileStore store;
-    /// <summary>Cells of the neighbours the fill sees at radius 1.</summary>
-    private readonly int margin;
-    /// <summary>Size at which a closed basin stays a terminal lake.</summary>
-    private readonly int lakeCells;
-    /// <summary>Most rings of tiles a fill may grow to.</summary>
-    private readonly int maxRadius;
-    /// <summary>Scratch per concurrent fill.</summary>
-    private readonly ObjectPool<Workspace> workspaces;
-    /// <summary>Cells of a window at radius 1: scratch for a wider window is freed after use.</summary>
-    private readonly int baseWindowCells;
+    /// <summary>The flood over every tile's ports.</summary>
+    private readonly OceanFlood flood;
+    /// <summary>The distances across lakes.</summary>
+    private readonly FlatResolver flats;
+    /// <summary>Builders, one per concurrent tile.</summary>
+    private readonly ObjectPool<SpillGraphBuilder> builders;
 
-    /// <summary>A fill stage reading from <paramref name="store"/>.</summary>
+    /// <summary>A fill stage over the tiles of <paramref name="store"/>.</summary>
     /// <param name="store">The tiles.</param>
-    /// <param name="margin">Cells of the neighbours the fill sees at radius 1.</param>
-    /// <param name="lakeCells">Size at which a closed basin stays a terminal lake.</param>
-    /// <param name="maxRadius">Most rings of tiles a fill may grow to.</param>
-    /// <param name="maxRetained">Workspaces kept between fills (the most fills that run at once).</param>
-    public FillStage(TileStore store, int margin, int lakeCells, int maxRadius, int maxRetained)
+    /// <param name="geometry">Tile tables.</param>
+    /// <param name="flatGroundWeight">See <see cref="RiverGraphSettings.FlatGroundWeight"/>.</param>
+    /// <param name="maxRetained">Builders kept between arrivals (the most that run at once).</param>
+    public FillStage(TileStore store, TileGeometry geometry, double flatGroundWeight, int maxRetained)
     {
         this.store = store;
-        this.margin = margin;
-        this.lakeCells = lakeCells;
-        this.maxRadius = maxRadius;
-        workspaces = new ObjectPool<Workspace>(() => new Workspace(store.TileSize), maxRetained);
-        int baseSide = store.TileSize + 2 * margin;
-        baseWindowCells = baseSide * baseSide;
+        flood = new OceanFlood(store, geometry);
+        flats = new FlatResolver(store, flatGroundWeight);
+        builders = new ObjectPool<SpillGraphBuilder>(() => new SpillGraphBuilder(geometry), maxRetained);
     }
 
-    /// <summary>Whether <paramref name="tile"/> can be filled: it is not filled yet and the tiles within its
-    /// <see cref="TileState.FillRadius"/> have all arrived.</summary>
-    /// <param name="tile">The tile.</param>
-    /// <returns>True if ready.</returns>
-    public bool IsReady(TileCoord tile)
-    {
-        TileState? state = store.Get(tile);
-        return state is not null && !state.IsFilled && store.AllWithin(tile, state.FillRadius, _ => true);
-    }
+    /// <summary>Ports whose level is not final, over every tile.</summary>
+    public long OpenPorts => flood.OpenPorts;
 
-    /// <summary>
-    /// Fills a ready tile, growing its window while any of its levels is decided by the window edge: writes its
-    /// levels if it got them (the caller marks it filled), else leaves it waiting for the tiles of its new
-    /// <see cref="TileState.FillRadius"/>.
-    /// </summary>
+    /// <summary>Lakes given their distances so far.</summary>
+    public long Lakes => flats.Lakes;
+
+    /// <summary>Cells of the largest lake so far.</summary>
+    public long LargestLakeCells => flats.LargestLakeCells;
+
+    /// <summary>Lakes found with no outlet (never expected).</summary>
+    public long OutletlessLakes => flats.OutletlessFlats;
+
+    /// <summary>Reduces a newly arrived tile to its spill graph. Thread safe for distinct tiles.</summary>
     /// <param name="state">The tile.</param>
-    /// <returns>Whether it got its levels, and how many of them the edge of the window kept decided.</returns>
-    public FillOutcome Fill(TileState state)
+    /// <returns>Nothing (for <see cref="ParallelWork.Map{T}"/>).</returns>
+    public bool BuildSpillGraph(TileState state)
     {
-        Workspace workspace = workspaces.Rent();
+        SpillGraphBuilder builder = builders.Rent();
         try
         {
-            int tileSize = store.TileSize;
-            while (true)
-            {
-                int padding = margin + (state.FillRadius - 1) * tileSize;
-                Span<float> window = workspace.WindowFor(tileSize + 2 * padding);
-                store.CopyWindow(state.Tile, padding, s => s.Elevation, window, float.NaN);
-                int uncertain = workspace.Filler.Fill(window, tileSize + 2 * padding, lakeCells, padding, tileSize,
-                                                      workspace.CoreLevel);
-                if (uncertain > 0 && state.FillRadius < maxRadius)
-                {
-                    state.FillRadius++;
-                    if (store.AllWithin(state.Tile, state.FillRadius, _ => true))
-                    {
-                        continue;
-                    }
-                    return new FillOutcome(false, 0);
-                }
-                workspace.CoreLevel.CopyTo(state.Level, 0);
-                return new FillOutcome(true, uncertain);
-            }
+            state.Spill = builder.Build(state.Elevation, state.ChannelDirection);
         }
         finally
         {
-            workspace.Trim(baseWindowCells);         // a widened window's scratch is several times the usual
-            workspaces.Return(workspace);
+            builders.Return(builder);
         }
+        return true;
     }
 
-    /// <summary>Scratch for one fill.</summary>
-    private sealed class Workspace
+    /// <summary>
+    /// Takes in tiles whose spill graphs are built, and brings every level and lake up to date.
+    /// </summary>
+    /// <param name="arrivals">The tiles just added (spill graphs built).</param>
+    /// <param name="work">Runs the per-tile work, in parallel where allowed.</param>
+    /// <param name="changed">Receives the tiles whose levels changed.</param>
+    /// <param name="settled">Receives the tiles that got new final levels or lake distances (their directions,
+    /// and their neighbours', may now be possible).</param>
+    /// <param name="throwIfCancelled">Called now and then; throws to abandon the work.</param>
+    public void Update(IReadOnlyList<TileState> arrivals, ParallelWork work, ISet<TileCoord> changed,
+                       ISet<TileCoord> settled, Action throwIfCancelled)
     {
-        /// <summary>The window's heights; grown to the largest window used.</summary>
-        private float[] window = Array.Empty<float>();
-
-        /// <summary>Scratch for tiles of <paramref name="tileSize"/> cells.</summary>
-        public Workspace(int tileSize)
+        var ports = new HashSet<TileCoord>();
+        foreach (TileState state in arrivals)
         {
-            CoreLevel = new float[tileSize * tileSize];
+            flood.Add(state);
+            ports.Add(state.Tile);
         }
+        flood.Run(ports, throwIfCancelled);
 
-        /// <summary>The tile's levels from the last fill, before they are known to be kept.</summary>
-        public float[] CoreLevel { get; }
-
-        /// <summary>The fill, with its own buffers.</summary>
-        public DepressionFill Filler { get; } = new();
-
-        /// <summary>Frees the buffers sized for windows of more than <paramref name="maxCells"/> cells.</summary>
-        /// <param name="maxCells">Largest window worth keeping buffers for.</param>
-        public void Trim(int maxCells)
+        var touched = new List<TileState>(ports.Count);
+        foreach (TileCoord tile in ports)
         {
-            if (window.Length > maxCells)
+            if (store.Get(tile) is { Spill: not null } state)
             {
-                window = Array.Empty<float>();
+                touched.Add(state);
             }
-            Filler.Trim(maxCells);
         }
-
-        /// <summary>The window buffer for a window of <paramref name="side"/> cells.</summary>
-        /// <param name="side">Window side in cells.</param>
-        /// <returns><c>side²</c> values.</returns>
-        public Span<float> WindowFor(int side)
+        touched.Sort((a, b) => a.Tile.CompareTo(b.Tile));
+        CellChange[] outcomes = work.Map(touched, UpdateCells);
+        var lakeCandidates = new HashSet<TileState>();
+        for (int i = 0; i < touched.Count; i++)
         {
-            int n = side * side;
-            if (window.Length < n)
+            if (outcomes[i].LevelsChanged)
             {
-                window = new float[n];
+                changed.Add(touched[i].Tile);
             }
-            return window.AsSpan(0, n);
+            if (!outcomes[i].NewlyFinal)
+            {
+                continue;
+            }
+            settled.Add(touched[i].Tile);
+            for (int dr = -1; dr <= 1; dr++)
+            {
+                for (int dc = -1; dc <= 1; dc++)
+                {
+                    if (store.Get(touched[i].Tile.Offset(dr, dc)) is { FlatsResolved: false } around)
+                    {
+                        lakeCandidates.Add(around);
+                    }
+                }
+            }
         }
+        var ordered = new List<TileState>(lakeCandidates);
+        ordered.Sort((a, b) => a.Tile.CompareTo(b.Tile));
+        flats.Resolve(ordered, settled, throwIfCancelled);
     }
-}
 
-/// <summary>What <see cref="FillStage.Fill"/> did to a tile.</summary>
-/// <param name="Filled">Whether the tile got its levels (else it waits for more tiles).</param>
-/// <param name="UncertainCells">Cells of the tile whose level the edge of the window kept decided (0 when not
-/// filled).</param>
-internal readonly record struct FillOutcome(bool Filled, int UncertainCells);
+    /// <summary>Forgets a tile (it is being removed from the store).</summary>
+    /// <param name="state">The tile.</param>
+    public void Remove(TileState state) => flood.Remove(state);
+
+    /// <summary>
+    /// The levels of a tile's open cells from its ports' latest bounds; drops the spill graph once every level
+    /// of the tile is final. Thread safe for distinct tiles.
+    /// </summary>
+    private static CellChange UpdateCells(TileState state)
+    {
+        TileSpillGraph spill = state.Spill!;
+        PortBounds? bounds = state.Bounds;
+        float[] level = state.Level, prefill = spill.Prefill, portLevel = state.PortLevel;
+        short[] port = spill.Port;
+        bool[] final = state.IsLevelFinal;
+        bool levelsChanged = false;
+        int newlyFinal = 0;
+        for (int i = 0; i < level.Length; i++)
+        {
+            if (final[i])
+            {
+                continue;
+            }
+            int p = port[i];
+            float value;
+            bool exact;
+            if (p == TileSpillGraph.Sea)
+            {
+                (value, exact) = (prefill[i], true);
+            }
+            else if (!float.IsNaN(portLevel[p]))
+            {
+                (value, exact) = (MathF.Max(prefill[i], portLevel[p]), true);
+            }
+            else if (prefill[i] >= bounds!.Upper[p])
+            {
+                (value, exact) = (prefill[i], true);         // the way through the port can only be lower
+            }
+            else
+            {
+                (value, exact) = (MathF.Max(prefill[i], bounds.Lower[p]), false);
+            }
+            if (value != level[i])
+            {
+                level[i] = value;
+                levelsChanged = true;
+            }
+            if (exact)
+            {
+                final[i] = true;
+                newlyFinal++;
+            }
+        }
+        state.OpenCells -= newlyFinal;
+        if (state.OpenCells == 0)
+        {
+            state.Spill = null;
+            state.Bounds = null;
+        }
+        return new CellChange(levelsChanged || newlyFinal > 0, newlyFinal > 0);
+    }
+
+    /// <summary>What <see cref="UpdateCells"/> did to a tile.</summary>
+    /// <param name="LevelsChanged">Whether any level or finality changed.</param>
+    /// <param name="NewlyFinal">Whether any cell's level became final.</param>
+    private readonly record struct CellChange(bool LevelsChanged, bool NewlyFinal);
+}

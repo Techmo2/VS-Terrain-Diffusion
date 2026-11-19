@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
 using Vintagestory.API.MathTools;
@@ -90,6 +91,20 @@ public sealed class TerrainDiffusionCommands
                                  "spawn by default), 'stop' stops, no argument shows progress")
                 .WithArgs(parsers.OptionalWord("radius|stop"), parsers.OptionalInt("x"), parsers.OptionalInt("z"))
                 .HandleWith(OnPregen)
+            .EndSubCommand()
+            .BeginSubCommand("render")
+                .WithDescription("Render the world as built, top down: '<size> [x z] [name]' (or '<size> <name> [x z]') " +
+                                 "generates the square of <size> blocks (around spawn by default) and writes a PNG " +
+                                 "pyramid to TerrainDiffusionRenders/<name>; 'stop' stops; no argument shows progress")
+                .WithArgs(parsers.OptionalWord("size|stop"), parsers.OptionalWord("x|name"), parsers.OptionalWord("z|x"),
+                          parsers.OptionalWord("name|z"))
+                .HandleWith(OnRender)
+            .EndSubCommand()
+            .BeginSubCommand("coast")
+                .WithDescription("Find the coarse model's nearest sea to a position (spawn by default) and a land " +
+                                 "block on its shore, for testing rivers that reach the sea")
+                .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
+                .HandleWith(OnCoast)
             .EndSubCommand()
             .BeginSubCommand("column")
                 .WithDescription("Read back the generated block column at a position, for diagnosing world generation")
@@ -249,6 +264,121 @@ public sealed class TerrainDiffusionCommands
         return TextCommandResult.Success(RiversCompat.DescribeRegion(x, z));
     }
 
+    /// <summary>Coarse cells searched out from the position, each way: about 490 km at the default scale.</summary>
+    private const int CoastSearchCells = 64;
+
+    /// <summary>Coarse cells read per model call while searching for the coast.</summary>
+    private const int CoastBlockCells = 16;
+
+    /// <summary>
+    /// <c>/tdiff coast [x z]</c>: the nearest coarse sea cell to a position, searched square by square outward,
+    /// and the land cell beside it nearest the position (its shore), in blocks.
+    /// </summary>
+    private TextCommandResult OnCoast(TextCommandCallingArgs args)
+    {
+        TerrainDiffusionProvider provider = _mod.Provider;
+        if (provider == null) return TextCommandResult.Error("Terrain Diffusion is not generating this world.");
+        int x, z;
+        if (!args.Parsers[0].IsMissing && !args.Parsers[1].IsMissing)
+        {
+            x = (int)args[0];
+            z = (int)args[1];
+        }
+        else if (args.Caller.Entity != null)
+        {
+            x = (int)args.Caller.Entity.Pos.X;
+            z = (int)args.Caller.Entity.Pos.Z;
+        }
+        else if (SpawnBlock() is { } spawn)
+        {
+            x = spawn.X;
+            z = spawn.Z;
+        }
+        else return TextCommandResult.Error("Give an x and z (the world has no spawn yet).");
+
+        // Read the coarse model in blocks of cells around the position, nearest blocks first
+        (int ci, int cj) = provider.CoarseCellOfBlock(x, z);
+        int span = 2 * CoastSearchCells + CoastBlockCells, origin = -CoastSearchCells - CoastBlockCells / 2;
+        int blocks = span / CoastBlockCells;
+        var order = new List<(int Bi, int Bj)>();
+        for (int bi = 0; bi < blocks; bi++)
+        for (int bj = 0; bj < blocks; bj++) order.Add((bi, bj));
+        int middle = blocks / 2;
+        order.Sort((a, b) => Math.Max(Math.Abs(a.Bi - middle), Math.Abs(a.Bj - middle))
+            .CompareTo(Math.Max(Math.Abs(b.Bi - middle), Math.Abs(b.Bj - middle))));
+
+        var elevation = new float[CoastBlockCells * CoastBlockCells];
+        var precipitation = new float[elevation.Length];
+        var temperature = new float[elevation.Length];
+        var sea = new Dictionary<(int I, int J), bool>();
+        (int I, int J)? nearest = null;
+        double nearestDistance = double.PositiveInfinity;
+        int ring = -1;
+        foreach ((int bi, int bj) in order)
+        {
+            int blockRing = Math.Max(Math.Abs(bi - middle), Math.Abs(bj - middle));
+            if (nearest != null && blockRing > ring + 1) break;     // nothing farther can be nearer
+            int i0 = ci + origin + bi * CoastBlockCells, j0 = cj + origin + bj * CoastBlockCells;
+            if (!provider.CoarseRegion(i0, j0, CoastBlockCells, elevation, precipitation, temperature))
+            {
+                return TextCommandResult.Error("The coarse model failed; see the server log.");
+            }
+            for (int k = 0; k < elevation.Length; k++)
+            {
+                int i = i0 + k / CoastBlockCells, j = j0 + k % CoastBlockCells;
+                bool isSea = elevation[k] <= 0f;
+                sea[(i, j)] = isSea;
+                double distance = Math.Sqrt((double)(i - ci) * (i - ci) + (double)(j - cj) * (j - cj));
+                if (isSea && distance < nearestDistance)
+                {
+                    nearestDistance = distance;
+                    nearest = (i, j);
+                    ring = blockRing;
+                }
+            }
+        }
+        if (nearest is not { } found)
+        {
+            return TextCommandResult.Success(
+                $"No sea within {CoastSearchCells} coarse cells ({CoastSearchCells * provider.CoarseCellBlocks / 1000} km) " +
+                $"of {x}, {z}.");
+        }
+
+        // The shore: the land cell beside the sea cell nearest the position
+        (int I, int J) shore = found;
+        double shoreDistance = double.PositiveInfinity;
+        for (int di = -1; di <= 1; di++)
+        for (int dj = -1; dj <= 1; dj++)
+        {
+            (int I, int J) cell = (found.I + di, found.J + dj);
+            if (!sea.TryGetValue(cell, out bool isSea) || isSea) continue;
+            double distance = Math.Sqrt((double)(cell.I - ci) * (cell.I - ci) + (double)(cell.J - cj) * (cell.J - cj));
+            if (distance < shoreDistance)
+            {
+                shoreDistance = distance;
+                shore = cell;
+            }
+        }
+        (double seaX, double seaZ) = provider.CoarseCellCentre(found.I, found.J);
+        (double shoreX, double shoreZ) = provider.CoarseCellCentre(shore.I, shore.J);
+        double km = nearestDistance * provider.CoarseCellBlocks * _mod.Settings.MetersPerBlock / 1000.0;
+        return TextCommandResult.Success(
+            $"Nearest coarse sea to {x}, {z}: {seaX:0}, {seaZ:0} ({km:0} km). Shore (land beside it): {shoreX:0}, {shoreZ:0}.");
+    }
+
+    /// <summary>The world's spawn block, or null before it has one (the game throws until then).</summary>
+    private BlockPos SpawnBlock()
+    {
+        try
+        {
+            return _api.World.DefaultSpawnPosition?.AsBlockPos;
+        }
+        catch (NullReferenceException)
+        {
+            return null;
+        }
+    }
+
     /// <summary><c>/tdiff tiles [clear]</c>: shows or empties the world's tile database.</summary>
     private TextCommandResult OnTiles(TextCommandCallingArgs args)
     {
@@ -323,6 +453,71 @@ public sealed class TerrainDiffusionCommands
             $"Pregen started: Radius is {TilePregenerator.Count(radius)} blocks " +
             $"({TilePregenerator.Count(job.TileCount)} tiles and {job.CoarseAreaCount} coarse tiles).{eta} " +
             "Stop with /tdiff pregen stop.");
+    }
+
+    /// <summary>
+    /// <c>/tdiff render</c>: starts a top-down render of the world as built (<see cref="Debug.WorldRender"/>),
+    /// stops it, or shows its progress.
+    /// </summary>
+    private TextCommandResult OnRender(TextCommandCallingArgs args)
+    {
+        Debug.WorldRender current = _mod.Render;
+        string word = args.Parsers[0].IsMissing ? "" : ((string)args[0]).Trim().ToLowerInvariant();
+        if (word == "") return TextCommandResult.Success(current?.Describe() ?? "No render yet. Start one with /tdiff render <size> [x z] [name].");
+        if (word == "stop")
+        {
+            if (current == null || !current.Running) return TextCommandResult.Error("No render is running.");
+            current.Stop();
+            return TextCommandResult.Success($"Stopped render {current.Name}.");
+        }
+
+        if (!int.TryParse(word, NumberStyles.Integer, CultureInfo.InvariantCulture, out int size) || size < 32
+            || size > Debug.WorldRender.MaxSizeBlocks)
+        {
+            return TextCommandResult.Error(
+                $"Usage: /tdiff render <size 32-{Debug.WorldRender.MaxSizeBlocks}> [x z] [name], or /tdiff render stop.");
+        }
+        if (current != null && current.Running)
+            return TextCommandResult.Error($"A render is already running: {current.Describe()}. Stop it first with /tdiff render stop.");
+
+        // The rest is "[x z] [name]" or "[name] [x z]": a name is whatever is not a number.
+        var rest = new List<string>();
+        for (int i = 1; i <= 3; i++) if (!args.Parsers[i].IsMissing) rest.Add(((string)args[i]).Trim());
+        string given = null;
+        if (rest.Count > 0 && !int.TryParse(rest[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            given = rest[0];
+            rest.RemoveAt(0);
+        }
+        else if (rest.Count == 3)
+        {
+            given = rest[2];
+            rest.RemoveAt(2);
+        }
+        int x, z;
+        if (rest.Count == 2 && int.TryParse(rest[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out x)
+            && int.TryParse(rest[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out z))
+        {
+        }
+        else if (rest.Count == 0)
+        {
+            BlockPos spawn = _api.World.DefaultSpawnPosition?.AsBlockPos;
+            x = spawn?.X ?? _api.WorldManager.MapSizeX / 2;
+            z = spawn?.Z ?? _api.WorldManager.MapSizeZ / 2;
+        }
+        else
+        {
+            return TextCommandResult.Error("Usage: /tdiff render <size> [x z] [name], or /tdiff render <size> <name> [x z].");
+        }
+        string name = given == null
+            ? $"render-{x}-{z}-{size}"
+            : string.Concat(given.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+        if (name.Length == 0) return TextCommandResult.Error("The name must have letters, digits, - or _.");
+
+        var job = new Debug.WorldRender(_api, _mod.BuiltSurface, name, x, z, size, vegetation: false);
+        _mod.Render = job;
+        job.Start();
+        return TextCommandResult.Success($"Render {name} started: {job.Describe()}. Files go to {job.Directory}.");
     }
 
     /// <summary><c>/tdiff pregen stop</c>: stops the running job after its current tile and forgets it.</summary>

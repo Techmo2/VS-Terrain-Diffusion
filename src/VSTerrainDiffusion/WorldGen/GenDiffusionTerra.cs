@@ -39,8 +39,17 @@ public sealed partial class GenDiffusionTerra
     /// <summary>The world's sea level.</summary>
     private readonly int _seaLevel;
 
-    /// <summary>Decides which wetland columns hold a pool: patches about a dozen blocks across.</summary>
-    private readonly Pipeline.FastNoiseLite _wetlandNoise;
+    /// <summary>
+    /// River water blocks by current; null without lakes and rivers, or when the blocks are missing and
+    /// rivers and lakes are vanilla still water.
+    /// </summary>
+    private readonly RiverCurrentPalette _currents;
+
+    /// <summary>Wanders the banks of wide channels (<see cref="RiverBankNoise"/>).</summary>
+    private readonly RiverBankNoise _bankNoise;
+
+    /// <summary>Shapes the beds and bank slopes of channels (<see cref="RiverBedNoise"/>).</summary>
+    private readonly RiverBedNoise _bedNoise;
 
     /// <summary>A generator for one world.</summary>
     /// <param name="api">The server.</param>
@@ -57,12 +66,14 @@ public sealed partial class GenDiffusionTerra
         _mapSizeY = settings.MapSizeY;
         _seaLevel = settings.SeaLevel;
 
-        // Patches about a dozen blocks across: pools cluster into open water and leave marsh between.
-        _wetlandNoise = new Pipeline.FastNoiseLite(api.WorldManager.Seed ^ 0x3E71A4D);
-        _wetlandNoise.SetNoiseType(Pipeline.FastNoiseLite.NoiseType.OpenSimplex2);
-        _wetlandNoise.SetFrequency(1f / 12f);
-        _wetlandNoise.SetFractalType(Pipeline.FastNoiseLite.FractalType.FBm);
-        _wetlandNoise.SetFractalOctaves(2);
+        _bankNoise = new RiverBankNoise(api.WorldManager.Seed);
+        _bedNoise = new RiverBedNoise(api.WorldManager.Seed);
+        if (water != null)
+        {
+            var palette = new RiverCurrentPalette(api.World);
+            if (palette.Complete) _currents = palette;
+            else api.Logger.Warning("[{0}] River water blocks are missing, so rivers are placed as still water.", Core.DiffusionPaths.ModId);
+        }
     }
 
     /// <summary>
@@ -82,8 +93,8 @@ public sealed partial class GenDiffusionTerra
             ? BuildTaperMap(request)
             : null;
 
-        // A peek's chunks are thrown away, so it takes the lakes as far as they are known rather
-        // than waiting for them, and no rivers.
+        // A peek's chunks are thrown away, so it takes the lakes where they happen to be known rather
+        // than working them out, and no rivers.
         SettledWater water = _water == null ? null
             : ChunkPeekScope.Active ? _water.Peek(chunkX, chunkZ)
             : _water.Settle(chunkX, chunkZ);
@@ -93,7 +104,7 @@ public sealed partial class GenDiffusionTerra
         // to happen for every chunk, not only the ones a river runs through.
         Array riverSamples = RiversCompat.SamplesForChunk(chunkX, chunkZ, chunks);
 
-        ColumnPlan plan = PlanColumns(chunkX, chunkZ, taperMap, water?.LakeTop, riverSamples);
+        ColumnPlan plan = PlanColumns(chunkX, chunkZ, taperMap, water?.LakeTop, water?.GroundShift, riverSamples);
         CutWater(plan, water, mapChunk, chunkX, chunkZ);
         PlaceBlocks(chunks, plan);
 
@@ -131,6 +142,13 @@ public sealed partial class GenDiffusionTerra
         public RiversCompat.Sample[] RiverColumn;
 
         /// <summary>
+        /// Each column's current, packed (<see cref="RiverCurrentPalette.Code"/>), 0 where the water is
+        /// still; null when no column has a current. Moving water is placed as vanilla water that never
+        /// freezes, and <see cref="RiverWaterPass"/> gives it its current later.
+        /// </summary>
+        public byte[] Currents;
+
+        /// <summary>
         /// The lowest river bed or pool floor in the chunk. The bulk fill cannot look at individual
         /// columns, so it has to stop underneath every channel that will be cut out of them.
         /// </summary>
@@ -147,17 +165,19 @@ public sealed partial class GenDiffusionTerra
     }
 
     /// <summary>
-    /// Every column's ground and lake water, from the model's tile, the border taper and Rivers'
-    /// valleys.
+    /// Every column's ground and lake water, from the model's tile, the squeeze to the trunk rivers, the border
+    /// taper and Rivers' valleys.
     /// </summary>
     /// <param name="chunkX">The chunk column's X, in chunks.</param>
     /// <param name="chunkZ">The chunk column's Z, in chunks.</param>
     /// <param name="taperMap">Blend targets towards neighbours' committed heights, or null.</param>
     /// <param name="lakeTop">Each column's lake surface, or null without lakes.</param>
+    /// <param name="groundShift">Blocks each column's ground is moved by to fit the trunk rivers crossing it
+    /// (<see cref="SettledWater.GroundShift"/>), or null.</param>
     /// <param name="riverSamples">Rivers' samples for the chunk, or null when Rivers is not shaping it.</param>
     /// <returns>The plan, before channels and pools are cut; <see cref="ColumnPlan.GroundY"/> is still unset.</returns>
     private ColumnPlan PlanColumns(int chunkX, int chunkZ, WeightedTaper[] taperMap, short[] lakeTop,
-                                   Array riverSamples)
+                                   short[] groundShift, Array riverSamples)
     {
         var plan = new ColumnPlan { MaxWaterTop = _seaLevel - 1 };
         int[] surfaceY = plan.SurfaceY;
@@ -182,7 +202,8 @@ public sealed partial class GenDiffusionTerra
                 _provider.GetTileAt(worldX, worldZ, ref tile);
                 int tileIndex = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
 
-                int y = tile.SurfaceY[tileIndex];
+                // The model's ground, squeezed to the trunk rivers that have to cross it
+                int y = tile.SurfaceY[tileIndex] + (groundShift?[index2d] ?? 0);
                 if (taperMap != null)
                 {
                     WeightedTaper taper = taperMap[index2d];
@@ -229,8 +250,7 @@ public sealed partial class GenDiffusionTerra
 
     /// <summary>
     /// Cuts the river channels into the plan, the ground stopping at the bed and river water
-    /// filling it up to the river's surface, flush with the banks; saves their current; and, where
-    /// Rivers is not shaping the chunk, opens the wetland's pools.
+    /// filling it up to the river's surface, flush with the banks; and saves their current.
     /// </summary>
     /// <param name="plan">The plan; its <see cref="ColumnPlan.GroundY"/> is set here.</param>
     /// <param name="water">The chunk's settled water, or null without lakes and rivers.</param>
@@ -245,12 +265,21 @@ public sealed partial class GenDiffusionTerra
         int[] waterTop = plan.WaterTop;
         bool[] isOcean = plan.IsOcean;
 
-        Channels channels = water?.Rivers is { Length: > 0 } rivers ? StampChannels(rivers, chunkX, chunkZ) : null;
+        Channels channels = water?.Rivers is { Length: > 0 } rivers ? StampChannels(rivers, chunkX, chunkZ, plan) : null;
         if (channels != null)
         {
+            channels.LeaveLakes(plan.IsLake);
             for (int i = 0; i < groundY.Length; i++)
             {
-                if (channels.Top[i] == int.MaxValue || isOcean[i]) continue;
+                if (isOcean[i]) continue;
+
+                // The banks slope down to the water instead of standing over it as a wall.
+                if (channels.SlopeTop[i] < groundY[i])
+                {
+                    groundY[i] = channels.SlopeTop[i];
+                    plan.MinChannelFloor = Math.Min(plan.MinChannelFloor, groundY[i]);
+                }
+                if (channels.Top[i] == int.MaxValue) continue;
                 int top = Math.Min(channels.Top[i], surfaceY[i]);
                 int bed = Math.Max(1, top - channels.Depth[i]);
                 groundY[i] = Math.Min(groundY[i], bed);
@@ -258,13 +287,12 @@ public sealed partial class GenDiffusionTerra
                 waterTop[i] = Math.Max(waterTop[i], channels.Wet[i] ? top : bed);
             }
             WriteRiverFlow(mapChunk, channels, groundY, surfaceY, isOcean);
-        }
-
-        byte[] wetland = water?.Wetland;
-        if (wetland != null && plan.RiverColumn == null)
-        {
-            AddWetlandPools(chunkX, chunkZ, wetland, water.Rivers, surfaceY, groundY, waterTop, plan.IsLake,
-                plan.Tapered, ref plan.MinChannelFloor);
+            if (_currents != null)
+            {
+                plan.Currents = Currents(channels, plan);
+                WriteRiverBanks(mapChunk, channels, water.Rivers, isOcean);
+                RiverWaterRecord.Write(mapChunk, plan.Currents, PlanBoulders(water.Rivers, chunkX, chunkZ, groundY, waterTop));
+            }
         }
     }
 
@@ -290,6 +318,7 @@ public sealed partial class GenDiffusionTerra
         bool[] isLake = plan.IsLake;
         bool[] freezes = plan.Freezes;
         RiversCompat.Sample[] riverColumn = plan.RiverColumn;
+        byte[] currents = plan.Currents;
 
         // Layer 0 is always mantle, mirroring vanilla.
         chunks[0].Data.SetBlockBulk(0, ChunkSize, ChunkSize, _globalConfig.mantleBlockId);
@@ -317,6 +346,7 @@ public sealed partial class GenDiffusionTerra
                 int surface = groundY[index2d];
                 int top = waterTop[index2d];
                 int waterId = isOcean[index2d] && !isLake[index2d] ? saltWaterId : freshWaterId;
+                bool moving = waterId == freshWaterId && currents != null && currents[index2d] != 0;
 
                 for (int y = solidTo + 1; y <= fillTop; y++)
                 {
@@ -341,10 +371,8 @@ public sealed partial class GenDiffusionTerra
                     }
                     else if (y <= top)
                     {
-                        // Fresh water can freeze over; open ocean uses the salt water block.
-                        int fluid = (y == top && freezes[index2d] && waterId != saltWaterId)
-                            ? lakeIceId
-                            : waterId;
+                        // Fresh water can freeze over unless it moves; open ocean uses the salt water block.
+                        int fluid = y == top && freezes[index2d] && waterId != saltWaterId && !moving ? lakeIceId : waterId;
                         blocks.SetFluid(index3d, fluid);
                     }
                 }

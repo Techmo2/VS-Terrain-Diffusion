@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Runtime.ExceptionServices;
 using System.Threading;
-using System.Threading.Tasks;
 using TerrainDiffusion.Water.Grid;
 using TerrainDiffusion.Water.Meander;
 using TerrainDiffusion.Water.World;
@@ -11,30 +9,37 @@ using TerrainDiffusion.Water.World;
 namespace TerrainDiffusion.Water;
 
 /// <summary>
-/// Lakes, rivers and meandering for an unbounded world whose terrain arrives tile by tile, in any order.
+/// Lakes, rivers and meandering for an unbounded world whose terrain arrives tile by tile, in any order, with
+/// every river followed to the sea and every lake filled until it overflows, however far that takes.
 /// </summary>
 /// <remarks>
-/// <para>Every cell's next cell is decided once, by its own tile, from a bounded neighbourhood, so the river
-/// network is one graph whatever order the tiles come in, and the water of the same world is the same in any
-/// order. Each tile goes through three stages, each as soon as what it needs has arrived:</para>
+/// <para>The water is that of the whole world: no window, size or distance limits it, and it is the same in any
+/// order tiles arrive in. Each tile goes through two stages, each as soon as what it needs is known:</para>
 /// <list type="number">
-/// <item><description><b>Fill</b> (needs the tile's 8 neighbours, or more rings of tiles where a lake runs into
-/// the edge of its window): the water level of each cell, lakes filled to their spill
-/// (<see cref="Lakes.DepressionFill"/>, <see cref="World.FillStage"/>).</description></item>
-/// <item><description><b>Directions</b> (needs the neighbours' fill, rarely the 5 × 5 tiles'): the neighbour each
-/// cell's water steps to, strictly downhill and aimed by the meander headings
-/// (<see cref="Routing.FlowDirectionSolver"/>, <see cref="MeanderField"/>).</description></item>
-/// <item><description><b>Discharge</b>: upstream cells per cell; a change propagates downstream tile to tile
-/// until nothing changes (<see cref="World.DischargeStage"/>).</description></item>
+/// <item><description><b>Levels</b>: the fill from the sea (<see cref="World.FillStage"/>). Each tile is reduced
+/// to its perimeter ports (<see cref="Lakes.TileSpillGraph"/>) and one flood over the ports of every tile
+/// (<see cref="Lakes.OceanFlood"/>) bounds their levels from above (known ways to the sea) and below (ways out
+/// through ground not generated yet); a level is final where the two meet. A terminal basin fills until it
+/// overflows, however large. Once a lake's cells and shore are all final, the distances across it are worked out
+/// whole (<see cref="Lakes.FlatResolver"/>).</description></item>
+/// <item><description><b>Directions and discharge</b> (<see cref="World.FlowStage"/>; needs the tile's levels and
+/// lakes, and its neighbours' levels within the meander padding). Each cell's water steps to a neighbour strictly
+/// downhill, aimed by the meander headings (<see cref="Routing.TileFlowInputs"/>, <see cref="MeanderField"/>);
+/// every land cell has a way down, so every path ends in the sea. A cell is decided once every neighbour that
+/// may step into it has decided: its discharge (upstream cells) is final then, and its direction is chosen with
+/// the meander field at the wavelength for that discharge (<see cref="MeanderSettings.WavelengthGrowthAreaKm2"/>:
+/// wide rivers meander in longer bends). Decisions spread downstream, tile to tile.</description></item>
 /// </list>
-/// <para>A cell's discharge is final once everything upstream of it is known, or once the known part reaches the
-/// cap: then it can never change. A chunk is released once all its cells are final, and never changes after.
-/// <see cref="GetWantedTiles"/> names the tiles the unfinished water near a point is waiting on, so a generator
-/// can make those first.</para>
-/// <para><b>Threads.</b> One caller at a time: <see cref="AddTile"/> and the other members must not run
-/// concurrently with each other. <see cref="Cancel"/> may be called from any thread at any time. Internally,
-/// tiles made ready by one arrival, or by one batch (<see cref="AddTiles"/>), are filled and routed in parallel
-/// (up to <see cref="RiverGraphSettings.MaxDegreeOfParallelism"/>); the result does not depend on it.</para>
+/// <para>A cell is decided once everything that may flow into it is known (or once its known discharge reaches
+/// <see cref="RiverGraphSettings.DischargeCap"/>, unlimited by default), and never changes after. A chunk is
+/// released once all its cells, and those of its tile within <see cref="RiverGraphSettings.ReleaseMarginCells"/>,
+/// are decided. <see cref="GetWantedTiles"/> names the tiles the unfinished water near a point is waiting on in
+/// the order to generate them: down to the sea first, then up every river reaching the point until its whole
+/// watershed is known.</para>
+/// <para><b>Threads.</b> One caller at a time: <see cref="AddTile(TileCoord, ReadOnlySpan{float})"/> and the other members must not run
+/// concurrently with each other. <see cref="Cancel"/> may be called from any thread at any time. Internally, the
+/// tiles of one batch (<see cref="AddTiles"/>) are reduced, updated and prepared in parallel (up to
+/// <see cref="RiverGraphSettings.MaxDegreeOfParallelism"/>); the result does not depend on it.</para>
 /// <para><b>Coordinates.</b> Tile (Row, Column) covers world cells <c>[Row · T, (Row + 1) · T)</c> along Z by
 /// <c>[Column · T, (Column + 1) · T)</c> along X, for tile size T. Every per-tile array is row-major.</para>
 /// </remarks>
@@ -44,49 +49,41 @@ public sealed class RiverGraph
     private readonly TileGeometry geometry;
     /// <summary>The tiles held.</summary>
     private readonly TileStore store;
-    /// <summary>Stage 1: water levels.</summary>
+    /// <summary>Stage 1: water levels and lakes.</summary>
     private readonly FillStage fill;
-    /// <summary>Stage 2: directions and networks.</summary>
-    private readonly RoutingStage routing;
-    /// <summary>Stage 3: discharge and release.</summary>
-    private readonly DischargeStage discharge;
+    /// <summary>Stage 2: directions, discharge and release.</summary>
+    private readonly FlowStage flow;
     /// <summary>The search behind <see cref="GetWantedTiles"/>.</summary>
-    private readonly UpstreamDemand demand;
+    private readonly WatershedDemand demand;
     /// <summary>Set by <see cref="Cancel"/>. Never disposed: it has no timer or wait handle to release.</summary>
     private readonly CancellationTokenSource cancellation = new();
+    /// <summary>Runs per-tile work in parallel.</summary>
+    private readonly ParallelWork work;
+    /// <summary>Which cells are drawn as rivers.</summary>
+    private readonly TributaryPruner pruner;
 
-    /// <summary>Filled cells decided only by their window edge.</summary>
-    private long uncertainCells;
-
-    /// <summary>Terminal lakes found while routing.</summary>
-    private long terminalFlats;
-
-    /// <summary>Cells of over-wide flats made sinks.</summary>
-    private long escapedCells;
-    /// <summary>Target sinuosity summed over routed land cells.</summary>
+    /// <summary>Land cells prepared as sinks (never expected).</summary>
+    private long landSinks;
+    /// <summary>Target sinuosity summed over prepared land cells.</summary>
     private double sinuositySum;
-    /// <summary>Routed land cells counted in <see cref="sinuositySum"/>.</summary>
+    /// <summary>Prepared land cells counted in <see cref="sinuositySum"/>.</summary>
     private long sinuosityCells;
-    /// <summary>Stopwatch ticks spent filling.</summary>
+    /// <summary>Stopwatch ticks spent on levels and lakes.</summary>
     private long fillTicks;
-
-    /// <summary>Stopwatch ticks spent routing.</summary>
+    /// <summary>Stopwatch ticks spent preparing tiles' flow (headings included).</summary>
     private long routeTicks;
-
     /// <summary>Stopwatch ticks spent on meander headings, summed over threads.</summary>
     private long meanderTicks;
-
-    /// <summary>Stopwatch ticks spent on discharge and release.</summary>
+    /// <summary>Stopwatch ticks spent deciding directions and discharge, and releasing.</summary>
     private long dischargeTicks;
-
-    /// <summary>Stopwatch ticks of the last <see cref="AddTile"/>.</summary>
+    /// <summary>Stopwatch ticks of the last <see cref="AddTiles"/>.</summary>
     private long lastAddTicks;
     /// <summary>Bumped when a tile is forgotten (invalidates the wanted-tiles cache).</summary>
     private int revision;
     /// <summary>The query the cached wanted tiles answer.</summary>
     private WantedQuery? wantedKey;
     /// <summary>The cached answer of <see cref="GetWantedTiles"/>.</summary>
-    private IReadOnlyCollection<TileCoord> wantedTiles = Array.Empty<TileCoord>();
+    private IReadOnlyList<TileCoord> wantedTiles = Array.Empty<TileCoord>();
 
     /// <summary>An empty world with the meander field laid out from the seed.</summary>
     /// <param name="settings">Settings (validated).</param>
@@ -114,11 +111,12 @@ public sealed class RiverGraph
                 ? new MeanderField(meander, settings.CellSizeMetres, settings.Seed)
                 : new MeanderField(meander, settings.CellSizeMetres, settings.Seed, meanderTables);
         }
-        fill = new FillStage(store, settings.EffectiveFillMargin, settings.EffectiveLakeCells, settings.MaxFillRadius,
+        work = new ParallelWork(settings.MaxDegreeOfParallelism, cancellation.Token);
+        fill = new FillStage(store, geometry, settings.FlatGroundWeight, settings.MaxDegreeOfParallelism);
+        flow = new FlowStage(store, geometry, Meander, settings.DischargeCap, settings.ReleaseMarginCells,
                              settings.MaxDegreeOfParallelism);
-        routing = new RoutingStage(store, geometry, Meander, settings.FlatGroundWeight, settings.MaxDegreeOfParallelism);
-        discharge = new DischargeStage(store, geometry, settings.DischargeCap);
-        demand = new UpstreamDemand(store, geometry, settings.DischargeCap);
+        demand = new WatershedDemand(store, geometry);
+        pruner = new TributaryPruner(store);
     }
 
     /// <summary>The settings.</summary>
@@ -127,12 +125,16 @@ public sealed class RiverGraph
     /// <summary>The meander field, or null without meandering.</summary>
     public MeanderField? Meander { get; }
 
-    /// <summary>Tile arrivals so far. Each <see cref="AddTile"/> is one step; chunks it releases carry
+    /// <summary>Tile arrivals so far. Each <see cref="AddTile(TileCoord, ReadOnlySpan{float})"/> is one step; chunks it releases carry
     /// <c>Step − 1</c>.</summary>
     public int Step { get; private set; }
 
     /// <summary>Tiles held.</summary>
     public int TileCount => store.Count;
+
+    /// <summary>The pruning that decides which cells are drawn as rivers (<see cref="TileWater.IsRiver"/>), or
+    /// null for none; see <see cref="SetRiverPruning"/>.</summary>
+    public RiverPruning? RiverPruning => pruner.Pruning;
 
     /// <summary>Whether <see cref="Cancel"/> was called.</summary>
     public bool IsCancelled => cancellation.IsCancellationRequested;
@@ -140,7 +142,7 @@ public sealed class RiverGraph
     /// <summary>
     /// Abandons this world: the work in progress throws <see cref="OperationCanceledException"/> at its next
     /// check, and so does every later call that changes it. Safe from any thread. A world cancelled in the middle
-    /// of <see cref="AddTile"/> may be inconsistent and must be discarded.
+    /// of <see cref="AddTile(TileCoord, ReadOnlySpan{float})"/> may be inconsistent and must be discarded.
     /// </summary>
     public void Cancel() => cancellation.Cancel();
 
@@ -150,7 +152,7 @@ public sealed class RiverGraph
     public bool Contains(TileCoord tile) => store.Contains(tile);
 
     /// <summary>
-    /// Adds a generated tile and does every stage it makes possible, here and in its neighbours.
+    /// Adds a generated tile and does every stage it makes possible, here and anywhere else in the world.
     /// </summary>
     /// <param name="tile">The tile; must not be held already.</param>
     /// <param name="elevation">Its terrain height in metres per cell, row-major, <c>TileSize²</c> finite values
@@ -163,19 +165,38 @@ public sealed class RiverGraph
         => AddTiles(new ReadOnlySpan<TileCoord>(in tile), elevation);
 
     /// <summary>
+    /// Adds a generated tile with the water each cell gives its river (<see cref="TileWater.RiverFlow"/> sums it
+    /// downstream), and does every stage it makes possible.
+    /// </summary>
+    /// <param name="tile">The tile; must not be held already.</param>
+    /// <param name="elevation">As for <see cref="AddTile(TileCoord, ReadOnlySpan{float})"/>.</param>
+    /// <param name="runoff">Per cell, row-major, <c>TileSize²</c> finite values (copied), e.g. runoff in mm/yr;
+    /// empty for 1 per cell.</param>
+    /// <returns>The tiles whose water changed, and the chunks released.</returns>
+    public TileUpdate AddTile(TileCoord tile, ReadOnlySpan<float> elevation, ReadOnlySpan<float> runoff)
+        => AddTiles(new ReadOnlySpan<TileCoord>(in tile), elevation, runoff);
+
+    /// <summary>
     /// Adds several generated tiles at once and does every stage they make possible. The water is the same as
     /// adding them one by one (in any order); only the release steps differ (every chunk released carries the
-    /// last arrival's step). Use it when tiles arrive faster than they are solved: the tiles they make ready are
-    /// filled and routed in parallel, and the discharge is swept once.
+    /// last arrival's step). Use it when tiles arrive faster than they are solved: the tiles are reduced and
+    /// prepared in parallel, and the flood and the propagation of decisions run once.
     /// </summary>
     /// <param name="tiles">The tiles; distinct, none held already. They take steps in this order.</param>
-    /// <param name="elevations">Their heights, one tile after the other, each as for <see cref="AddTile"/>
-    /// (<c>tiles.Length · TileSize²</c> values, copied).</param>
+    /// <param name="elevations">Their heights, one tile after the other, each as for
+    /// <see cref="AddTile(TileCoord, ReadOnlySpan{float})"/> (<c>tiles.Length · TileSize²</c> values, copied).</param>
+    /// <param name="runoff">The water each cell gives its river, laid out as <paramref name="elevations"/>
+    /// (<see cref="TileWater.RiverFlow"/> sums it downstream); empty for 1 per cell.</param>
+    /// <param name="channels">Per tile (in the order of <paramref name="tiles"/>), its channel cells
+    /// (<see cref="ChannelCell"/>: trunk rivers decided outside the graph), or null for none; null for no channels
+    /// anywhere. A channel cell must be land (height above 0), listed once.</param>
     /// <returns>The tiles whose water changed (every added tile among them), and the chunks released.</returns>
-    /// <exception cref="ArgumentException">The elevations have the wrong size or a non-finite value.</exception>
+    /// <exception cref="ArgumentException">The elevations have the wrong size or a non-finite value, or a channel
+    /// cell is out of range, repeated, in the sea, or has an invalid direction or value.</exception>
     /// <exception cref="InvalidOperationException">A tile is held already or listed twice. Nothing is added.</exception>
     /// <exception cref="OperationCanceledException">The world was cancelled.</exception>
-    public TileUpdate AddTiles(ReadOnlySpan<TileCoord> tiles, ReadOnlySpan<float> elevations)
+    public TileUpdate AddTiles(ReadOnlySpan<TileCoord> tiles, ReadOnlySpan<float> elevations,
+                               ReadOnlySpan<float> runoff = default, IReadOnlyList<ChannelCell[]?>? channels = null)
     {
         ThrowIfCancelled();
         int cells = geometry.CellCount;
@@ -183,6 +204,18 @@ public sealed class RiverGraph
         {
             throw new ArgumentException($"{tiles.Length} tiles need {(long)tiles.Length * cells} heights, not {elevations.Length}.",
                                         nameof(elevations));
+        }
+        if (!runoff.IsEmpty && runoff.Length != elevations.Length)
+        {
+            throw new ArgumentException($"The runoff must be empty or {elevations.Length} values, not {runoff.Length}.",
+                                        nameof(runoff));
+        }
+        for (int i = 0; i < runoff.Length; i++)
+        {
+            if (!float.IsFinite(runoff[i]))
+            {
+                throw new ArgumentException($"Runoff {i % cells} of tile {tiles[i / cells]} is {runoff[i]}.", nameof(runoff));
+            }
         }
         var arriving = new HashSet<TileCoord>();
         for (int k = 0; k < tiles.Length; k++)
@@ -200,31 +233,50 @@ public sealed class RiverGraph
                 throw new InvalidOperationException($"Tile {tiles[k]} has arrived already.");
             }
         }
+        ValidateChannels(tiles, elevations, channels);
 
         long start = Stopwatch.GetTimestamp();
         var changed = new HashSet<TileCoord>();
+        var arrivals = new List<TileState>(tiles.Length);
         for (int k = 0; k < tiles.Length; k++)
         {
-            store.Add(new TileState(tiles[k], elevations.Slice(k * cells, cells),
-                                    geometry.ChunksPerSide * geometry.ChunksPerSide, Step));
+            var state = new TileState(tiles[k], elevations.Slice(k * cells, cells),
+                                      geometry.ChunksPerSide * geometry.ChunksPerSide, Step,
+                                      runoff.IsEmpty ? default : runoff.Slice(k * cells, cells), channels?[k]);
+            store.Add(state);
+            arrivals.Add(state);
             Step++;
             changed.Add(tiles[k]);
         }
         int releaseStep = Step - 1;
         var released = new List<ReleasedChunk>();
 
-        List<TileState> filled = FillReadyTilesAround(arriving, changed);
-        List<TileState> routed = RouteReadyTilesAround(filled);
+        long fillStart = Stopwatch.GetTimestamp();
+        work.Map(arrivals, fill.BuildSpillGraph);
+        var settled = new HashSet<TileCoord>();
+        fill.Update(arrivals, work, changed, settled, ThrowIfCancelled);
+        fillTicks += Stopwatch.GetTimestamp() - fillStart;
 
+        List<TileState> prepared = PrepareReadyTilesAround(settled);
+        pruner.Track(prepared);
+
+        // Sweep the new tiles, and every prepared tile beside one or beside new final levels: a cell waiting on
+        // a neighbour may be free now (it can see the neighbour's choices, or that its cells are lower)
         long dischargeStart = Stopwatch.GetTimestamp();
-        var sweep = new HashSet<TileCoord>();
-        foreach (TileState state in routed)
+        var sources = new HashSet<TileCoord>(settled);
+        foreach (TileState state in prepared)
+        {
+            sources.Add(state.Tile);
+            changed.Add(state.Tile);
+        }
+        var sweep = new SortedSet<TileCoord>();
+        foreach (TileCoord source in sources)
         {
             for (int dr = -1; dr <= 1; dr++)
             {
                 for (int dc = -1; dc <= 1; dc++)
                 {
-                    TileCoord around = state.Tile.Offset(dr, dc);
+                    TileCoord around = source.Offset(dr, dc);
                     if (store.Get(around)?.IsRouted == true)
                     {
                         sweep.Add(around);
@@ -232,13 +284,34 @@ public sealed class RiverGraph
                 }
             }
         }
-        discharge.Propagate(sweep, releaseStep, changed, released, ThrowIfCancelled);
+        flow.Propagate(sweep, releaseStep, changed, released, ThrowIfCancelled);
+        pruner.Refresh(changed);
         dischargeTicks += Stopwatch.GetTimestamp() - dischargeStart;
 
         var changedTiles = new List<TileCoord>(changed);
         changedTiles.Sort();
         lastAddTicks = Stopwatch.GetTimestamp() - start;
         return new TileUpdate(changedTiles, released);
+    }
+
+    /// <summary>
+    /// Sets which cells are drawn as rivers: long rivers with few branches (see <see cref="Water.RiverPruning"/>),
+    /// given per cell by <see cref="TileWater.IsRiver"/> once <see cref="TileWater.IsRiverDecided"/>. It changes
+    /// nothing else. Every held tile's verdicts are worked out afresh; a world whose rivers are baked must set it
+    /// once, before its first tile, and keep it.
+    /// </summary>
+    /// <param name="pruning">The pruning, or null for none.</param>
+    /// <returns>The tiles whose verdicts changed (no chunk is released).</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
+    /// <exception cref="OperationCanceledException">The world was cancelled.</exception>
+    public TileUpdate SetRiverPruning(RiverPruning? pruning)
+    {
+        ThrowIfCancelled();
+        var changed = new HashSet<TileCoord>();
+        pruner.Reset(pruning, changed);
+        var changedTiles = new List<TileCoord>(changed);
+        changedTiles.Sort();
+        return new TileUpdate(changedTiles, Array.Empty<ReleasedChunk>());
     }
 
     /// <summary>The water of a held tile.</summary>
@@ -254,18 +327,19 @@ public sealed class RiverGraph
 
     /// <summary>
     /// The ungenerated tiles that the not yet final water within <paramref name="radius"/> tiles of a point is
-    /// waiting on (for a generator to make first). Cached until the next change.
+    /// waiting on, first to generate first: the tiles toward the sea (lowest way out first), then the point's own,
+    /// then those around and upstream, breadth first from the point. Cached until the next change.
     /// </summary>
     /// <param name="focusRow">The point's row, in tiles (fractional).</param>
     /// <param name="focusColumn">The point's column, in tiles (fractional).</param>
     /// <param name="radius">Radius in tiles.</param>
-    /// <returns>The tiles, unordered.</returns>
-    public IReadOnlyCollection<TileCoord> GetWantedTiles(double focusRow, double focusColumn, double radius)
+    /// <returns>The tiles, in order.</returns>
+    public IReadOnlyList<TileCoord> GetWantedTiles(double focusRow, double focusColumn, double radius)
     {
         var key = new WantedQuery(Step, revision, focusRow, focusColumn, radius);
         if (wantedKey != key)
         {
-            wantedTiles = demand.Find(focusRow, focusColumn, radius);
+            wantedTiles = demand.Find(focusRow, focusColumn, radius, pruner.Pruning is not null);
             wantedKey = key;
         }
         return wantedTiles;
@@ -279,26 +353,28 @@ public sealed class RiverGraph
     /// <returns>Whether it was held.</returns>
     public bool ForgetTile(TileCoord tile)
     {
-        bool removed = store.Remove(tile);
-        if (removed)
+        TileState? state = store.Get(tile);
+        if (state is null)
         {
-            revision++;
+            return false;
         }
-        return removed;
+        fill.Remove(state);
+        pruner.Remove(tile);
+        store.Remove(tile);
+        revision++;
+        return true;
     }
 
     /// <summary>A snapshot of the counters and timings.</summary>
     /// <returns>The statistics.</returns>
     public RiverGraphStatistics GetStatistics()
     {
-        int filledCount = 0, routedCount = 0, wideCount = 0, widenedCount = 0;
+        int filledCount = 0, routedCount = 0;
         long bytes = 0;
         foreach (TileState state in store.All)
         {
             filledCount += state.IsFilled ? 1 : 0;
             routedCount += state.IsRouted ? 1 : 0;
-            wideCount += state.IsWide ? 1 : 0;
-            widenedCount += state.FillRadius > 1 ? 1 : 0;
             bytes += state.ByteSize;
         }
         return new RiverGraphStatistics
@@ -307,13 +383,12 @@ public sealed class RiverGraph
             TilesKnown = store.Count,
             TilesFilled = filledCount,
             TilesRouted = routedCount,
-            TilesWide = wideCount,
-            UncertainCells = uncertainCells,
-            TilesFillWidened = widenedCount,
-            TerminalFlats = terminalFlats,
-            EscapedCells = escapedCells,
-            Sweeps = discharge.Sweeps,
-            Violations = discharge.Violations,
+            OpenPorts = fill.OpenPorts,
+            Lakes = fill.Lakes,
+            LargestLakeCells = fill.LargestLakeCells,
+            LandSinks = landSinks + fill.OutletlessLakes,
+            Sweeps = flow.Sweeps,
+            Violations = 0,
             MeanSinuosity = sinuosityCells > 0 ? sinuositySum / sinuosityCells : null,
             FillMilliseconds = Milliseconds(fillTicks),
             RouteMilliseconds = Milliseconds(routeTicks),
@@ -324,122 +399,78 @@ public sealed class RiverGraph
         };
     }
 
-    /// <summary>Stage 1 for the tiles around new arrivals that they made ready: the tiles within their fill
-    /// radius have all arrived. Returns the tiles that got their fill (a fill may instead grow and wait).</summary>
-    private List<TileState> FillReadyTilesAround(IEnumerable<TileCoord> arrivals, HashSet<TileCoord> changed)
+    /// <summary>Prepares the flow of the unprepared tiles within one tile of the settled ones that are now ready.
+    /// Returns the tiles prepared, in row-major order.</summary>
+    private List<TileState> PrepareReadyTilesAround(HashSet<TileCoord> settled)
     {
         var candidates = new SortedSet<TileCoord>();
-        int reach = Settings.MaxFillRadius;
-        foreach (TileCoord tile in arrivals)
+        foreach (TileCoord tile in settled)
         {
-            for (int dr = -reach; dr <= reach; dr++)
+            for (int dr = -1; dr <= 1; dr++)
             {
-                for (int dc = -reach; dc <= reach; dc++)
+                for (int dc = -1; dc <= 1; dc++)
                 {
                     candidates.Add(tile.Offset(dr, dc));
                 }
             }
         }
         var ready = new List<TileState>();
-        foreach (TileCoord around in candidates)
-        {
-            if (fill.IsReady(around))
-            {
-                ready.Add(store.Get(around)!);
-            }
-        }
-        long start = Stopwatch.GetTimestamp();
-        FillOutcome[] outcomes = RunEach(ready, fill.Fill);
-        fillTicks += Stopwatch.GetTimestamp() - start;
-        var filled = new List<TileState>(ready.Count);
-        for (int i = 0; i < ready.Count; i++)
-        {
-            if (!outcomes[i].Filled)
-            {
-                continue;
-            }
-            ready[i].IsFilled = true;
-            changed.Add(ready[i].Tile);
-            uncertainCells += outcomes[i].UncertainCells;
-            filled.Add(ready[i]);
-        }
-        return filled;
-    }
-
-    /// <summary>Stage 2 for the unrouted tiles within two tiles of the newly filled ones whose fill is now all
-    /// there. Returns the tiles routed, in row-major order.</summary>
-    private List<TileState> RouteReadyTilesAround(List<TileState> filled)
-    {
-        var candidates = new SortedSet<TileCoord>();
-        foreach (TileState state in filled)
-        {
-            for (int dr = -2; dr <= 2; dr++)
-            {
-                for (int dc = -2; dc <= 2; dc++)
-                {
-                    candidates.Add(state.Tile.Offset(dr, dc));
-                }
-            }
-        }
-        var toRoute = new List<TileState>();
         foreach (TileCoord candidate in candidates)
         {
-            TileState? state = store.Get(candidate);
-            if (state is { IsFilled: true, IsRouted: false })
+            if (store.Get(candidate) is { } state && flow.IsReady(state))
             {
-                toRoute.Add(state);
+                ready.Add(state);
             }
         }
 
         long start = Stopwatch.GetTimestamp();
-        RouteOutcome[] outcomes = RunEach(toRoute, routing.TryRoute);
+        PrepareOutcome[] outcomes = work.Map(ready, flow.Prepare);
         routeTicks += Stopwatch.GetTimestamp() - start;
-        var routed = new List<TileState>();
-        for (int i = 0; i < toRoute.Count; i++)
+        foreach (PrepareOutcome outcome in outcomes)
         {
-            RouteOutcome outcome = outcomes[i];
-            if (!outcome.Routed)
-            {
-                continue;
-            }
-            routed.Add(toRoute[i]);
-            terminalFlats += outcome.TerminalFlats;
-            escapedCells += outcome.EscapedCells;
+            landSinks += outcome.LandSinks;
             sinuositySum += outcome.SinuositySum;
             sinuosityCells += outcome.LandCells;
             meanderTicks += outcome.MeanderTicks;
         }
-        return routed;
+        return ready;
     }
 
-    /// <summary>Runs <paramref name="work"/> on each item, in parallel when there are several; results in item
-    /// order. Exceptions surface unwrapped.</summary>
-    private T[] RunEach<T>(IReadOnlyList<TileState> items, Func<TileState, T> work)
+    /// <summary>Checks the channel cells given with a batch of tiles (see <see cref="AddTiles"/>).</summary>
+    /// <exception cref="ArgumentException">A channel cell is invalid.</exception>
+    private void ValidateChannels(ReadOnlySpan<TileCoord> tiles, ReadOnlySpan<float> elevations,
+                                  IReadOnlyList<ChannelCell[]?>? channels)
     {
-        var results = new T[items.Count];
-        if (items.Count <= 1 || Settings.MaxDegreeOfParallelism == 1)
+        if (channels is null)
         {
-            for (int i = 0; i < items.Count; i++)
+            return;
+        }
+        if (channels.Count != tiles.Length)
+        {
+            throw new ArgumentException($"{tiles.Length} tiles need {tiles.Length} channel lists, not {channels.Count}.",
+                                        nameof(channels));
+        }
+        int cells = geometry.CellCount;
+        var seen = new HashSet<int>();
+        for (int k = 0; k < tiles.Length; k++)
+        {
+            if (channels[k] is not { } list)
             {
-                ThrowIfCancelled();
-                results[i] = work(items[i]);
+                continue;
             }
-            return results;
+            seen.Clear();
+            foreach (ChannelCell channel in list)
+            {
+                bool valid = (uint)channel.Cell < (uint)cells && D8.IsStep(channel.Direction)
+                             && float.IsFinite(channel.Discharge) && channel.Discharge >= 0f
+                             && float.IsFinite(channel.RiverFlow) && channel.RiverFlow >= 0f;
+                if (!valid || !seen.Add(channel.Cell) || !(elevations[k * cells + channel.Cell] > 0f))
+                {
+                    throw new ArgumentException($"Channel cell {channel} of tile {tiles[k]} is out of range, repeated, " +
+                                                "in the sea, or has an invalid direction or value.", nameof(channels));
+                }
+            }
         }
-        var options = new ParallelOptions
-        {
-            MaxDegreeOfParallelism = Settings.MaxDegreeOfParallelism,
-            CancellationToken = cancellation.Token,
-        };
-        try
-        {
-            Parallel.For(0, items.Count, options, i => results[i] = work(items[i]));
-        }
-        catch (AggregateException error) when (error.InnerExceptions.Count == 1)
-        {
-            ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
-        }
-        return results;
     }
 
     /// <summary>Throws <see cref="OperationCanceledException"/> once <see cref="Cancel"/> was called.</summary>
@@ -478,16 +509,27 @@ public readonly struct TileWater
     /// <summary>Terrain height, metres.</summary>
     public ReadOnlySpan<float> Elevation => state.Elevation;
 
-    /// <summary>Water surface, metres: the elevation until the tile is filled, then the lake level where there
-    /// is a lake (water depth is <c>Level − Elevation</c>).</summary>
+    /// <summary>Water surface, metres: the lake level where there is a lake (water depth is
+    /// <c>Level − Elevation</c>), exact where <see cref="IsLevelFinal"/>; elsewhere the level known to be reached so
+    /// far (at least the ground).</summary>
     public ReadOnlySpan<float> Level => state.Level;
 
+    /// <summary>Whether each cell's level is exact and final.</summary>
+    public ReadOnlySpan<bool> IsLevelFinal => state.IsLevelFinal;
+
     /// <summary>River discharge: cells upstream (the cell included), capped at
-    /// <see cref="RiverGraphSettings.DischargeCap"/>; 0 until the tile's first sweep.</summary>
+    /// <see cref="RiverGraphSettings.DischargeCap"/> if one is set. Exact where <see cref="IsFinal"/>; elsewhere
+    /// the part known so far (a lower bound; 0 before the tile is prepared).</summary>
     public ReadOnlySpan<float> Discharge => state.Discharge;
 
-    /// <summary>Whether each cell's water can no longer change.</summary>
+    /// <summary>Whether each cell is decided: its discharge and direction can no longer change.</summary>
     public ReadOnlySpan<bool> IsFinal => state.IsFinal;
+
+    /// <summary>The runoff given at arrival summed over every cell upstream, the cell included (the discharge in
+    /// cells when none was given): final where <see cref="IsFinal"/> (at least that where the discharge reached
+    /// the cap), 0 before. It only grows downstream, and a confluence carries exactly what its inflows
+    /// bring.</summary>
+    public ReadOnlySpan<float> RiverFlow => state.RiverFlow;
 
     /// <summary>Per chunk of the tile (row-major), the step it was released at, or −1.</summary>
     public ReadOnlySpan<int> ChunkReleaseSteps => state.ChunkReleaseStep;
@@ -495,12 +537,25 @@ public readonly struct TileWater
     /// <summary>Whether every chunk of the tile is released.</summary>
     public bool IsFullyReleased => state.IsFullyReleased;
 
-    /// <summary>Whether the tile has its fill.</summary>
+    /// <summary>Whether every level of the tile is final.</summary>
     public bool IsFilled => state.IsFilled;
 
-    /// <summary>Whether the tile has its directions.</summary>
+    /// <summary>Whether the tile's directions are being decided (it is prepared: see
+    /// <see cref="Directions"/>).</summary>
     public bool IsRouted => state.IsRouted;
 
-    /// <summary>Direction codes (<see cref="D8"/>), or empty before the tile is routed.</summary>
-    public ReadOnlySpan<sbyte> Directions => state.Network is { } network ? network.Directions : ReadOnlySpan<sbyte>.Empty;
+    /// <summary>Whether each cell is drawn as a river under <see cref="RiverGraph.RiverPruning"/> (final where
+    /// <see cref="IsRiverDecided"/>, false elsewhere); empty without a pruning or before the tile is routed.</summary>
+    public ReadOnlySpan<bool> IsRiver => state.Rivers is { } rivers ? rivers.IsRiver : ReadOnlySpan<bool>.Empty;
+
+    /// <summary>Whether each cell's <see cref="IsRiver"/> is final; empty as <see cref="IsRiver"/> is.</summary>
+    public ReadOnlySpan<bool> IsRiverDecided => state.Rivers is { } rivers ? rivers.IsDecided : ReadOnlySpan<bool>.Empty;
+
+    /// <summary>Per cell, its channel direction where it is a channel cell (<see cref="ChannelCell"/>), −1
+    /// elsewhere; empty when the tile has no channel cell.</summary>
+    public ReadOnlySpan<sbyte> ChannelDirections => state.ChannelDirection;
+
+    /// <summary>Direction codes (<see cref="D8"/>), −1 where not decided yet (see <see cref="IsFinal"/>); empty
+    /// before the tile is prepared.</summary>
+    public ReadOnlySpan<sbyte> Directions => state.Flow is { } flow ? flow.Directions : ReadOnlySpan<sbyte>.Empty;
 }

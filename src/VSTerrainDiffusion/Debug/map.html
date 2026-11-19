@@ -89,6 +89,21 @@
   </fieldset>
 
   <fieldset>
+    <legend>Built world</legend>
+    <label class="row">
+      <input type="checkbox" id="builtOn" checked>
+      <span>Show the world as built <em>top of each block column: sea, lakes, rivers, ground</em></span>
+    </label>
+    <label class="row" style="margin-top:6px">
+      <span>Opacity</span>
+      <input type="range" id="builtOpacity" min="0" max="100" value="100" style="flex:1">
+    </label>
+    <p style="color:var(--dim);margin:6px 0 0;font-size:11px">
+      Chunks appear as the game loads them; <code>/tdiff render</code> generates a whole square.
+    </p>
+  </fieldset>
+
+  <fieldset>
     <legend>World</legend>
     <dl class="stats" id="world"></dl>
   </fieldset>
@@ -132,6 +147,14 @@ const state = {
   follow: false,
   newest: null,
   followPlayer: "",      // name of the player the view stays centred on, or "" for none
+  built: {
+    on: true,
+    opacity: 1,
+    image: null,         // {img, x0, z0, zoom, w, h}: the last image fetched and the world rect it covers
+    pending: null,       // the URL being fetched
+    timer: 0,            // debounce timer for a new fetch
+    seq: -1,             // the server's built-surface sequence the image was fetched at
+  },
 };
 
 const canvas = document.getElementById("map");
@@ -400,7 +423,63 @@ function draw() {
     ctx.drawImage(tileCanvas(tile), px, py, side + 0.5, side + 0.5);
   }
 
+  drawBuilt();
   drawPlayers(w, h);
+  scheduleBuilt();
+}
+
+/* ---------- the world as built ------------------------------------------- */
+
+// The block region and zoom (blocks per pixel, a power of two) that covers the view.
+function builtRequest() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, s = state.view.scale;
+  const zoom = Math.min(1024, Math.max(1, 2 ** Math.ceil(Math.log2(1 / s))));
+  const x0 = Math.floor((state.view.x - w / 2 / s) / zoom) * zoom;
+  const z0 = Math.floor((state.view.z - h / 2 / s) / zoom) * zoom;
+  const pw = Math.min(4096, Math.ceil(w / s / zoom) + 2), ph = Math.min(4096, Math.ceil(h / s / zoom) + 2);
+  return { x0, z0, zoom, w: pw, h: ph, url: `/api/built.png?x0=${x0}&z0=${z0}&w=${pw}&h=${ph}&zoom=${zoom}` };
+}
+
+function drawBuilt() {
+  const b = state.built.image;
+  if (!state.built.on || !b) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight, s = state.view.scale;
+  ctx.save();
+  ctx.globalAlpha = state.built.opacity;
+  ctx.imageSmoothingEnabled = s * b.zoom < 1;
+  ctx.drawImage(b.img, (b.x0 - state.view.x) * s + w / 2, (b.z0 - state.view.z) * s + h / 2,
+                b.w * b.zoom * s, b.h * b.zoom * s);
+  ctx.restore();
+}
+
+// Fetches a new image a moment after the view settles, or when the server has recorded more chunks.
+function scheduleBuilt(force) {
+  if (!state.built.on) return;
+  clearTimeout(state.built.timer);
+  state.built.timer = setTimeout(() => {
+    const r = builtRequest();
+    const b = state.built.image;
+    const same = b && b.x0 === r.x0 && b.z0 === r.z0 && b.zoom === r.zoom && b.w === r.w && b.h === r.h;
+    if ((same && !force) || state.built.pending === r.url) return;
+    state.built.pending = r.url;
+    const img = new Image();
+    img.onload = () => {
+      if (state.built.pending !== r.url) return;
+      state.built.pending = null;
+      state.built.image = { img, ...r };
+      draw();
+    };
+    img.onerror = () => { if (state.built.pending === r.url) state.built.pending = null; };
+    img.src = r.url + "&t=" + Date.now();
+  }, 250);
+}
+
+async function pollBuilt() {
+  if (!state.built.on) return;
+  try {
+    const seq = Number(await (await fetch("/api/built/seq", { cache: "no-store" })).text());
+    if (seq !== state.built.seq) { state.built.seq = seq; scheduleBuilt(true); }
+  } catch (e) { /* the server went away; poll() reports it */ }
 }
 
 // A crosshair per player, drawn over everything. Red because every layer under it is either
@@ -619,6 +698,15 @@ document.getElementById("autoRange").addEventListener("change", e => {
   if (state.autoRange) recomputeRange();
   draw();
 });
+document.getElementById("builtOn").addEventListener("change", e => {
+  state.built.on = e.target.checked;
+  if (state.built.on) scheduleBuilt(true);
+  draw();
+});
+document.getElementById("builtOpacity").addEventListener("input", e => {
+  state.built.opacity = e.target.value / 100;
+  draw();
+});
 window.addEventListener("resize", draw);
 
 (async function main() {
@@ -626,6 +714,7 @@ window.addEventListener("resize", draw);
   await poll();
   fitToTiles();
   setInterval(poll, 1000);
+  setInterval(pollBuilt, 2000);
 })();
 </script>
 </body>

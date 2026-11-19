@@ -13,7 +13,10 @@
 | `tiles [clear]`         | The [tile database](servers.md#tile-database): file, tiles stored, size, reads and writes. `clear` empties it. |
 | `pregen <radius> [x z]` | Stores every tile within `radius` blocks of `x z` (spawn by default). See [Pregenerating](servers.md#pregenerating). |
 | `pregen [stop]`         | Progress of the running pregeneration, or stops it after the current tile. |
+| `coast [x z]`           | The coarse model's nearest sea to `x z` (you, or spawn, by default), up to about 490 km away, and a land block on its shore. |
 | `map`                   | The debug map's address. |
+| `render <size> [x z] [name]` | Renders the world as built, top down, over a `size`-block square centred on `x z` (spawn by default): `z1.png`, `z2.png`, … and `info.json` in `TerrainDiffusionRenders/<name>/` in the data folder. Generates what is missing first. |
+| `render [stop]`         | Progress of the running render, or stops it. |
 
 `here` and `season` also show these.
 
