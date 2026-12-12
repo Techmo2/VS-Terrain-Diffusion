@@ -85,7 +85,7 @@ public sealed partial class WorldWater
     /// Writes a solved box to <see cref="DumpFolder"/> as <c>box_{row}_{column}.bin</c> (little-endian): its
     /// first block X and Z and side, the coarse order's parent side and discharge, the plan's exit cell, exit
     /// side and whether it is natural, then per cell the kind (byte), next step (sbyte), trunk discharge
-    /// (double), ground and river surface (floats).
+    /// (double), ground, river surface and water level (floats; a lake stands where the level is above the ground).
     /// </summary>
     private void Dump(BoxCoord box, BoxRivers rivers)
     {
@@ -103,6 +103,7 @@ public sealed partial class WorldWater
             foreach (double discharge in rivers.Discharge) w.Write(discharge);
             foreach (float ground in rivers.Ground) w.Write(ground);
             foreach (float surface in rivers.Surface) w.Write(surface);
+            foreach (float level in rivers.Level) w.Write(level);
         }
         catch (System.IO.IOException)
         {

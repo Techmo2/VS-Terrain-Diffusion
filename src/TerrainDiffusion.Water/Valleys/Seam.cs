@@ -235,129 +235,24 @@ public sealed class Seam
 }
 
 /// <summary>
-/// A lake that spans a seam (<see cref="Fill"/>), over the seam's two boxes laid side by side.
+/// A lake that spans a seam (<see cref="SeamLakes.Lake"/>), over the seam's two boxes laid side by side.
 /// </summary>
 /// <param name="Level">The lake's surface, metres.</param>
 /// <param name="ExitBox">The box holding the cell its water leaves by.</param>
-/// <param name="ExitCell">That cell, row-major within <paramref name="ExitBox"/>.</param>
+/// <param name="ExitCell">That cell, row-major within <paramref name="ExitBox"/>: one whose water goes on (to the
+/// sea, another seam, or a lake that does), never back into this one.</param>
 /// <param name="OnRing">True where the exit lies on the outer ring of the two boxes (on another seam).</param>
 /// <param name="FirstCells">The cells of the seam's first box under the lake.</param>
 /// <param name="SecondCells">The cells of its second box under the lake.</param>
+/// <param name="Outflow">The stream from under the lake's surface over its rim to the exit, in order downstream
+/// (the exit not included): where it runs, where it goes next and its water's surface.</param>
 public sealed record SeamPit(float Level, BoxCoord ExitBox, int ExitCell, bool OnRing, List<int> FirstCells,
-                             List<int> SecondCells)
-{
-    /// <summary>
-    /// Fills the pit at a gutter cell over its seam's two boxes together.
-    /// </summary>
-    /// <remarks>
-    /// Each box's own flood stops at the seam, so ground that falls toward the seam from both sides looks drained
-    /// to both of them and yet holds water. This raises that water over raw ground, lowest first, until it finds
-    /// a way out: the sea, a cell whose own box already drains it below the lake's surface (the water runs on
-    /// down that box's flood from there), or the outer ring of the two boxes (another seam; a lake larger than
-    /// two boxes is cut short there).
-    /// </remarks>
-    /// <param name="key">The seam.</param>
-    /// <param name="firstHeight">The first box's heights.</param>
-    /// <param name="firstLevel">The first box's own open flood level.</param>
-    /// <param name="secondHeight">The second box's heights.</param>
-    /// <param name="secondLevel">The second box's own open flood level.</param>
-    /// <param name="size">Box side, cells.</param>
-    /// <param name="gutterRow">The pit's gutter row.</param>
-    /// <param name="position">The pit's position along the seam.</param>
-    /// <returns>The lake.</returns>
-    public static SeamPit Fill(SeamKey key, float[] firstHeight, float[] firstLevel, float[] secondHeight,
-                               float[] secondLevel, int size, int gutterRow, int position)
-    {
-        // The two boxes joined into one array: the second below the first, or to its right
-        int rows = key.Horizontal ? 2 * size : size, columns = key.Horizontal ? size : 2 * size;
-        var pit = new Joined(key.Horizontal, size, firstHeight, firstLevel, secondHeight, secondLevel);
-        int start = pit.Join(gutterRow, key.Cell(gutterRow, position, size));
+                             List<int> SecondCells, List<SeamStep> Outflow);
 
-        var seen = new HashSet<int> { start };
-        var firstCells = new List<int>();
-        var secondCells = new List<int>();
-        var heap = new FloodHeap(256);
-        heap.Push(pit.Height(start), pit.Height(start), start);
-        float level = pit.Height(start);
-        ReadOnlySpan<int> rowStep = Grid.D8.RowStep, columnStep = Grid.D8.ColumnStep;
-        while (heap.Count > 0)
-        {
-            int cell = heap.Pop(out float cellHeight);
-            int row = cell / columns, column = cell % columns;
-            level = Math.Max(level, cellHeight);
-            bool onRing = row == 0 || column == 0 || row == rows - 1 || column == columns - 1;
-            if (cellHeight <= 0f || onRing || pit.OwnLevel(cell) < level)
-            {
-                (int box, int local) = pit.Split(cell);
-                return new SeamPit(level, key.Box(box), local, onRing, firstCells, secondCells);
-            }
-
-            (int under, int underCell) = pit.Split(cell);
-            (under == 0 ? firstCells : secondCells).Add(underCell);
-            for (int code = 0; code < Grid.D8.NeighbourCount; code++)      // never off the array: ring cells returned above
-            {
-                int neighbour = (row + rowStep[code]) * columns + column + columnStep[code];
-                if (!seen.Add(neighbour)) continue;
-                heap.Push(pit.Height(neighbour), pit.Height(neighbour), neighbour);
-            }
-        }
-
-        // Unreachable: the flood always meets the ring. Kept so that the method is total.
-        return new SeamPit(level, key.Box(gutterRow), key.Cell(gutterRow, position, size), true, firstCells, secondCells);
-    }
-
-    /// <summary>Two boxes read as one array, the second below the first or to its right.</summary>
-    private readonly struct Joined
-    {
-        /// <summary>Whether the second box lies below the first (else to its right).</summary>
-        private readonly bool _horizontal;
-
-        /// <summary>Box side, cells.</summary>
-        private readonly int _size;
-
-        /// <summary>Heights and own flood levels of the two boxes.</summary>
-        private readonly float[] _firstHeight, _firstLevel, _secondHeight, _secondLevel;
-
-        /// <summary>Joins two boxes.</summary>
-        public Joined(bool horizontal, int size, float[] firstHeight, float[] firstLevel, float[] secondHeight,
-                      float[] secondLevel)
-        {
-            _horizontal = horizontal;
-            _size = size;
-            _firstHeight = firstHeight;
-            _firstLevel = firstLevel;
-            _secondHeight = secondHeight;
-            _secondLevel = secondLevel;
-        }
-
-        /// <summary>The joined index of a cell of one of the boxes (0 the first, 1 the second).</summary>
-        public int Join(int box, int cell)
-        {
-            int row = cell / _size, column = cell % _size;
-            return _horizontal ? (row + box * _size) * _size + column : row * 2 * _size + column + box * _size;
-        }
-
-        /// <summary>The box (0 or 1) and cell within it of a joined index.</summary>
-        public (int Box, int Cell) Split(int joined)
-        {
-            int columns = _horizontal ? _size : 2 * _size;
-            int row = joined / columns, column = joined % columns;
-            int box = _horizontal ? row / _size : column / _size;
-            return (box, _horizontal ? (row - box * _size) * _size + column : row * _size + column - box * _size);
-        }
-
-        /// <summary>Ground height at a joined index.</summary>
-        public float Height(int joined)
-        {
-            (int box, int cell) = Split(joined);
-            return box == 0 ? _firstHeight[cell] : _secondHeight[cell];
-        }
-
-        /// <summary>The cell's own box's flood level at a joined index.</summary>
-        public float OwnLevel(int joined)
-        {
-            (int box, int cell) = Split(joined);
-            return box == 0 ? _firstLevel[cell] : _secondLevel[cell];
-        }
-    }
-}
+/// <summary>One cell of a stream on a seam (<see cref="SeamPit.Outflow"/>).</summary>
+/// <param name="Box">The box the cell is in.</param>
+/// <param name="Cell">The cell, row-major within <paramref name="Box"/>.</param>
+/// <param name="Next">Where its water goes next (D8 code; across the seam where the next cell is in the other
+/// box).</param>
+/// <param name="Surface">The water's surface there, metres.</param>
+public readonly record struct SeamStep(BoxCoord Box, int Cell, sbyte Next, float Surface);

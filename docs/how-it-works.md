@@ -89,7 +89,12 @@ at any time meet without seams, and no chunk waits for a whole watershed.
   falls below it. The cut is at most `BasinCanyonDepth` below the rim: a basin with a higher rim fills deeper.
   A basin counts only where the cells' mean heights enclose it too.
 - **Lakes.** Hollows inside a box fill to the brim, as do hollows on the seam between two boxes. A lake
-  larger than two boxes is cut short at their outer edge. With `WaterReach` 3, trunks cross seam lakes on
+  larger than two boxes is cut short at their outer edge. A seam lake spills only where its water goes on
+  (to the sea, another seam, or a lake that drains): hollows on a seam that would each spill into the other
+  fill together as one lake until it finds such a way out, and a stream runs from the lake over its rim to
+  it. Every river reaches the sea: a stream ends only in a trunk, the sea, or a lake it runs on out of.
+  Should one be laid out to stop short or loop back on itself, it is turned aside to the nearest water that
+  goes on, or dropped if there is none. With `WaterReach` 3, trunks cross seam lakes on
   their surface and leave where the lake spills. A trunk held below a lake drains it. Lakes are settled
   after the rivers, before any block is placed: a lake standing above the water of a river channel it
   touches is lowered to it, and its ground above that level is left dry. A river through a lake keeps its

@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Pipeline;
+using VSTerrainDiffusion.Pipeline.Rivers;
 using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -138,9 +140,43 @@ public sealed partial class TerrainDiffusionProvider
     }
 
     /// <summary>
-    /// Builds one tile: samples the pipeline over it (upsampling at scales above 1), adds slope and slope
-    /// detail, and converts elevation and climate to the world's blocks and settings. The caller holds the
-    /// scheduler.
+    /// Shapes the river control's valleys (<see cref="RiverValleys"/>) into a tile's heights before its slope
+    /// and slope detail: into the padded heights the slope is taken from, whose inner part is the tile's own. The
+    /// valleys' floors are read from the model's heights around the rivers near the tile, which the pipeline gives
+    /// for a window beyond the tile (mostly already made for the tile's neighbours, or soon to be).
+    /// </summary>
+    /// <param name="elevation">The tile's heights, metres; replaced by the padded grid's inner part.</param>
+    /// <param name="elevationPadded">The same heights with a ring of one block around, changed in place.</param>
+    /// <param name="blockX">The tile's first block X from the model's origin.</param>
+    /// <param name="blockZ">Its first block Z from the model's origin.</param>
+    /// <param name="size">The tile's side, blocks.</param>
+    /// <param name="scale">Blocks per native pixel.</param>
+    private void ShapeValleys(float[] elevation, float[] elevationPadded, int blockX, int blockZ, int size, int scale)
+    {
+        int padded = size + 2;
+        double pixelsPerBlock = 1.0 / Math.Max(1, scale), reach = _valleys.ReachPixels;
+        double top = (blockZ - 1) * pixelsPerBlock, left = (blockX - 1) * pixelsPerBlock;
+        double bottom = top + padded * pixelsPerBlock, right = left + padded * pixelsPerBlock;
+        long started = Stopwatch.GetTimestamp(), reading = 0;
+        List<ValleyPiece> pieces = _pipeline.Streams.ValleyPieces(top - reach, left - reach, bottom + reach, right + reach);
+        if (pieces.Count == 0) return;
+
+        _valleys.Carve(elevationPadded, padded, padded, blockZ - 1, blockX - 1, pixelsPerBlock, pieces,
+                       (i0, j0, i1, j1) =>
+                       {
+                           long asked = Stopwatch.GetTimestamp();
+                           float[] heights = _pipeline.Get(i0, j0, i1, j1, false).Elevation;
+                           reading = Stopwatch.GetTimestamp() - asked;
+                           return heights;
+                       });
+        for (int row = 0; row < size; row++) Array.Copy(elevationPadded, (row + 1) * padded + 1, elevation, row * size, size);
+        _valleyTiming.Add(Stopwatch.GetTimestamp() - started - reading, reading);
+    }
+
+    /// <summary>
+    /// Builds one tile: samples the pipeline over it (upsampling at scales above 1), shapes the river control's
+    /// valleys, adds slope and slope detail, and converts elevation and climate to the world's blocks and
+    /// settings. The caller holds the scheduler.
     /// </summary>
     private TerrainTile GenerateTileUnsynchronized(int tileX, int tileZ)
     {
@@ -195,8 +231,11 @@ public sealed partial class TerrainDiffusionProvider
             climate = TileRaster.UpsampleClimate(sample.Climate, nh, nw, cropI, cropJ, size, size, nh * scale, nw * scale);
         }
 
-        float[] slope = TileRaster.SobelSlope(elevationPadded, size, size, pixelSizeMeters);
+        // The model's own ground, which its temperature is for: the valleys and the slope detail move it
         float[] modelElevation = climate == null ? null : (float[])elevation.Clone();
+        if (_valleys != null) ShapeValleys(elevation, elevationPadded, blockX, blockZ, size, scale);
+
+        float[] slope = TileRaster.SobelSlope(elevationPadded, size, size, pixelSizeMeters);
         TileRaster.AddSlopeNoise(elevation, slope, blockX, blockZ, size, pixelSizeMeters,
             WorldPipelineModelConfig.Instance.NativeResolution, _settings.SlopeDetailStrength);
 

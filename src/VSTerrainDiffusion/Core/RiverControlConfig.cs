@@ -59,6 +59,18 @@ public sealed class RiverControlConfig
     public bool Curves { get; set; } = true;
 
     /// <summary>
+    /// Shape a valley along every river before the slope detail is added
+    /// (<see cref="Pipeline.Rivers.RiverValleys"/>): a flat floor three river widths wide at the
+    /// river's level, rising to walls shaped like a mountain valley's. The adapter carves the
+    /// valleys but does not keep the floors to the levels it is given; this does. Needs
+    /// <see cref="Curves"/> and <see cref="Levels"/>.
+    /// </summary>
+    public bool Valleys { get; set; } = true;
+
+    /// <summary>Whether valleys are shaped: asked for, and the rivers are curves with levels to shape them by.</summary>
+    public bool ShapesValleys => Valleys && Curves && Levels;
+
+    /// <summary>
     /// Side of the square regions rivers are routed in, native pixels (a multiple of the routing
     /// grid's 3 pixels at 30 m). Every pixel's rivers come from the one region it lies in, so
     /// overlapping tiles agree.
@@ -95,11 +107,12 @@ public sealed class RiverControlConfig
     /// fingerprint of a world that carves rivers. The cache size is left out: it changes nothing
     /// generated. A world from before the routing and strength settings reads the draft and 1, and
     /// keeps the fingerprint it had. Curves carry their own shaping's identity
-    /// (<see cref="Pipeline.Rivers.RiverCurves.Identity"/>), so reshaping them regenerates tiles.
+    /// (<see cref="Pipeline.Rivers.RiverCurves.Identity"/>), and so do valleys
+    /// (<see cref="Pipeline.Rivers.RiverValleys.Identity"/>), so reshaping either regenerates tiles.
     /// </summary>
     /// <param name="routing">The world's river routing.</param>
     /// <param name="strength">The world's adapter strength.</param>
     public string IdentityFor(Pipeline.Rivers.RiverRouting routing, float strength) => string.Create(
         CultureInfo.InvariantCulture,
-        $"rivers:{routing.Identity}:strength{strength:R}:order{MinOrder}:stroke{Stroke}:levels{Levels}:region{RegionPixels}:halo{HaloPixels}{(Curves ? ":" + Pipeline.Rivers.RiverCurves.Identity : "")}");
+        $"rivers:{routing.Identity}:strength{strength:R}:order{MinOrder}:stroke{Stroke}:levels{Levels}:region{RegionPixels}:halo{HaloPixels}{(Curves ? ":" + Pipeline.Rivers.RiverCurves.Identity : "")}{(ShapesValleys ? ":" + Pipeline.Rivers.RiverValleys.Identity : "")}");
 }

@@ -32,7 +32,7 @@ public sealed partial class ValleyRivers
         public readonly bool[] Lowered;
 
         /// <summary>Where a turned stream may end: the box's streams, its trunk and its sea (fixed before any
-        /// stream is followed).</summary>
+        /// stream is followed; set again to the water that goes on when dead ends are mended).</summary>
         public readonly bool[] Targets;
 
         /// <summary>The box flooded toward <see cref="Targets"/>; made when the first stream is turned.</summary>
@@ -47,6 +47,16 @@ public sealed partial class ValleyRivers
 
         /// <summary>Where each turned stream cell's water goes next (D8 code); made with <see cref="TurnWater"/>.</summary>
         public sbyte[]? TurnNext;
+
+        /// <summary>
+        /// Stream cells whose way on is set rather than read off the box's flood (a seam lake's way over its rim,
+        /// <see cref="SeamPit.Outflow"/>): where each one's water goes next (D8 code), −1 elsewhere. Made when the
+        /// first is drawn.
+        /// </summary>
+        public sbyte[]? SetNext;
+
+        /// <summary>The water's surface on the <see cref="SetNext"/> cells, metres.</summary>
+        public float[]? SetSurface;
 
         /// <summary>Starts a canvas.</summary>
         public Canvas(BoxCoord home, float[] level, bool[] stream, BoxFlood water, bool[] lowered, bool[] targets, int cells)
@@ -79,10 +89,14 @@ public sealed partial class ValleyRivers
     {
         if (canvas.TurnWater == null)
         {
+            // Worked out again when the targets change (mending dead ends); the streams turned so far stay
             (canvas.TurnWater, canvas.TurnAround) = TurnFloods(canvas);
-            canvas.TurnSurface = new float[_cells];
-            Array.Fill(canvas.TurnSurface, float.PositiveInfinity);
-            canvas.TurnNext = new sbyte[_cells];
+            if (canvas.TurnSurface == null)
+            {
+                canvas.TurnSurface = new float[_cells];
+                Array.Fill(canvas.TurnSurface, float.PositiveInfinity);
+                canvas.TurnNext = new sbyte[_cells];
+            }
         }
 
         int[] path = TurnPath(canvas, cell);
@@ -282,15 +296,15 @@ public sealed partial class ValleyRivers
     }
 
     /// <summary>
-    /// Fills the seam pit at a gutter cell and draws its lake. True where the water runs on from
+    /// Fills the seam pit at a gutter cell and draws its lake (<see cref="SeamLakes"/>: pits that spill into each
+    /// other are one lake, and its water leaves by a cell from which it goes on). True where the water runs on from
     /// <paramref name="fromCell"/> of <paramref name="fromBox"/>; else <paramref name="ending"/> says how the
     /// stream ends.
     /// </summary>
     private bool Spill(Canvas canvas, SeamKey key, int gutterRow, int position, out BoxCoord fromBox, out int fromCell,
                        out StreamOutcome ending)
     {
-        SeamPit lake = SeamPit.Fill(key, Surface(key.First)!, Open(key.First)!.Level, Surface(key.Second)!,
-                                    Open(key.Second)!.Level, _size, gutterRow, position);
+        SeamPit lake = LakesOf(key)!.Lake(gutterRow, position);
         fromBox = lake.ExitBox;
         fromCell = lake.ExitCell;
         ending = default;
@@ -314,6 +328,7 @@ public sealed partial class ValleyRivers
             if (!drained)
             {
                 foreach (int cell in under) canvas.Level[cell] = Math.Max(canvas.Level[cell], lake.Level);
+                DrawOutflow(canvas, lake);
             }
         }
 
@@ -332,6 +347,28 @@ public sealed partial class ValleyRivers
         }
         if (ending == StreamOutcome.TurnedAside) Turn(canvas, lake.ExitCell);
         return false;
+    }
+
+    /// <summary>
+    /// Draws the part in the box being solved of a seam lake's way over its rim to its exit
+    /// (<see cref="SeamPit.Outflow"/>): stream cells whose way on is set, so the stream that leaves the lake starts
+    /// at its shore. A cell already a stream keeps its way where that is already on the way out.
+    /// </summary>
+    private void DrawOutflow(Canvas canvas, SeamPit lake)
+    {
+        foreach (SeamStep step in lake.Outflow)
+        {
+            if (step.Box != canvas.Home) continue;
+            if (canvas.SetNext == null)
+            {
+                canvas.SetNext = new sbyte[_cells];
+                Array.Fill(canvas.SetNext, (sbyte)-1);
+                canvas.SetSurface = new float[_cells];
+            }
+            canvas.Stream[step.Cell] = true;
+            canvas.SetNext[step.Cell] = step.Next;
+            canvas.SetSurface![step.Cell] = step.Surface;
+        }
     }
 
     /// <summary>

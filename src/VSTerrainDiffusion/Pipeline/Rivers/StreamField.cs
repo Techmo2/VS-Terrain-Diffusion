@@ -233,6 +233,41 @@ public sealed class StreamField
         }
     }
 
+    /// <summary>Whether <see cref="ValleyPieces"/> has anything to give: the rivers are curves with levels.</summary>
+    public bool HasValleys => Curves && Levels;
+
+    /// <summary>
+    /// Straight pieces of every river curve that comes within the rectangle [top, bottom] x [left, right] of
+    /// native pixels, with their levels and draining areas (<see cref="RiverCurves.CollectValleyPieces"/>). Each
+    /// curve is given by the one region its first point lies in, so the regions asked are those within
+    /// <see cref="CurveReachPixels"/> of the rectangle: a curve that comes within it starts no further out.
+    /// Nothing unless <see cref="HasValleys"/>.
+    /// </summary>
+    /// <param name="top">The rectangle's first row, native pixels.</param>
+    /// <param name="left">Its first column.</param>
+    /// <param name="bottom">Its last row.</param>
+    /// <param name="right">Its last column.</param>
+    /// <returns>The pieces.</returns>
+    public List<ValleyPiece> ValleyPieces(double top, double left, double bottom, double right)
+    {
+        var pieces = new List<ValleyPiece>();
+        if (!HasValleys) return pieces;
+        int r = RegionPixels;
+        int i0 = FloorDiv((int)Math.Floor(top - CurveReachPixels), r), i1 = FloorDiv((int)Math.Floor(bottom + CurveReachPixels), r);
+        int j0 = FloorDiv((int)Math.Floor(left - CurveReachPixels), r), j1 = FloorDiv((int)Math.Floor(right + CurveReachPixels), r);
+        for (int ri = i0; ri <= i1; ri++)
+        {
+            for (int rj = j0; rj <= j1; rj++) GetRegion(ri, rj).Curves.CollectValleyPieces(top, left, bottom, right, pieces);
+        }
+        return pieces;
+    }
+
+    /// <summary>
+    /// The furthest, native pixels, a curve reaches from its first point: one routing cell's step between its
+    /// vertices (3 pixels, 4.3 on the diagonal), as smoothing and meandering leave it, with room to spare.
+    /// </summary>
+    private const double CurveReachPixels = 24.0;
+
     /// <summary>
     /// The streams the adapter is given over [i0, i0 + h) x [j0, j0 + w): orders of
     /// <see cref="MinOrder"/> and up, thickened by <see cref="Stroke"/> pixels (read with that margin,

@@ -39,15 +39,16 @@ public sealed partial class ValleyRivers
             SeamKey key = SeamKey.Along(box, side);
             Seam? seam = SeamOf(key);
             if (seam == null) continue;
+            SeamLakes lakes = LakesOf(key)!;
             int gutterRow = key.GutterRow(box);
-            var filled = new HashSet<int>();
+            var filled = new HashSet<SeamPit>(ReferenceEqualityComparer.Instance);
             for (int at = 0; at < 2 * _size; at++)
             {
-                // The lakes drawn are those a stream fills (Spill): pits a stream's worth of water reaches
+                // The lakes drawn are those a stream fills (Spill): pits a stream's worth of water reaches. Pits of
+                // one merged lake share it, and it is laid once
                 if (seam.NextKind[at] != Seam.Pit || !(seam.Flow[at] >= _settings.StreamCells)) continue;
-                if (!filled.Add(at)) continue;
-                SeamPit lake = SeamPit.Fill(key, Surface(key.First)!, Open(key.First)!.Level, Surface(key.Second)!,
-                                            Open(key.Second)!.Level, _size, at / _size, at % _size);
+                SeamPit lake = lakes.Lake(at / _size, at % _size);
+                if (!filled.Add(lake)) continue;
                 List<int> under = gutterRow == 0 ? lake.FirstCells : lake.SecondCells;
                 foreach (int cell in under)
                 {

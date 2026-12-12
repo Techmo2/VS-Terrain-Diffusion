@@ -74,6 +74,9 @@ public sealed partial class ValleyRivers
     /// <summary>Each seam's gutter.</summary>
     private readonly Dictionary<SeamKey, Seam?> _seams = new();
 
+    /// <summary>Each seam's lakes, as far as they have been asked for.</summary>
+    private readonly Dictionary<SeamKey, SeamLakes?> _seamLakes = new();
+
     /// <summary>Each box's trunk plan as its own terrain alone would have it.</summary>
     private readonly Dictionary<BoxCoord, TrunkPlan?> _drafts = new();
 
@@ -154,7 +157,11 @@ public sealed partial class ValleyRivers
             _plans.Remove(box);
             _exitLevels.Remove(box);
             _roughness.Remove(box);
-            for (int side = 0; side < BoxSide.Count; side++) _seams.Remove(SeamKey.Along(box, side));
+            for (int side = 0; side < BoxSide.Count; side++)
+            {
+                _seams.Remove(SeamKey.Along(box, side));
+                _seamLakes.Remove(SeamKey.Along(box, side));
+            }
         }
     }
 
@@ -210,6 +217,18 @@ public sealed partial class ValleyRivers
             _seams[key] = seam;
         }
         return seam;
+    }
+
+    /// <summary>The lakes standing on a seam (<see cref="SeamLakes"/>); null where it has no gutter.</summary>
+    private SeamLakes? LakesOf(SeamKey key)
+    {
+        if (_seamLakes.TryGetValue(key, out SeamLakes? lakes)) return lakes;
+        Seam? seam = SeamOf(key);
+        lakes = seam == null
+            ? null
+            : new SeamLakes(key, seam, Surface(key.First)!, Open(key.First)!, Surface(key.Second)!, Open(key.Second)!);
+        _seamLakes[key] = lakes;
+        return lakes;
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -298,6 +317,9 @@ public sealed partial class ValleyRivers
         var stream = new bool[_cells];
         for (int cell = 0; cell < _cells; cell++) stream[cell] = merged.Area[cell] >= _settings.StreamCells;
         var seams = new List<(SeamKey Key, Seam Seam)>(BoxSide.Count);
+        // Gutter cells whose water comes back into the box (or stands in a pit): where it goes on is what following
+        // the seam's streams works out, so they are no water a turned stream may end in
+        var intoBox = new bool[_cells];
         for (int side = 0; side < BoxSide.Count; side++)
         {
             SeamKey key = SeamKey.Along(home, side);
@@ -307,7 +329,10 @@ public sealed partial class ValleyRivers
             int gutterRow = key.GutterRow(home);
             for (int k = 0; k < _size; k++)
             {
-                if (seam.Flow[gutterRow * _size + k] >= _settings.StreamCells) stream[BoxSide.Cell(side, k, _size)] = true;
+                int at = gutterRow * _size + k, cell = BoxSide.Cell(side, k, _size);
+                if (!(seam.Flow[at] >= _settings.StreamCells)) continue;
+                stream[cell] = true;
+                if (seam.NextKind[at] is Seam.Inward or Seam.Pit) intoBox[cell] = true;
             }
         }
 
@@ -321,7 +346,7 @@ public sealed partial class ValleyRivers
         var lowered = new bool[_cells];
         for (int cell = 0; cell < _cells; cell++)
         {
-            targets[cell] = (stream[cell] && !toDangling[cell]) || onTrunk[cell];
+            targets[cell] = (stream[cell] && !toDangling[cell] && !intoBox[cell]) || onTrunk[cell];
             lowered[cell] = ground[cell] < height[cell] - LoweredMetres;
         }
         var canvas = new Canvas(home, (float[])merged.Level.Clone(), stream, merged, lowered, targets, _cells);
@@ -416,29 +441,6 @@ public sealed partial class ValleyRivers
         var kind = new byte[_cells];
         var next = new sbyte[_cells];
         var surface = new float[_cells];
-        Array.Fill(next, (sbyte)-1);
-        Array.Fill(surface, float.NaN);
-
-        // Valley streams: down the box's flood, and from its edge cells by the gutter
-        for (int cell = 0; cell < _cells; cell++)
-        {
-            if (!canvas.Stream[cell]) continue;
-            kind[cell] = RiverKind.Stream;
-            next[cell] = merged.Outlet[cell] == BoxFlood.EdgeOutlet ? GutterStep(home, cell) : merged.Direction[cell];
-            surface[cell] = canvas.Level[cell];
-        }
-
-        // Turned streams: down the flood toward the box's streams, cut through the rise on the way
-        for (int cell = 0; cell < _cells; cell++)
-        {
-            if (!canvas.Turned[cell] || canvas.TurnNext == null) continue;
-            kind[cell] = RiverKind.Turned;
-            next[cell] = canvas.TurnNext[cell];
-            surface[cell] = canvas.TurnSurface![cell];
-        }
-
-        // Trunks: along their passages, and down the plan elsewhere. Where passages share a cell they go the
-        // same way on from it, and the lowest of their water levels is the river's.
         float[] passageLevel = PassageLevels(passages);
         var trunkNext = new sbyte[_cells];
         Array.Fill(trunkNext, (sbyte)-1);
@@ -451,23 +453,63 @@ public sealed partial class ValleyRivers
         }
         var trunkDischarge = new double[_cells];
         var trunkCut = new float[_cells];
-        for (int cell = 0; cell < _cells; cell++)
+
+        // Laid out from the canvas; again if mending dead ends turns more streams aside
+        void Lay()
         {
-            if (!onTrunk[cell]) continue;
-            kind[cell] = RiverKind.Trunk;
-            trunkDischarge[cell] = discharge[cell];
-            trunkCut[cell] = cut[cell];
-            surface[cell] = float.IsPositiveInfinity(passageLevel[cell]) ? water.Level[cell] : passageLevel[cell];
-            if (cell == plan.ExitCell)
+            Array.Clear(kind);
+            Array.Fill(next, (sbyte)-1);
+            Array.Fill(surface, float.NaN);
+
+            // Valley streams: down the box's flood, from its edge cells by the gutter, and where their way is set
+            for (int cell = 0; cell < _cells; cell++)
             {
-                // On into the next box, straight across the side; a trunk that leaves in the sea has arrived
-                next[cell] = ground[cell] > 0f ? BoxSide.StepCode[plan.ExitSide] : D8.Sink;
+                if (!canvas.Stream[cell]) continue;
+                kind[cell] = RiverKind.Stream;
+                if (canvas.SetNext != null && canvas.SetNext[cell] >= 0)
+                {
+                    // A way set by hand: a seam lake's way out over its rim
+                    next[cell] = canvas.SetNext[cell];
+                    surface[cell] = canvas.SetSurface![cell];
+                    continue;
+                }
+                next[cell] = merged.Outlet[cell] == BoxFlood.EdgeOutlet ? GutterStep(home, cell) : merged.Direction[cell];
+                surface[cell] = canvas.Level[cell];
             }
-            else
+
+            // Turned streams: down the flood toward the box's streams, cut through the rise on the way
+            for (int cell = 0; cell < _cells; cell++)
             {
-                next[cell] = trunkNext[cell] >= 0 ? trunkNext[cell] : plan.Down[cell];
+                if (!canvas.Turned[cell] || canvas.TurnNext == null) continue;
+                kind[cell] = RiverKind.Turned;
+                next[cell] = canvas.TurnNext[cell];
+                surface[cell] = canvas.TurnSurface![cell];
+            }
+
+            // Trunks: along their passages, and down the plan elsewhere. Where passages share a cell they go the
+            // same way on from it, and the lowest of their water levels is the river's.
+            for (int cell = 0; cell < _cells; cell++)
+            {
+                if (!onTrunk[cell]) continue;
+                kind[cell] = RiverKind.Trunk;
+                trunkDischarge[cell] = discharge[cell];
+                trunkCut[cell] = cut[cell];
+                surface[cell] = float.IsPositiveInfinity(passageLevel[cell]) ? water.Level[cell] : passageLevel[cell];
+                if (cell == plan.ExitCell)
+                {
+                    // On into the next box, straight across the side; a trunk that leaves in the sea has arrived
+                    next[cell] = ground[cell] > 0f ? BoxSide.StepCode[plan.ExitSide] : D8.Sink;
+                }
+                else
+                {
+                    next[cell] = trunkNext[cell] >= 0 ? trunkNext[cell] : plan.Down[cell];
+                }
             }
         }
+
+        Lay();
+        // Every river goes on: what does not is turned aside to water that does, or dropped
+        (int mended, int dropped) = MendDeadEnds(canvas, Lay, kind, next, surface, ground);
 
         Show(ValleyStage.Level, canvas.Level);
         Show(ValleyStage.Kind, kind);
@@ -500,6 +542,8 @@ public sealed partial class ValleyRivers
             Plan = plan,
             Passages = passages,
             Outcomes = outcomes,
+            Mended = mended,
+            Dropped = dropped,
         };
     }
 

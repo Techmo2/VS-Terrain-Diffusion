@@ -117,13 +117,51 @@ public sealed class RiverCurves
         /// </summary>
         public readonly int From, To;
 
+        /// <summary>
+        /// Where its chain's first cell, the river's head, is in the same arrays: <c>From - Head</c> cells of the
+        /// course lie upstream of the curve.
+        /// </summary>
+        public readonly int Head;
+
         /// <summary>A curve and its cells.</summary>
         public Segment(double y0, double x0, double y1, double x1, double y2, double x2, double y3, double x3,
-                       int from, int to)
+                       int from, int to, int head)
         {
             Y0 = y0; X0 = x0; Y1 = y1; X1 = x1; Y2 = y2; X2 = x2; Y3 = y3; X3 = x3;
             From = from;
             To = to;
+            Head = head;
+        }
+
+        /// <summary>The point at fraction t of the way along it.</summary>
+        public (double Y, double X) At(double t)
+        {
+            double u = 1 - t;
+            double b0 = u * u * u, b1 = 3 * u * u * t, b2 = 3 * u * t * t, b3 = t * t * t;
+            return (b0 * Y0 + b1 * Y1 + b2 * Y2 + b3 * Y3, b0 * X0 + b1 * X1 + b2 * X2 + b3 * X3);
+        }
+
+        /// <summary>
+        /// Its direction at fraction t of the way along it, as a unit vector (rows, columns); (0, 0) for a curve
+        /// that is a single point. The spline is smooth through every vertex, so two curves meeting there give the
+        /// same direction.
+        /// </summary>
+        public (double Y, double X) Direction(double t)
+        {
+            double u = 1 - t;
+            double a = u * u, b = 2 * u * t, c = t * t;
+            double dy = a * (Y1 - Y0) + b * (Y2 - Y1) + c * (Y3 - Y2);
+            double dx = a * (X1 - X0) + b * (X2 - X1) + c * (X3 - X2);
+            double length = Math.Sqrt(dy * dy + dx * dx);
+            if (length == 0.0)
+            {
+                // A vertex shared by its two control points: the chord instead
+                dy = Y3 - Y0;
+                dx = X3 - X0;
+                length = Math.Sqrt(dy * dy + dx * dx);
+                if (length == 0.0) return (0.0, 0.0);
+            }
+            return (dy / length, dx / length);
         }
 
         /// <summary>Its bounding box (the control points' hull holds the curve).</summary>
@@ -144,6 +182,9 @@ public sealed class RiverCurves
     /// <summary>Water level of each kept chain's cells, metres (NaN where none), or null without levels.</summary>
     private readonly float[] _level;
 
+    /// <summary>Area draining through each kept chain's cell, km² (within the routed grid).</summary>
+    private readonly float[] _upstreamKm2;
+
     /// <summary>Every curve that reaches the region's own pixels.</summary>
     private readonly Segment[] _segments;
 
@@ -156,16 +197,22 @@ public sealed class RiverCurves
     /// <summary>The region's own pixels: rows [_row0, _row0 + _size), columns [_col0, _col0 + _size).</summary>
     private readonly int _row0, _col0, _size;
 
+    /// <summary>Native pixels per routing cell: the spacing of a course's vertices before they are shaped.</summary>
+    private readonly int _cellPixels;
+
     /// <summary>Tiles per side of the region.</summary>
     private readonly int _tiles;
 
     /// <summary>Only <see cref="Build"/> makes one.</summary>
-    private RiverCurves(byte[] order, float[] level, Segment[] segments, int[] tileStart, int[] tileSegments,
-                        int row0, int col0, int size, int tiles, double brushRadius, double sharpestRadius)
+    private RiverCurves(byte[] order, float[] level, float[] upstreamKm2, Segment[] segments, int[] tileStart,
+                        int[] tileSegments, int cellPixels, int row0, int col0, int size, int tiles,
+                        double brushRadius, double sharpestRadius)
     {
         SharpestRadius = sharpestRadius;
+        _cellPixels = cellPixels;
         _order = order;
         _level = level;
+        _upstreamKm2 = upstreamKm2;
         _segments = segments;
         _tileStart = tileStart;
         _tileSegments = tileSegments;
@@ -222,6 +269,7 @@ public sealed class RiverCurves
 
         var order = new List<byte>();
         var level = cellLevels != null ? new List<float>() : null;
+        var upstream = new List<float>();
         var segments = new List<Segment>();
         double sharpest = double.PositiveInfinity;
 
@@ -250,8 +298,8 @@ public sealed class RiverCurves
             for (int k = 0; k < Math.Max(1, n - 1); k++)
             {
                 Segment segment = n == 1
-                    ? new Segment(vy[0], vx[0], vy[0], vx[0], vy[0], vx[0], vy[0], vx[0], first, first)
-                    : CatmullRomSegment(vy, vx, k, first + k, first + k + 1);
+                    ? new Segment(vy[0], vx[0], vy[0], vx[0], vy[0], vx[0], vy[0], vx[0], first, first, first)
+                    : CatmullRomSegment(vy, vx, k, first + k, first + k + 1, first);
                 var (sTop, sLeft, sBottom, sRight) = segment.Bounds;
                 if (sBottom < top || sTop >= bottom || sRight < left || sLeft >= right) continue;
                 segments.Add(segment);
@@ -264,10 +312,12 @@ public sealed class RiverCurves
             {
                 order.Add(routed.Order[cell]);
                 level?.Add(cellLevels[cell]);
+                upstream.Add(routed.UpstreamKm2[cell]);
             }
         }
 
-        return File(order.ToArray(), level?.ToArray(), segments.ToArray(), row0, col0, size, brushRadius, sharpest);
+        return File(order.ToArray(), level?.ToArray(), upstream.ToArray(), segments.ToArray(), f, row0, col0, size,
+                    brushRadius, sharpest);
     }
 
     /// <summary>
@@ -301,6 +351,75 @@ public sealed class RiverCurves
                     DrawSegment(_segments[_tileSegments[s]], clip, streams, levels);
             }
         }
+    }
+
+    /// <summary>
+    /// Straight pieces of every curve of this region with a level whose control points come within the rectangle
+    /// [<paramref name="top"/>, <paramref name="bottom"/>] x [<paramref name="left"/>, <paramref name="right"/>]
+    /// (native pixels of the world), each carrying, at its two ends, the curve's direction, the course's water
+    /// level, the area draining through it and how far down the river from its head it is: what
+    /// <see cref="RiverValleys"/> shapes the valleys by. Each curve is cut into <see cref="PiecesPerCurve"/> chords,
+    /// which stay within a fiftieth of a pixel of it at the tightest bend. Nothing without levels.
+    /// </summary>
+    /// <remarks>
+    /// A curve belongs to the region its first point lies in. The region keeps the curves that reach into it from
+    /// its neighbours too, as their own region drew them, but those are the neighbours' to give: two regions route
+    /// a river near their border a little differently, and which of the two versions a tile got would depend on
+    /// which regions its rectangle took in. Each curve given once, by one region, every tile shapes the same
+    /// valleys.
+    /// </remarks>
+    /// <param name="top">The rectangle's first row.</param>
+    /// <param name="left">Its first column.</param>
+    /// <param name="bottom">Its last row.</param>
+    /// <param name="right">Its last column.</param>
+    /// <param name="pieces">Receives the pieces.</param>
+    public void CollectValleyPieces(double top, double left, double bottom, double right, List<ValleyPiece> pieces)
+    {
+        if (_level == null) return;
+        foreach (Segment s in _segments)
+        {
+            if (s.Y0 < _row0 || s.Y0 >= _row0 + _size || s.X0 < _col0 || s.X0 >= _col0 + _size) continue;
+            var (sTop, sLeft, sBottom, sRight) = s.Bounds;
+            if (sBottom < top || sTop > bottom || sRight < left || sLeft > right) continue;
+
+            // Down the river from its head: the vertices were one routing cell apart before they were shaped
+            int upstreamCells = s.From - s.Head;
+            (double py, double px) = (s.Y0, s.X0);
+            (double dy, double dx) = s.Direction(0.0);
+            (float level, float area) = CourseAt(s, 0.0);
+            float fromHead = upstreamCells * _cellPixels;
+            for (int k = 1; k <= PiecesPerCurve; k++)
+            {
+                double t = (double)k / PiecesPerCurve;
+                (double y, double x) = s.At(t);
+                (double nextDy, double nextDx) = s.Direction(t);
+                (float nextLevel, float nextArea) = CourseAt(s, t);
+                float nextFromHead = (float)((upstreamCells + t * (s.To - s.From)) * _cellPixels);
+                if (!float.IsNaN(level) && !float.IsNaN(nextLevel))
+                {
+                    pieces.Add(new ValleyPiece(py, px, y, x, dy, dx, nextDy, nextDx, level, nextLevel, area, nextArea,
+                                               fromHead, nextFromHead));
+                }
+                (py, px, dy, dx, level, area, fromHead) = (y, x, nextDy, nextDx, nextLevel, nextArea, nextFromHead);
+            }
+        }
+    }
+
+    /// <summary>Chords each curve is cut into for <see cref="CollectValleyPieces"/>.</summary>
+    private const int PiecesPerCurve = 3;
+
+    /// <summary>
+    /// The water level and draining area of the course at fraction <paramref name="t"/> of the way along a curve,
+    /// as <see cref="DrawSegment"/> reads them: linearly between its two vertices' cells.
+    /// </summary>
+    private (float Level, float AreaKm2) CourseAt(in Segment s, double t)
+    {
+        double along = s.From + t * (s.To - s.From);
+        int cell = Math.Min((int)along, s.To);
+        if (cell >= s.To) return (_level[cell], _upstreamKm2[cell]);
+        double f = along - cell;
+        return ((float)(_level[cell] + f * (_level[cell + 1] - _level[cell])),
+                (float)(_upstreamKm2[cell] + f * (_upstreamKm2[cell + 1] - _upstreamKm2[cell])));
     }
 
     /// <summary>The pixels one call to <see cref="DrawSegment"/> may write, and where they are in the window.</summary>
@@ -582,7 +701,8 @@ public sealed class RiverCurves
     /// <param name="v">The curve's first vertex.</param>
     /// <param name="from">Where its first vertex's cell is stored.</param>
     /// <param name="to">Where its last vertex's cell is stored.</param>
-    private static Segment CatmullRomSegment(double[] y, double[] x, int v, int from, int to)
+    /// <param name="head">Where its chain's first cell, the river's head, is stored.</param>
+    private static Segment CatmullRomSegment(double[] y, double[] x, int v, int from, int to, int head)
     {
         int last = y.Length - 1;
         double y1 = y[v], x1 = x[v], y2 = y[v + 1], x2 = x[v + 1];
@@ -600,12 +720,13 @@ public sealed class RiverCurves
         double cx1 = (d1 * d1 * x2 - d2 * d2 * x0 + a * x1) / aScale;
         double cy2 = (d3 * d3 * y1 - d2 * d2 * y3 + c * y2) / cScale;
         double cx2 = (d3 * d3 * x1 - d2 * d2 * x3 + c * x2) / cScale;
-        return new Segment(y1, x1, cy1, cx1, cy2, cx2, y2, x2, from, to);
+        return new Segment(y1, x1, cy1, cx1, cy2, cx2, y2, x2, from, to, head);
     }
 
     /// <summary>Files each curve under every tile of the region its brush reaches.</summary>
-    private static RiverCurves File(byte[] order, float[] level, Segment[] segments, int row0, int col0, int size,
-                                    double brushRadius, double sharpestRadius)
+    private static RiverCurves File(byte[] order, float[] level, float[] upstreamKm2, Segment[] segments,
+                                    int cellPixels, int row0, int col0, int size, double brushRadius,
+                                    double sharpestRadius)
     {
         int tiles = (size + TilePixels - 1) / TilePixels;
         var ranges = new (int Top, int Bottom, int Left, int Right)[segments.Length];
@@ -629,8 +750,8 @@ public sealed class RiverCurves
             for (int ty = t0; ty <= t1; ty++)
                 for (int tx = l0; tx <= l1; tx++) tileSegments[next[ty * tiles + tx]++] = s;
         }
-        return new RiverCurves(order, level, segments, count, tileSegments, row0, col0, size, tiles, brushRadius,
-                               sharpestRadius);
+        return new RiverCurves(order, level, upstreamKm2, segments, count, tileSegments, cellPixels, row0, col0, size,
+                               tiles, brushRadius, sharpestRadius);
     }
 
     /// <summary>The tile holding a coordinate, clamped to the region's.</summary>

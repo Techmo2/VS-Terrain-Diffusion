@@ -221,6 +221,20 @@ public static class RiverGeometry
         return Math.Max(1.0, Math.Round(AreaForWidthKm2(MaxWidthBlocks, settings, widthFactor) * 1e6 / (dx * dx)));
     }
 
+    /// <summary>
+    /// How wide, blocks, a channel of typical runoff (<see cref="TypicalRunoffMm"/>) draining
+    /// <paramref name="areaKm2"/> is drawn: <see cref="Size"/>'s width for that discharge.
+    /// </summary>
+    /// <param name="areaKm2">The drainage area, km².</param>
+    /// <param name="settings">The world's settings.</param>
+    /// <param name="widthFactor">The world's width multiplier.</param>
+    /// <returns>The width, blocks (1 to <see cref="MaxWidthBlocks"/>).</returns>
+    public static double TypicalWidthBlocks(double areaKm2, DiffusionWorldSettings settings, float widthFactor)
+    {
+        double q = Math.Max(0.0, areaKm2) * 1e6 * (TypicalRunoffMm / 1000.0) / SecondsPerYear;
+        return Size(q, settings, widthFactor, HumanScale(settings)).WidthBlocks;
+    }
+
     /// <summary>The drainage area, km², at which a channel of typical runoff is drawn
     /// <paramref name="widthBlocks"/> wide (inverting <see cref="Size"/>'s width rule).</summary>
     private static double AreaForWidthKm2(double widthBlocks, DiffusionWorldSettings settings, float widthFactor)

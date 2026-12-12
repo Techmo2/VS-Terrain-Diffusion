@@ -313,6 +313,12 @@ public sealed class BoxRivers
     /// <see cref="StreamOutcome"/>.</summary>
     public required int[] Outcomes { get; init; }
 
+    /// <summary>River ends that did not go on and were turned aside to water that does (dead ends, loops).</summary>
+    public int Mended { get; init; }
+
+    /// <summary>River cells dropped because they went nowhere and there was no water to turn them to.</summary>
+    public int Dropped { get; init; }
+
     /// <summary>What was done to hold the box's rivers in their banks (no water above the ground).</summary>
     public BankStats Banks { get; init; }
 }

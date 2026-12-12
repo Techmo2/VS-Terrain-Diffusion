@@ -6,6 +6,7 @@ using Vintagestory.API.Common;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Native;
 using VSTerrainDiffusion.Pipeline;
+using VSTerrainDiffusion.Pipeline.Rivers;
 using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -26,6 +27,12 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// The diffusion pipeline every tile is sampled from. Only touched under <see cref="_scheduler"/>.
     /// </summary>
     private readonly WorldPipeline _pipeline;
+
+    /// <summary>Shapes valleys along the river control's rivers; null where it does not (<see cref="RiverControlConfig.ShapesValleys"/>).</summary>
+    private readonly RiverValleys _valleys;
+
+    /// <summary>Time spent shaping valleys into tiles (<see cref="ShapeValleys"/>).</summary>
+    private readonly ValleyTiming _valleyTiming = new();
 
     /// <summary>The world's settings: scale, origin, height mapping and climate corrections.</summary>
     private readonly DiffusionWorldSettings _settings;
@@ -153,6 +160,11 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         _landmask = landmask;
         _settings = settings;
         _logger = logger;
+        _valleys = _pipeline.Streams?.HasValleys == true && DiffusionConfig.Instance.RiverControl.ShapesValleys
+            ? new RiverValleys(
+                areaKm2 => RiverGeometry.TypicalWidthBlocks(areaKm2, settings, settings.RiverWidth) * settings.MetersPerBlock,
+                settings.MetersPerBlock * Math.Max(1, settings.Scale))
+            : null;
         int configuredTileSize = DiffusionConfig.Instance.TerrainTileSizeBlocks;
         int machineTileSize = configuredTileSize > 0
             ? configuredTileSize
@@ -201,8 +213,10 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <summary>Pipeline windows computed this session, over all stages.</summary>
     public long PipelineComputedWindows => _pipeline.TotalComputedWindowCount;
 
-    /// <summary>One line of per-model inference timings.</summary>
-    public string ModelTimingSummary => _pipeline.ModelTimingSummary;
+    /// <summary>One line of per-model inference timings, and the river valleys' shaping when it runs.</summary>
+    public string ModelTimingSummary => _valleys == null
+        ? _pipeline.ModelTimingSummary
+        : $"{_pipeline.ModelTimingSummary}, {_valleyTiming}";
 
     /// <summary>
     /// How much of the time spent generating tiles went to the models rather than to this mod's own
