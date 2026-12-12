@@ -54,13 +54,23 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 /// barely into the model's valley stays the model's. Where the ground beyond the floor's edge drops away more steeply
 /// than <see cref="BankDegrees"/>, it is raised to that as a bank.</para>
 ///
-/// <para><b>Rivers together.</b> Each piece of a river shapes only what lies beside it and downstream of it (it
-/// fades in over its own length upstream of its start), so a river's lower reaches never cut into its steeper upper
-/// ones. Cuts and fills are put together separately: the deepest cut of any valley is made first; then the ground is
-/// raised towards the highest floor or bank of any valley, but never above the lowest valley envelope (floor and
-/// hyperbola) of any river within <see cref="EnvelopeReachMetres"/>. So where a tributary meets its river, the
-/// tributary's floor runs down the river valley's wall to its floor and never dams it, and at a meander's neck the
-/// lower reach's walls take the ground.</para>
+/// <para><b>Along a river.</b> A valley is shaped along each course (a river from its head to where it ends, as
+/// routed: <see cref="ValleyPiece.Course"/>) as a whole. A point lies at its distance d from the course's nearest
+/// piece and takes the course's floor, width, edge cuts and fade averaged along the river within d +
+/// <see cref="BlendMetres"/> + <see cref="BlendPerDistance"/> × d of it, weighted most at the nearest point. Beside a
+/// reach that is a few metres of the river, so a point takes that reach's floor and a river's lower reaches never cut
+/// into its steeper upper ones; further out, and around a bend, where much of the river lies at about the same
+/// distance, it takes all of it together. Taken from the nearest piece alone, every point beyond a bend's vertex would
+/// take that vertex's fields unchanged while the walls beside the pieces change along the river, and wherever a
+/// valley's depth changes quickly along it (a steep reach, the fade from a head) the walls broke into a fan of facets,
+/// one per piece. Under the river itself the floor is kept to the level at its nearest point, which an average over a
+/// knickpoint would otherwise top.</para>
+///
+/// <para><b>Rivers together.</b> Cuts and fills are put together separately: the deepest cut of any course's valley
+/// is made first; then the ground is raised towards the highest floor or bank of any, but never above the lowest
+/// valley envelope (floor and hyperbola) of any course within <see cref="EnvelopeReachMetres"/>. So where a tributary
+/// meets its river, the tributary's floor runs down the river valley's wall to its floor and never dams it, and at a
+/// meander's neck the lower reach's walls take the ground.</para>
 ///
 /// <para><b>Heads.</b> A river given to the model begins where its drainage first counts (a minimum Strahler order),
 /// part way down a valley the model may not have cut to its level. Its valley fades in over the first
@@ -125,9 +135,15 @@ public sealed partial class RiverValleys
     /// <summary>The most spacing of those places, metres (a wide river's floor follows its valley within this much).</summary>
     public const double MaxAlongStepMetres = 120.0;
 
+    /// <summary>The narrowest stretch a course's fields are blended over around a point's nearest piece, metres.</summary>
+    public const double BlendMetres = 7.5;
+
+    /// <summary>How much the stretch a course's fields are blended over widens with the distance from the river.</summary>
+    public const double BlendPerDistance = 0.6;
+
     /// <summary>What the shaping does to the terrain, for the tile database's fingerprint.</summary>
     public const string Identity =
-        "valleys2(floor2w,edges9x60-120,wall35/60,foot1w/60-240,lower2foot/1000,envelope1000,head1000,rise0.5,crown0.3,bank45,fill-below)";
+        "valleys3(floor2w,edges9x60-120,wall35/60,foot1w/60-240,lower2foot/1000,envelope1000,head1000,rise0.5,crown0.3,bank45,fill-below,courses7.5+0.6d,integral,cap-level)";
 
     /// <summary>Side of the squares of cells sorted out together, cells.</summary>
     private const int CellsPerPatch = 16;
@@ -155,11 +171,13 @@ public sealed partial class RiverValleys
     }
 
     /// <summary>
-    /// How far from a river's centreline its valley can reach, native pixels: the river pieces within this of an
-    /// area are all that can shape it.
+    /// How far from an area a river piece can lie and still shape it, native pixels: as far as a valley reaches from
+    /// its river, and as far again as its course is blended over there (<see cref="BlendPerDistance"/>). The pieces
+    /// within this of an area are all that can shape it.
     /// </summary>
     public double ReachPixels =>
-        _widestHalfFloorPixels + Math.Max(MaxLoweringMetres, EnvelopeReachMetres) / _metresPerPixel + 1.0;
+        (_widestHalfFloorPixels + Math.Max(MaxLoweringMetres, EnvelopeReachMetres) / _metresPerPixel) * (1.0 + BlendPerDistance)
+        + BlendMetres / _metresPerPixel + 1.0;
 
     /// <summary>
     /// Shapes the valleys of <paramref name="pieces"/> into a grid of heights (see the class remarks).

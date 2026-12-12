@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.Pipeline.Rivers;
 
@@ -384,6 +385,7 @@ public sealed class RiverCurves
 
             // Down the river from its head: the vertices were one routing cell apart before they were shaped
             int upstreamCells = s.From - s.Head;
+            long course = ValleyPiece.CourseKey(FloorDiv(_row0, _size), FloorDiv(_col0, _size), s.Head);
             (double py, double px) = (s.Y0, s.X0);
             (double dy, double dx) = s.Direction(0.0);
             (float level, float area) = CourseAt(s, 0.0);
@@ -398,7 +400,7 @@ public sealed class RiverCurves
                 if (!float.IsNaN(level) && !float.IsNaN(nextLevel))
                 {
                     pieces.Add(new ValleyPiece(py, px, y, x, dy, dx, nextDy, nextDx, level, nextLevel, area, nextArea,
-                                               fromHead, nextFromHead));
+                                               fromHead, nextFromHead, course));
                 }
                 (py, px, dy, dx, level, area, fromHead) = (y, x, nextDy, nextDx, nextLevel, nextArea, nextFromHead);
             }

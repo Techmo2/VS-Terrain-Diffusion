@@ -54,20 +54,28 @@ default routing, the draft, this is the lab's "draft" mode:
    - **the walls** are only ever let down. Next to the floor, they are cut to a hyperbola,
      `A(√(1 + (s/B)²) − 1)` at `s` metres out: parabolic at the foot, as a glacial trough's cross-section
      is (exponents of 1.5 to 2.5 fit real ones), steepening towards 35°, the threshold angle mountain
-     hillslopes stand at, over a footslope `B` of one river width (60 to 240 m). Further out, the land
-     is let down by the cut the floor needed at its edge, tapering away smoothly over at least two
-     footslopes, and further for deep cuts, so the model's own relief is kept, only lowered. A valley
-     cut through a plateau gets a foot, straight sides and a rounded shoulder;
-   - **rivers together**: a stretch of river shapes only what lies beside and below it, so a river's lower
-     reaches never cut into its steeper upper ones; the deepest cut of any valley is made, and floors and
-     banks are filled but never above any other valley's floor and walls, so a tributary's floor runs down
-     into the valley it joins and never dams it;
+     hillslopes stand at, over a footslope `B` of one river width (60 to 240 m), and never above a
+     second one steepening towards 60° (the rock walls of glacial troughs), so every wall rises from
+     its floor. Further out, the land is let down by the cut the floor needed at its edge, tapering
+     away smoothly over at least two footslopes, and further for deep cuts, so the model's own relief
+     is kept, only lowered. A valley cut through a plateau gets a foot, straight sides and a rounded
+     shoulder;
+   - **along a river**: each river is shaped as a whole along its course. A point beside a reach takes that
+     reach's floor, so a river's lower reaches never cut into its steeper upper ones; further from the river
+     the floor, width and cuts are averaged along a stretch of the river that widens with the distance, so the
+     walls turn smoothly around bends rather than breaking into a fan of facets where the valley deepens
+     quickly (steep reaches, heads). Under the river itself the floor is kept to the level at its nearest
+     point, so the average never lifts it at a knickpoint;
+   - **rivers together**: the deepest cut of any river's valley is made, and floors and banks are filled but
+     never above any other valley's floor and walls, so a tributary's floor runs down into the valley it
+     joins and never dams it;
    - **heads**: a river's valley fades in over its first kilometre, so it opens out of the hillside
      rather than ending in a bowl. The sea is left alone.
 
    The flat floors get no slope detail (it scales with slope), so they stay flat for the game's rivers to
    run on. A tile reads the model's heights for a window around it to lay the floors (up to about three
-   kilometres beyond the tile for the widest rivers), which neighbouring tiles need anyway.
+   kilometres beyond the tile for the widest rivers), which neighbouring tiles need anyway. Shaping takes a
+   few milliseconds a tile.
 
 The world keeps the draft's layout, with river valleys carved in. No pooled water (lakes) is ever
 given to the model; rivers cross depressions to their spill points.
