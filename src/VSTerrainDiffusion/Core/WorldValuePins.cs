@@ -76,6 +76,9 @@ public static class WorldValuePins
     private static readonly (string Code, string Default)[] PinnedWaterDefaults =
     {
         ("terraindiffusionRiverWidth", "2000"),
+        ("terraindiffusionWaterReach", "3"),
+        ("terraindiffusionBasinLakeDepth", "25"),
+        ("terraindiffusionBasinCanyonDepth", "100"),
         ("terraindiffusionRiverHorizon", "128"),
         ("terraindiffusionRiverReach", "10"),
         ("terraindiffusionRiverTributaries", "25"),
@@ -97,7 +100,8 @@ public static class WorldValuePins
         "terraindiffusionWaterThreads", "terraindiffusionRiverWidth", "terraindiffusionMeanderSinuosity",
         "terraindiffusionMeanderWavelength", "terraindiffusionMeanderSlope", "terraindiffusionMeanderRelief",
         "terraindiffusionMeanderConfinement", "terraindiffusionMeanderFreeRelief", "terraindiffusionRiverHorizon",
-        "terraindiffusionRiverReach", "terraindiffusionRiverTributaries"
+        "terraindiffusionRiverReach", "terraindiffusionRiverTributaries", "terraindiffusionWaterReach",
+        "terraindiffusionBasinLakeDepth", "terraindiffusionBasinCanyonDepth"
     };
 
     /// <summary>

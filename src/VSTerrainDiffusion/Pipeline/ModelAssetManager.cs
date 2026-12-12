@@ -101,9 +101,16 @@ public static partial class ModelAssetManager
     public static string ResolveCoarsePath(ILogger logger) =>
         ResolveSelectedModel(SelectedCoarseAsset, "Coarse model", "fp32", logger);
 
-    /// <summary>The base (latent) model at the configured precision.</summary>
-    public static string ResolveBasePath(ILogger logger) =>
-        ResolveSelectedModel(SelectedBaseAsset, "Base model", InferenceSettings.Current.BasePrecision, logger);
+    /// <summary>
+    /// The world's base (latent) model (<see cref="InferenceSettings.BaseModel"/>): the original at its
+    /// precision, or the river model, which is the base as well.
+    /// </summary>
+    public static string ResolveBasePath(ILogger logger)
+    {
+        BaseModelSpec model = InferenceSettings.Current.BaseSpec;
+        return ResolveSelectedModel(SelectedBaseAsset, model.CarvesRivers ? "River base model" : "Base model",
+            model.Precision, logger);
+    }
 
     /// <summary>
     /// The path of a selected model, which preparation must already have fetched; logs the precision in use.

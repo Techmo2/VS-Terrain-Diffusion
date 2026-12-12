@@ -119,6 +119,16 @@ public static class ConfigLibCompat
                 return;
             }
 
+            case "WorldGen/" + nameof(WorldGenConfig.ChunksStoredTerrainOnly):
+            {
+                // Read per column, and a held column has nothing built to change.
+                bool storedOnly = tree.GetAsBool("value", DiffusionConfig.Instance.WorldGen.ChunksStoredTerrainOnly);
+                DiffusionConfig.Instance.WorldGen.ChunksStoredTerrainOnly = storedOnly;
+                logger?.Notification("[{0}] Chunks {1}.", DiffusionPaths.ModId,
+                    storedOnly ? "now generate from stored terrain only" : "generate anywhere again");
+                return;
+            }
+
             case nameof(DiffusionConfig.VerboseInference):
             {
                 bool verbose = tree.GetAsBool("value", DiffusionConfig.Instance.VerboseInference);

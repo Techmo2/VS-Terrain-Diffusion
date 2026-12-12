@@ -4,7 +4,8 @@
 start fills in missing keys and pulls out-of-range values back into range. With
 [ConfigLib](https://mods.vintagestory.at/configlib) installed, the same fields get an in-game screen.
 
-`TerrainSamplerHeight`, `VerboseInference` and `WorldGen.TranslocatorStoredTerrainOnly` apply on save.
+`TerrainSamplerHeight`, `VerboseInference`, `WorldGen.TranslocatorStoredTerrainOnly` and
+`WorldGen.ChunksStoredTerrainOnly` apply on save.
 Everything else is read when the world generator starts. Keep `WorldGen` fixed once a world is
 explored, or new chunks won't match old ones.
 
@@ -244,6 +245,14 @@ from it rather than the whole file.
     // of it 400 to 8000 blocks away keeps searching. Takes effect immediately.
     "TranslocatorStoredTerrainOnly": false,
 
+    // Only generate chunks whose terrain is already in the tile database. Past the stored area
+    // chunk columns are held, ungenerated, so players see the edge of the world there instead of
+    // the server stalling while the model runs. For a server with pregenerated terrain: a later
+    // /tdiff pregen widens the area without a restart. Saved chunks load as usual. Blocking loads
+    // (the spawn area at startup, a mod's LoadChunkColumnPriority) still generate. Takes effect
+    // immediately.
+    "ChunksStoredTerrainOnly": false,
+
     // Swing the year the opposite way south of the equator. On by default, and not really
     // optional: Vintage Story already does this. Its calendar takes the hemisphere from the sign of
     // the same latitude this mod reads, and shifts the year half a turn for the southern one, which
@@ -407,6 +416,7 @@ default. **Useful** is where a setting does something worth having.
 | `TranslocatorPeekPauseSeconds` | 0 – 120 | 20 – 60 | 30 |
 | `TranslocatorMaxRangeBlocks` | 0, or up to 8000 | 0, or 1500 – 3000 | 0 |
 | `TranslocatorStoredTerrainOnly` | true / false | true with pregenerated terrain | false |
+| `ChunksStoredTerrainOnly` | true / false | true with pregenerated terrain | false |
 | `LandmaskStrength` | 0 – 1 | 0.8 – 1 | 1 |
 | `LandmaskNoiseLevel` | 0, or 0.01 – 8 | 0.05 – 0.5 | 0.1 |
 | `GlobalClimateStrength` | 0 – 1 | 0.5 – 1 | 1 |

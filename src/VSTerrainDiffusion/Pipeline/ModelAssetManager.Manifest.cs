@@ -121,6 +121,25 @@ public static partial class ModelAssetManager
         UrlOverride = ReleaseUrl("decoder-fp16-256-v1", "decoder_model.fp16.256.onnx")
     };
 
+    /// <summary>
+    /// The base model with the river control adapter (<see cref="BaseModelSpec.RiversFp16"/>,
+    /// <see cref="RiverControlConfig"/>), at half precision: terrain-diffusion's <c>onnx/export_controlled.py</c> of the released base and the
+    /// conditioning lab's 30 m adapter (run 4b, 2026-12-08). Inputs are the base's plus
+    /// <c>control</c> [B, 6, 512, 512] (<see cref="Rivers.ControlImage"/>) and <c>control_scale</c>
+    /// [B]; the output is the base's. Not published yet: the release URL is a placeholder, so the
+    /// file has to be copied into the model directory by hand.
+    /// </summary>
+    private static readonly Asset ControlledBaseAsset = new()
+    {
+        FileName = "base_model.rivers.fp16.onnx",
+        SizeBytes = 717282435,
+        Sha256 = "7114bf0825120645667cb589c2327d1482dc867152eceb0e27f869e193619261",
+        UrlOverride = ReleaseUrl("river-adapter-30m-v1", "base_model.rivers.fp16.onnx")
+    };
+
+    /// <summary>Whether the world's base model carves rivers with the control adapter.</summary>
+    internal static bool RiverControlEnabled => InferenceSettings.Current.BaseSpec.CarvesRivers;
+
     /// <summary>The decoder with INT8 weights, for the CPU.</summary>
     private static readonly Asset Int8DecoderAsset = new()
     {
@@ -132,10 +151,23 @@ public static partial class ModelAssetManager
 
     /// <summary>
     /// Which trained models these are, whatever precision they run at: the FP16 and INT8 files are
-    /// exports of the same weights, so they are named by the FP32 originals.
+    /// exports of the same weights, so they are named by the FP32 originals. With the rivers base
+    /// model the adapter and its settings, the machine's and the world's routing and strength, are
+    /// part of it (they change the terrain); with the original
+    /// base at either precision it is what it always was, so existing tile databases stay valid.
     /// </summary>
-    public static string ModelIdentity =>
-        $"{RepositorySlug}@{Revision}|{SelectedCoarseAsset.Sha256}|{Fp32BaseAsset.Sha256}|{Fp32DecoderAsset.Sha256}";
+    public static string ModelIdentity
+    {
+        get
+        {
+            string models = $"{RepositorySlug}@{Revision}|{SelectedCoarseAsset.Sha256}|{Fp32BaseAsset.Sha256}|{Fp32DecoderAsset.Sha256}";
+            return RiverControlEnabled
+                ? $"{models}|{ControlledBaseAsset.Sha256}|" +
+                  DiffusionConfig.Instance.RiverControl.IdentityFor(InferenceSettings.Current.RiverRouting,
+                                                                    InferenceSettings.Current.RiverControlStrength)
+                : models;
+        }
+    }
 
     /// <summary>The decoder at the configured precision.</summary>
     /// <remarks>
@@ -162,14 +194,26 @@ public static partial class ModelAssetManager
         var other => throw new ModelAssetException($"{nameof(InferenceSettings.ClimateModel)} \"{other}\" does not name a model")
     };
 
-    /// <summary>The base model at the configured precision.</summary>
+    /// <summary>
+    /// The world's base model: the river model, or the original base at the model's precision. With
+    /// river control the river model is the base as well, run with its adapter switched off
+    /// (<see cref="Rivers.RiverModel"/>), so the original base's file is neither needed nor loaded.
+    /// </summary>
     /// <exception cref="ModelAssetException">The precision names no model.</exception>
-    private static Asset SelectedBaseAsset => InferenceSettings.Current.BasePrecision switch
+    private static Asset SelectedBaseAsset
     {
-        "fp32" => Fp32BaseAsset,
-        "fp16" => Fp16BaseAsset,
-        var other => throw UnknownPrecision(nameof(InferenceSettings.BasePrecision), other)
-    };
+        get
+        {
+            BaseModelSpec model = InferenceSettings.Current.BaseSpec;
+            if (model.CarvesRivers) return ControlledBaseAsset;
+            return model.Precision switch
+            {
+                "fp32" => Fp32BaseAsset,
+                "fp16" => Fp16BaseAsset,
+                var other => throw UnknownPrecision(nameof(InferenceSettings.BaseModel), other)
+            };
+        }
+    }
 
     /// <summary>The error for a precision setting that names no model.</summary>
     /// <param name="setting">The setting's name.</param>

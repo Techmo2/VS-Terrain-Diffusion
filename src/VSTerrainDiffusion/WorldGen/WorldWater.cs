@@ -36,11 +36,17 @@ public sealed partial class WorldWater : IDisposable
     private const int ChunkBlocks = 32;
 
     /// <summary>
-    /// How many boxes out a box's water reads: 1, the box and its four neighbours (the fine terrain of 5 boxes).
-    /// Reading 2 out lets each box pick its trunk's way out with its neighbours in view, for slightly fewer deep
-    /// cuts at more than twice the terrain.
+    /// How many boxes out a box's water reads (<see cref="DiffusionWorldSettings.WaterReach"/>): 1, the box and its
+    /// four neighbours (the fine terrain of 5 boxes); 2, 13 boxes; 3, 25 boxes.
     /// </summary>
-    private const int BoxReach = 1;
+    private readonly int _reach;
+
+    /// <summary>Boxes the solver keeps between solves (<see cref="ForgetFarInputs"/>): at least two solves' worth
+    /// of reads.</summary>
+    private readonly int _maxSolverBoxes;
+
+    /// <summary>How far from the box just solved the solver's boxes are kept, boxes.</summary>
+    private readonly int _keepSolverBoxes;
 
     /// <summary>Solved boxes kept before those far from every player are dropped (they can be solved again).</summary>
     private const int MaxSolvedBoxes = 192;
@@ -48,10 +54,12 @@ public sealed partial class WorldWater : IDisposable
     /// <summary>Solved boxes within this many blocks of a player are never dropped.</summary>
     private const long KeepBoxesNearPlayersBlocks = 4096;
 
-    /// <summary>Boxes whose floods the solver keeps before those far from the last solve are dropped.</summary>
-    private const int MaxSolverBoxes = 48;
+    /// <summary>The fewest boxes whose floods the solver keeps before those far from the last solve are dropped
+    /// (<see cref="_maxSolverBoxes"/>).</summary>
+    private const int MinSolverBoxes = 48;
 
-    /// <summary>Boxes around the last one solved whose floods the solver keeps when it drops the rest.</summary>
+    /// <summary>The fewest boxes out from the last one solved whose floods the solver keeps when it drops the rest
+    /// (<see cref="_keepSolverBoxes"/>).</summary>
     private const int KeepSolverBoxes = 3;
 
     /// <summary>Drainage, km², from which a trunk river is drawn (at typical runoff).</summary>
@@ -139,6 +147,10 @@ public sealed partial class WorldWater : IDisposable
         _distanceToPlayers = distanceToPlayers;
         _terrainTile = provider.TileSize;
         _box = provider.CoarseCellBlocks;
+        _reach = settings.WaterReach;
+        int reads = 2 * _reach * _reach + 2 * _reach + 1;
+        _maxSolverBoxes = Math.Max(MinSolverBoxes, 2 * reads + 16);
+        _keepSolverBoxes = Math.Max(KeepSolverBoxes, _reach + 1);
         _seaLevel = settings.SeaLevel;
         RiverMode = rivers ? settings.RiverMode : RiverMode.Off;
         _streamCells = RiverGeometry.ThresholdCells(RiverMode, settings);
@@ -151,7 +163,8 @@ public sealed partial class WorldWater : IDisposable
         ICoarseOrder order = NoTrunks.Instance;
         if (HasRivers)
         {
-            _coarse = new CoarseOrder(provider, settings, RiverGeometry.WidestAreaCells(settings, settings.RiverWidth), logger);
+            _coarse = new CoarseOrder(provider, settings, RiverGeometry.WidestAreaCells(settings, settings.RiverWidth),
+                                      settings.BasinLakeDepthMetres, settings.BasinCanyonDepthMetres, logger);
             order = _coarse;
         }
 
@@ -165,8 +178,9 @@ public sealed partial class WorldWater : IDisposable
             TrunkCells = TrunkCells,
             ClimbCost = (float)(4.0 * perLabCell),
             WanderCells = Math.Max(2, (int)Math.Round(12.0 * perLabCell)),
+            EdgeShyCells = Math.Max(1, (int)Math.Round(16.0 * perLabCell)),
             Seed = seed,
-            Reach = BoxReach,
+            Reach = _reach,
             Carve = new CarveSettings
             {
                 CellMetres = (float)metres,

@@ -57,38 +57,59 @@ without the mod shows vanilla's seasons.
 
 Water is solved from the model's heights by `TerrainDiffusion.Water`, one *box* at a time. A box is one
 coarse cell's square of blocks (512 blocks, 7.7 km, at the default scale). A box's water depends only on its
-own terrain, the terrain of the four boxes around it, the coarse model and the settings, so chunks generated
+own terrain, the terrain of the boxes within `WaterReach` of it, the coarse model and the settings, so chunks generated
 at any time meet without seams, and no chunk waits for a whole watershed.
 
-- **Coarse order.** A flood from the sea over the coarse model's grid (cheap to compute) gives every coarse
-  cell a place in line. Large rivers may only pass from a box to one nearer the sea in that order, so they
+- **Coarse order.** A flood from the sea over the coarse model's valley floors (each coarse cell's 5th
+  percentile of elevation; cheap to compute) gives every coarse cell a place in line. Large rivers may only pass from a box to one nearer the sea in that order, so they
   cannot loop and always reach the sea. The same flood says how much each carries: the runoff of every
   coarse cell that drains through it. A world with no sea drains off its edge.
 - **Valley streams.** Inside a box the fine terrain decides. Each box is flooded with its sides open, and a
   stream is drawn where enough of the box drains through a column (`creek` 1.5 km², `river` 3, `trunk` 6).
   Along the seam between two boxes the water is routed on both together, so a stream carries on from one
-  box into the next. Valley streams are all one width: how much a long valley has gathered cannot be known
+  box into the next. Where a stream goes on after crossing a box is decided on that box's own terrain,
+  which both boxes of a seam know. A stream that would end at a seam that carries nothing on is turned to the
+  nearest water of its box no higher than it is, cut through any rise on the way. Valley streams are all one width: how much a long valley has gathered cannot be known
   from one box, and a river that does not vary cannot narrow.
 - **Trunk rivers.** From 25 km² of drainage (at typical runoff) a box carries a trunk, sized by the coarse
-  order's discharge, so it only ever widens downstream. It leaves the box on the largest stream the box's
-  terrain sends toward a box nearer the sea, and a trunk entering a box joins the nearest stream that runs to
-  that way out. Valley streams that meet a trunk end in it.
+  order's discharge, so it only ever widens downstream. It leaves the box toward a box nearer the sea, by
+  default on the largest stream the box's terrain sends that way, and a trunk entering a box joins the nearest
+  stream that runs to that way out. A box weighs its other ways out (its other streams, its lowest crossing
+  of each side, and where an arriving trunk would drain out) by the cutting each needs, including for the
+  trunks its neighbours may send in, and takes the least. Valley streams that meet a trunk end in it.
 - **Cuts.** Where the terrain offers a trunk no way out, or a ridge lies between where it enters and the
   stream it joins, it is taken across by the way of least effort and the ground is cut for it. The terrain
   around the cut is squeezed toward the river's level, further out the deeper the cut, so it reads as a
-  valley rather than a trench. A trunk never climbs and never sits below the water it runs into.
+  valley rather than a trench. Cuts keep up to 500 m off box sides other than the one the trunk enters by:
+  the box beyond does not know the cut, so one along its seam would end there in a cliff. A trunk never
+  climbs and never sits below the water it runs into. Where it arrives lower than the box's way out, the way
+  out is cut down to it, and the box beyond knows.
+- **Basins.** Where the coarse flood has to fill a closed basin to get out, the basin holds a lake up to
+  `BasinLakeDepth` above its floor, and a trunk leaving it is cut down to the lake's level until the land
+  falls below it. The cut is at most `BasinCanyonDepth` below the rim: a basin with a higher rim fills deeper.
+  A basin counts only where the cells' mean heights enclose it too.
 - **Lakes.** Hollows inside a box fill to the brim, as do hollows on the seam between two boxes. A lake
-  larger than two boxes is cut short at their outer edge.
+  larger than two boxes is cut short at their outer edge. With `WaterReach` 3, trunks cross seam lakes on
+  their surface and leave where the lake spills. A trunk held below a lake drains it. Lakes are settled
+  after the rivers, before any block is placed: a lake standing above the water of a river channel it
+  touches is lowered to it, and its ground above that level is left dry. A river through a lake keeps its
+  channel's depth where the lake is shallower, and a river leaving a lake stays at its level while its
+  channel touches it, so the lake's rim is never cut.
+- **In its banks.** A river's water is set in blocks from the lowest ground its channel and banks cover (3
+  blocks past its edge): a trunk 2 blocks below it, a valley stream 1. The buffer is given up over 8 blocks
+  per block toward a lake (a pond as much as a large lake) or the sea, so a river meets their water level. Downstream the water only stays
+  level or falls, so a dip is cut through. It is level across the channel. Where a river crosses into the
+  next box, both boxes take its level from the ground on both sides of the seam.
 - **Size.** Width is 5 Q^0.5 m and depth 0.4 Q^0.4 m, times `RiverWidth`, up to 93 blocks wide and 12
   deep, Q the discharge. A valley stream's Q is that of the drainage a stream starts at, at 300 mm of
   runoff a year; its bed is dry where the local climate would not fill it. A trunk's Q is its coarse
   discharge, counted up to where a channel is full width (about 9,000 km² at x2).
 - **Channels.** A channel follows a smooth curve through the smoothed flow path. Width, depth, water
-  level and current change evenly along it. The water sits a block below the ground it runs over, never
-  below the lake, trunk or sea it runs into. The bed is cut 2 blocks deeper than the river's depth, as a
+  level and current change evenly along it. The water is never below the lake, trunk or sea it runs into,
+  and a bank within 2 blocks of the channel is raised to the water where it is lower. The bed is cut 2 blocks deeper than the river's depth, as a
   lopsided bowl: deepest toward the outside of a bend, shelving on the inside, with pools, riffles and
   small bumps along it. Banks rise from the water gently in places and steeply in others (0.7 to 1.8 blocks
-  per block, gentler inside a bend), out to 8 blocks from the channel. Where two channels come within 6
+  per block, gentler inside a bend), out to 8 blocks from the channel, never below a lake beside them. Where two channels come within 6
   blocks of each other at the same water level, the land between them is flooded, so rivers running bank to
   bank read as one.
 - **Tapers.** A river widens by at most 1 block per block and deepens by at most ¼ block per block,

@@ -23,13 +23,14 @@ the log says so. The setting itself is never changed.
 ## Inference settings
 
 These are world settings in the Terrain Diffusion tab. Each code starts with `terraindiffusion`.
-Keep the device and both precisions fixed once a world is explored. Changing them makes new terrain
-differ by a few metres from existing chunks.
+Keep the device, the base model and the decoder precision fixed once a world is explored. Changing
+the device or a precision makes new terrain differ by a few metres from existing chunks; switching
+between the original and rivers base models changes it entirely.
 
 | Code                    | Default | Effect |
 | ----------------------- | ------- | ------ |
 | `InferenceDevice`       | auto    | See [Devices](#devices). |
-| `BasePrecision`         | fp32    | `fp16` (GPU only) is the biggest speed-up. New terrain differs by ~4 m on average. |
+| `BaseModel`             | rivers-fp16 | `rivers-fp16` carves river valleys ([River control](river-control.md)). `original-fp32` is the released model; `original-fp16` (GPU only) is the biggest speed-up, its terrain differing by ~4 m on average. FP16 models need a GPU. |
 | `DecoderPrecision`      | fp32    | `fp16` for GPUs, `int8` for CPU and OpenVINO. |
 | `GpuUtilizationPercent` | 100     | Share of time generation may keep the GPU busy. See [Stutter](#stutter). |
 | `CpuThreads`            | auto    | Threads for CPU inference. Auto is one per physical core. |
@@ -45,7 +46,9 @@ Only the selected models are downloaded, into `TerrainDiffusionModels/`.
 | ------------------------ | ----------------------------- |
 | `DecoderPrecision: int8` | `decoder_model.int8.onnx`     |
 | `DecoderPrecision: fp16` | `decoder_model.fp16.256.onnx` |
-| `BasePrecision: fp16`    | `base_model.fp16.onnx`        |
+| `BaseModel: original-fp32` | `base_model.onnx`           |
+| `BaseModel: original-fp16` | `base_model.fp16.onnx`      |
+| `BaseModel: rivers-fp16` | `base_model.rivers.fp16.onnx` (copied by hand for now) |
 
 Recipes for these are in `scripts/`.
 

@@ -87,9 +87,11 @@ public sealed class TerrainDiffusionCommands
                 .HandleWith(OnTiles)
             .EndSubCommand()
             .BeginSubCommand("pregen")
-                .WithDescription("Pregenerate terrain into the tile database: '<radius> [x z]' starts (around " +
-                                 "spawn by default), 'stop' stops, no argument shows progress")
-                .WithArgs(parsers.OptionalWord("radius|stop"), parsers.OptionalInt("x"), parsers.OptionalInt("z"))
+                .WithDescription("Pregenerate terrain into the tile database: '[circle|square] <radius> [x z]' or " +
+                                 "'rect <north/south> <east/west> [x z]' starts (around spawn by default), 'stop' " +
+                                 "stops, no argument shows progress")
+                .WithArgs(parsers.OptionalWord("shape|radius|stop"), parsers.OptionalWord("radius|x"),
+                          parsers.OptionalWord("x|z|radius"), parsers.OptionalWord("z|x"), parsers.OptionalWord("z"))
                 .HandleWith(OnPregen)
             .EndSubCommand()
             .BeginSubCommand("render")
@@ -158,7 +160,7 @@ public sealed class TerrainDiffusionCommands
             "Terrain Diffusion active",
             "",
             $"Requested device: {inference.InferenceDevice}",
-            $"Model precision: coarse fp32, base {inference.BasePrecision}, decoder {inference.DecoderPrecision}",
+            $"Models: coarse fp32, base {inference.BaseModel}, decoder {inference.DecoderPrecision}",
             $"Runtime: {OnnxRuntimeBootstrap.ActiveRuntimeDescription}",
             $"Provider: {OnnxModel.ActiveProvider}",
             $"Model resolution: {WorldPipelineModelConfig.Instance.NativeResolution:0.##} m per pixel",
@@ -169,6 +171,7 @@ public sealed class TerrainDiffusionCommands
             $"{DiffusionConfig.Instance.TileCacheMegabytes} MB",
             $"Pipeline windows computed: {provider.PipelineComputedWindows}",
             $"Translocator search: {TranslocatorSearchCompat.Describe()}",
+            $"Stored terrain only: {StoredTerrainGate.Describe()}",
             $"Tiles dropped for closer work: {provider.PreemptionCount}",
             $"Device limit: {InferenceThrottle.Describe()}",
             $"Settings screen: {(ConfigLibCompat.IsPresent(_api) ? "ConfigLib" : "not installed")}",
@@ -399,22 +402,25 @@ public sealed class TerrainDiffusionCommands
             $"Removed {removed} stored tiles; terrain not yet in a chunk will be generated again.");
     }
 
-    /// <summary><c>/tdiff pregen [radius [x z] | stop]</c>: starts, stops or reports pregeneration.</summary>
+    /// <summary>
+    /// <c>/tdiff pregen [[circle|square] radius [x z] | rect northSouth eastWest [x z] | stop]</c>:
+    /// starts, stops or reports pregeneration. A bare radius is a circle.
+    /// </summary>
     private TextCommandResult OnPregen(TextCommandCallingArgs args)
     {
         PregenerationController pregeneration = _mod.Pregeneration;
-        string word = args.Parsers[0].IsMissing ? "" : ((string)args[0]).Trim().ToLowerInvariant();
-        if (word == "") return TextCommandResult.Success(pregeneration.Describe());
-        if (word == "stop") return StopPregen(pregeneration);
-
-        if (!int.TryParse(word, NumberStyles.Integer, CultureInfo.InvariantCulture, out int radius) || radius < 1)
+        var words = new List<string>();
+        for (int i = 0; i < 5; i++)
         {
-            return TextCommandResult.Error("Usage: /tdiff pregen <radius> [x z], or /tdiff pregen stop.");
+            if (!args.Parsers[i].IsMissing) words.Add(((string)args[i]).Trim().ToLowerInvariant());
         }
-        if (radius > PregenerationController.MaxRadius)
+        if (words.Count == 0) return TextCommandResult.Success(pregeneration.Describe());
+        if (words.Count == 1 && words[0] == "stop") return StopPregen(pregeneration);
+
+        if (!TryParsePregenShape(words, out PregenShape shape, out int[] radii, out int? atX, out int? atZ,
+                out string error))
         {
-            return TextCommandResult.Error(
-                $"The radius can be at most {TilePregenerator.Count(PregenerationController.MaxRadius)} blocks.");
+            return TextCommandResult.Error(error);
         }
 
         TerrainDiffusionProvider provider = _mod.Provider;
@@ -432,10 +438,10 @@ public sealed class TerrainDiffusionCommands
         }
 
         int x, z;
-        if (!args.Parsers[1].IsMissing && !args.Parsers[2].IsMissing)
+        if (atX.HasValue && atZ.HasValue)
         {
-            x = (int)args[1];
-            z = (int)args[2];
+            x = atX.Value;
+            z = atZ.Value;
         }
         else
         {
@@ -444,15 +450,79 @@ public sealed class TerrainDiffusionCommands
             z = spawn?.Z ?? _api.WorldManager.MapSizeZ / 2;
         }
 
-        TilePregenerator job = pregeneration.Start(provider, x, z, radius, args.Caller.Player?.PlayerUID);
+        PregenArea area = shape switch
+        {
+            PregenShape.Square => PregenArea.Square(x, z, radii[0]),
+            PregenShape.Rectangle => PregenArea.Rectangle(x, z, radii[0], radii[1]),
+            _ => PregenArea.Circle(x, z, radii[0])
+        };
+        TilePregenerator job = pregeneration.Start(provider, area, args.Caller.Player?.PlayerUID);
 
         // From this session's tile times, so only once some tile has been generated.
         int minutes = (int)Math.Ceiling(job.TileCount * provider.AverageTileMillis / 60000.0);
         string eta = minutes > 0 ? $" ETA {minutes} minute{(minutes == 1 ? "" : "s")}." : "";
         return TextCommandResult.Success(
-            $"Pregen started: Radius is {TilePregenerator.Count(radius)} blocks " +
+            $"Pregen started over {area.Describe()} " +
             $"({TilePregenerator.Count(job.TileCount)} tiles and {job.CoarseAreaCount} coarse tiles).{eta} " +
             "Stop with /tdiff pregen stop.");
+    }
+
+    /// <summary>
+    /// Reads the words of <c>/tdiff pregen</c> after it: an optional shape (a bare number is a
+    /// circle's radius), its radii - one for a circle or square, north/south then east/west for a
+    /// rectangle - and an optional centre.
+    /// </summary>
+    /// <param name="words">The arguments, trimmed and lower case.</param>
+    /// <param name="shape">The shape named.</param>
+    /// <param name="radii">Its radii in blocks, each 1 to <see cref="PregenerationController.MaxRadius"/>.</param>
+    /// <param name="x">The centre's X, or null when none was given.</param>
+    /// <param name="z">The centre's Z, or null when none was given.</param>
+    /// <param name="error">Why the words don't parse.</param>
+    /// <returns>False, with <paramref name="error"/> set, when they don't.</returns>
+    private static bool TryParsePregenShape(List<string> words, out PregenShape shape, out int[] radii,
+                                            out int? x, out int? z, out string error)
+    {
+        shape = PregenShape.Circle;
+        radii = null;
+        x = z = null;
+        error = "Usage: " + PregenerationController.UsageText + ", or /tdiff pregen stop.";
+
+        int next = 0;
+        switch (words[0])
+        {
+            case "circle": next = 1; break;
+            case "square": shape = PregenShape.Square; next = 1; break;
+            case "rect" or "rectangle": shape = PregenShape.Rectangle; next = 1; break;
+        }
+
+        int radiusCount = shape == PregenShape.Rectangle ? 2 : 1;
+        int rest = words.Count - next - radiusCount;
+        if (rest != 0 && rest != 2) return false;
+
+        var values = new int[words.Count - next];
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!int.TryParse(words[next + i], NumberStyles.Integer, CultureInfo.InvariantCulture, out values[i]))
+                return false;
+        }
+
+        radii = values[..radiusCount];
+        foreach (int radius in radii)
+        {
+            if (radius < 1) return false;
+            if (radius > PregenerationController.MaxRadius)
+            {
+                error = $"A radius can be at most {TilePregenerator.Count(PregenerationController.MaxRadius)} blocks.";
+                return false;
+            }
+        }
+
+        if (rest == 2)
+        {
+            x = values[radiusCount];
+            z = values[radiusCount + 1];
+        }
+        return true;
     }
 
     /// <summary>

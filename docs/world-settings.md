@@ -41,6 +41,9 @@ See [Lakes and rivers](how-it-works.md#lakes-and-rivers).
 | `WaterFill`              | on      | Lakes and rivers. |
 | `RiverMode`              | trunk   | How much of a box must drain through a column for a valley stream: `creek` 1.5 km², `river` 3, `trunk` 6. `off` leaves lakes only. |
 | `RiverWidth`             | x2      | Multiplies width and depth. At x1 a river is its real width and depth in blocks. |
+| `WaterReach`             | 3       | Boxes out a box's water reads: 1 (5 boxes), 2 (13), 3 (25). 2 picks a trunk's exit with the next box in view. 3 also routes trunks across lakes on seams instead of cutting them. Each step is slower. |
+| `BasinLakeDepth`         | 25 m    | How deep a closed basin on a trunk's way fills before the rest of its rim is cut. |
+| `BasinCanyonDepth`       | 100 m   | The deepest that cut goes. A basin with a higher rim fills deeper instead. 0 fills every basin to the brim. |
 
 `RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, the `Meander…` settings and `WaterThreads`
 belong to earlier water versions. They are still read and kept with the world, but water version 7 does not

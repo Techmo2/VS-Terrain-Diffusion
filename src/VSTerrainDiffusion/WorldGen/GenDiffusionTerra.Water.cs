@@ -63,6 +63,11 @@ public sealed partial class GenDiffusionTerra
         /// (<see cref="RiverBedNoise.BankSlope"/>); <see cref="int.MaxValue"/> where no bank reaches.
         /// </summary>
         public readonly int[] SlopeTop = new int[ChunkSize * ChunkSize];
+        /// <summary>
+        /// In a lake column, the bed of the river channels covering it, cut below the lake's water by the
+        /// channel's own depth (<see cref="LeaveLakes"/>); <see cref="int.MaxValue"/> where none covers it.
+        /// </summary>
+        public readonly int[] LakeBed = new int[ChunkSize * ChunkSize];
         /// <summary>Whether any channel reached the chunk.</summary>
         public bool Any;
 
@@ -71,14 +76,17 @@ public sealed partial class GenDiffusionTerra
         {
             Array.Fill(Top, int.MaxValue);
             Array.Fill(SlopeTop, int.MaxValue);
+            Array.Fill(LakeBed, int.MaxValue);
             Array.Fill(Nearest, double.MaxValue);
             Array.Fill(BankCell, -1);
             Array.Fill(BankEdge, double.MaxValue);
         }
 
         /// <summary>
-        /// Takes the channels out of lake columns, which keep their own bed and water and take only a
-        /// crossing river's current (<see cref="LakeSpeed"/>).
+        /// Takes the channels out of lake columns, which keep their own water and take only a crossing river's
+        /// current (<see cref="LakeSpeed"/>). Only the channel's bed stays (<see cref="LakeBed"/>): where the lake
+        /// is shallower than the river running through it, the river's own depth is cut into the lake's floor,
+        /// so a pond never makes a river shallow.
         /// </summary>
         /// <remarks>
         /// A lake's spill point lies exactly at its water level, so it is never under the lake: the
@@ -87,11 +95,13 @@ public sealed partial class GenDiffusionTerra
         /// lake bed as a round, terraced pit.
         /// </remarks>
         /// <param name="isLake">Whether each column holds lake water.</param>
-        public void LeaveLakes(bool[] isLake)
+        /// <param name="waterTop">Each column's water top: the lake's surface in a lake column.</param>
+        public void LeaveLakes(bool[] isLake, int[] waterTop)
         {
             for (int i = 0; i < isLake.Length; i++)
             {
                 if (!isLake[i]) continue;
+                if (Top[i] != int.MaxValue) LakeBed[i] = Math.Min(Top[i], waterTop[i]) - Depth[i];
                 Top[i] = int.MaxValue;
                 Depth[i] = 0;
                 Wet[i] = false;
@@ -365,13 +375,13 @@ public sealed partial class GenDiffusionTerra
     }
 
     /// <summary>Saves the current of the chunk's river water columns (see <see cref="RiverFlowKey"/>).</summary>
-    private static void WriteRiverFlow(IMapChunk mapChunk, Channels channels, int[] groundY, int[] surfaceY, bool[] isOcean)
+    private static void WriteRiverFlow(IMapChunk mapChunk, Channels channels, int[] groundY, bool[] isOcean)
     {
         var bytes = new System.Collections.Generic.List<byte>();
         for (int i = 0; i < channels.Top.Length; i++)
         {
             if (channels.Top[i] == int.MaxValue || !channels.Wet[i] || isOcean[i]) continue;
-            if (Math.Min(channels.Top[i], surfaceY[i]) <= groundY[i]) continue;
+            if (channels.Top[i] <= groundY[i]) continue;
 
             double turns = channels.Heading[i] / (2.0 * Math.PI);
             int heading = (int)Math.Round((turns - Math.Floor(turns)) * 256.0) & 0xFF;

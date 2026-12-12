@@ -250,7 +250,7 @@ public sealed partial class GenDiffusionTerra
 
     /// <summary>
     /// Cuts the river channels into the plan, the ground stopping at the bed and river water
-    /// filling it up to the river's surface, flush with the banks; and saves their current.
+    /// filling it up to the river's surface, level across the channel; and saves their current.
     /// </summary>
     /// <param name="plan">The plan; its <see cref="ColumnPlan.GroundY"/> is set here.</param>
     /// <param name="water">The chunk's settled water, or null without lakes and rivers.</param>
@@ -268,25 +268,48 @@ public sealed partial class GenDiffusionTerra
         Channels channels = water?.Rivers is { Length: > 0 } rivers ? StampChannels(rivers, chunkX, chunkZ, plan) : null;
         if (channels != null)
         {
-            channels.LeaveLakes(plan.IsLake);
+            channels.LeaveLakes(plan.IsLake, waterTop);
             for (int i = 0; i < groundY.Length; i++)
             {
                 if (isOcean[i]) continue;
 
-                // The banks slope down to the water instead of standing over it as a wall.
-                if (channels.SlopeTop[i] < groundY[i])
+                // A river through a lake keeps its channel's depth where the lake is shallower
+                if (channels.LakeBed[i] < groundY[i])
                 {
-                    groundY[i] = channels.SlopeTop[i];
+                    groundY[i] = Math.Max(1, channels.LakeBed[i]);
                     plan.MinChannelFloor = Math.Min(plan.MinChannelFloor, groundY[i]);
                 }
-                if (channels.Top[i] == int.MaxValue) continue;
-                int top = Math.Min(channels.Top[i], surfaceY[i]);
+
+                // The banks slope down to the water instead of standing over it as a wall, but never below a lake
+                // beside them: that is the lake's rim
+                int slopeTop = Math.Max(channels.SlopeTop[i], RimOf(plan, i));
+                if (slopeTop < groundY[i])
+                {
+                    groundY[i] = slopeTop;
+                    plan.MinChannelFloor = Math.Min(plan.MinChannelFloor, groundY[i]);
+                }
+                if (channels.Top[i] == int.MaxValue)
+                {
+                    // Right beside a channel the bank is never lower than the water: where a river meets a lake
+                    // its water stands at the lake's level, which can be a block over the ground on its far bank
+                    if (!plan.IsLake[i] && channels.BankCell[i] >= 0 && channels.BankEdge[i] > 0.0 &&
+                        channels.BankEdge[i] <= BankLipBlocks && groundY[i] < channels.BankTop[i])
+                    {
+                        groundY[i] = channels.BankTop[i];
+                        plan.MaxSurface = Math.Max(plan.MaxSurface, groundY[i]);
+                    }
+                    continue;
+                }
+                // The water is level across the channel: every column of it stands at the river's surface,
+                // which lies below all the ground the channel and its banks cover (RiverLevels)
+                int top = channels.Top[i];
                 int bed = Math.Max(1, top - channels.Depth[i]);
                 groundY[i] = Math.Min(groundY[i], bed);
                 plan.MinChannelFloor = Math.Min(plan.MinChannelFloor, bed);
                 waterTop[i] = Math.Max(waterTop[i], channels.Wet[i] ? top : bed);
+                plan.MaxWaterTop = Math.Max(plan.MaxWaterTop, waterTop[i]);
             }
-            WriteRiverFlow(mapChunk, channels, groundY, surfaceY, isOcean);
+            WriteRiverFlow(mapChunk, channels, groundY, isOcean);
             if (_currents != null)
             {
                 plan.Currents = Currents(channels, plan);
@@ -294,6 +317,25 @@ public sealed partial class GenDiffusionTerra
                 RiverWaterRecord.Write(mapChunk, plan.Currents, PlanBoulders(water.Rivers, chunkX, chunkZ, groundY, waterTop));
             }
         }
+    }
+
+    /// <summary>
+    /// The highest lake water beside a dry column of the chunk (its eight neighbours within the chunk), which the
+    /// column holds in as the lake's rim; <see cref="int.MinValue"/> where none.
+    /// </summary>
+    private static int RimOf(ColumnPlan plan, int i)
+    {
+        if (plan.IsLake[i]) return int.MinValue;
+        int x = i % ChunkSize, z = i / ChunkSize, rim = int.MinValue;
+        for (int dz = -1; dz <= 1; dz++)
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            int nx = x + dx, nz = z + dz;
+            if ((uint)nx >= ChunkSize || (uint)nz >= ChunkSize) continue;
+            int at = nz * ChunkSize + nx;
+            if (plan.IsLake[at]) rim = Math.Max(rim, plan.WaterTop[at]);
+        }
+        return rim;
     }
 
     /// <summary>

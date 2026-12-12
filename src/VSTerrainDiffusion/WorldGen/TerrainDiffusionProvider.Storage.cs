@@ -26,6 +26,24 @@ public sealed partial class TerrainDiffusionProvider
     /// <summary>Set on the thread running <see cref="Pregenerate"/>.</summary>
     [ThreadStatic] private static bool _pregenerating;
 
+    /// <summary>Backs <see cref="TilesGeneratedOutsideStore"/>.</summary>
+    private long _generatedOutsideStore;
+
+    /// <summary>When the last of those was logged, in <see cref="Environment.TickCount64"/> milliseconds.</summary>
+    private long _outsideStoreLoggedMs = long.MinValue / 2;
+
+    /// <summary>The fewest milliseconds between two log lines about tiles generated outside the store.</summary>
+    private const long OutsideStoreLogIntervalMs = 60_000;
+
+    /// <summary>
+    /// Tiles the model generated this session while <c>WorldGen.ChunksStoredTerrainOnly</c> held
+    /// chunks (<see cref="StoredTerrainGate.CountsGeneration"/>), other than for <c>/tdiff pregen</c>:
+    /// what still reached the model past the stored area. A
+    /// blocking chunk load, a chunk peek, a command such as <c>/tdiff render</c> or <c>here</c>,
+    /// or another mod asking for terrain.
+    /// </summary>
+    public long TilesGeneratedOutsideStore => Interlocked.Read(ref _generatedOutsideStore);
+
     /// <summary>
     /// Keeps this world's tiles in <paramref name="store"/> from now on: a tile missing from memory
     /// is read from it before the model is asked, and every tile generated is written to it. Only
@@ -198,6 +216,24 @@ public sealed partial class TerrainDiffusionProvider
     }
 
     /// <summary>
+    /// Counts a tile generated although only stored terrain was asked for, logging it at most once a
+    /// minute, so a leak is found without flooding the log.
+    /// </summary>
+    private void CountOutsideStore(int tileX, int tileZ)
+    {
+        long count = Interlocked.Increment(ref _generatedOutsideStore);
+        long now = Environment.TickCount64;
+        long last = Interlocked.Read(ref _outsideStoreLoggedMs);
+        if (now - last < OutsideStoreLogIntervalMs ||
+            Interlocked.CompareExchange(ref _outsideStoreLoggedMs, now, last) != last) return;
+
+        _logger.Warning(
+            "[{0}] Generating the tile at block {1}, {2} although ChunksStoredTerrainOnly is on ({3} this " +
+            "session): something other than a chunk asked for terrain past the stored area.",
+            Core.DiffusionPaths.ModId, tileX * _tileSize, tileZ * _tileSize, count);
+    }
+
+    /// <summary>
     /// Records a tile as not stored, unless a tile was generated since <paramref name="generatedBefore"/>
     /// was read: that one may be this one, saved after the lookup missed it. Generation saves, counts,
     /// then clears the mark, so either the count has moved or the mark is cleared after this.
@@ -221,6 +257,8 @@ public sealed partial class TerrainDiffusionProvider
             TileGenerated?.Invoke(stored);
             return stored;
         }
+
+        if (!_pregenerating && StoredTerrainGate.CountsGeneration) CountOutsideStore(tileX, tileZ);
 
         TerrainTile tile = GenerateTile(tileX, tileZ);
         store?.Save(tileX, tileZ, tile);

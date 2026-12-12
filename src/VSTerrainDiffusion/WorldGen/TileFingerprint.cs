@@ -43,11 +43,15 @@ public static class TileFingerprint
         "landcover", "oceanscale"
     };
 
-    /// <summary>Mod config fields that never reach a tile: the translocator search and the spawn search.</summary>
+    /// <summary>
+    /// Mod config fields that never reach a tile: the translocator search, the spawn search, and
+    /// whether chunks wait for stored terrain.
+    /// </summary>
     private static readonly string[] TileNeutralWorldGenFields =
     {
         nameof(WorldGenConfig.TranslocatorSearchTimeoutSeconds), nameof(WorldGenConfig.TranslocatorPeekPauseSeconds),
         nameof(WorldGenConfig.TranslocatorMaxRangeBlocks), nameof(WorldGenConfig.TranslocatorStoredTerrainOnly),
+        nameof(WorldGenConfig.ChunksStoredTerrainOnly),
         nameof(WorldGenConfig.StartingClimateSearch),
         nameof(WorldGenConfig.StartingClimateSearchRadiusBlocks), nameof(WorldGenConfig.StartingClimateNorthSouthCost),
         nameof(WorldGenConfig.SpawnMaxBlocksAboveSea)

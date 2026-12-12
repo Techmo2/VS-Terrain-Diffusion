@@ -508,6 +508,13 @@
       "comment": "setting-WorldGenTranslocatorStoredTerrainOnly-hover"
     },
     {
+      "code": "WorldGen/ChunksStoredTerrainOnly",
+      "type": "boolean",
+      "default": false,
+      "ingui": "setting-WorldGenChunksStoredTerrainOnly",
+      "comment": "setting-WorldGenChunksStoredTerrainOnly-hover"
+    },
+    {
       "code": "WorldGen/SeasonHemispheres",
       "type": "boolean",
       "default": true,

@@ -88,7 +88,7 @@ public sealed partial class WorldPipeline
     /// <summary>Samples elevation (and optionally climate) over the half-open window [i1,i2) x [j1,j2).</summary>
     public Sample Get(int i1, int j1, int i2, int j2, bool withClimate)
     {
-        float[] elevation = ComputeElevation(i1, j1, i2, j2);
+        float[] elevation = ComputeElevation(_residual, _latents, i1, j1, i2, j2);
         int h = i2 - i1, w = j2 - j1;
         float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, h, w) : null;
         return new Sample(elevation, climate);
@@ -96,14 +96,18 @@ public sealed partial class WorldPipeline
 
     /// <summary>
     /// Elevation over a window: the decoder's residual plus the latents' low-frequency channel, smoothed and
-    /// upsampled, then decoded from the model's signed square-root scale to metres.
+    /// upsampled, then decoded from the model's signed square-root scale to metres. The window is
+    /// padded by the smoothing's reach and cropped, so a pixel's value hardly depends on the window
+    /// (the edge extrapolation still reaches it, with a weight of about 0.002).
     /// </summary>
+    /// <param name="residualMap">The residual map: the world's, or with river control the draft's.</param>
+    /// <param name="latentMap">The latent map it was decoded from.</param>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>
     /// <param name="i2">Row after the last.</param>
     /// <param name="j2">Column after the last.</param>
     /// <returns>Metres, row-major.</returns>
-    private float[] ComputeElevation(int i1, int j1, int i2, int j2)
+    private float[] ComputeElevation(InfiniteTensor residualMap, InfiniteTensor latentMap, int i1, int j1, int i2, int j2)
     {
         int lc = _latentCompression;
         const float sigma = 5.0f;
@@ -117,7 +121,7 @@ public sealed partial class WorldPipeline
         int pj2 = -FloorDiv(-(j2 + padHighRes), lc) * lc;
         int ph = pi2 - pi1, pw = pj2 - pj1;
 
-        FloatTensor residualSlice = _residual.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 });
+        FloatTensor residualSlice = residualMap.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 });
         var residual = new float[ph][];
         for (int r = 0; r < ph; r++)
         {
@@ -132,7 +136,7 @@ public sealed partial class WorldPipeline
         }
 
         int lh = ph / lc, lw = pw / lc;
-        FloatTensor latentSlice = _latents.GetSlice(
+        FloatTensor latentSlice = latentMap.GetSlice(
             new[] { 0, pi1 / lc, pj1 / lc }, new[] { 6, pi2 / lc, pj2 / lc });
         var lowFrequency = new float[lh][];
         for (int r = 0; r < lh; r++)

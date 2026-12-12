@@ -22,6 +22,12 @@ public sealed class MemoryTileStore
     {
         /// <summary>Window index to its node in the shared eviction order.</summary>
         public readonly Dictionary<WindowKey, LinkedListNode<CacheNode>> Map = new();
+
+        /// <summary>
+        /// Windows a slice is being read from, with how many reads: they are not evicted until the
+        /// slice has been copied out of them. A window can be pinned before it is computed.
+        /// </summary>
+        public readonly Dictionary<WindowKey, int> Pins = new();
     }
 
     /// <summary>One cached window, in the shared eviction order.</summary>
@@ -86,9 +92,6 @@ public sealed class MemoryTileStore
 
     /// <summary>Registered tensors, by id.</summary>
     private readonly Dictionary<string, InfiniteTensor> _tensors = new();
-
-    /// <summary>Slices being read per tensor id; their windows are not evicted meanwhile.</summary>
-    private readonly Dictionary<string, int> _activeReaders = new();
 
     /// <summary>Every cached window, least recently used first.</summary>
     private readonly LinkedList<CacheNode> _order = new();
@@ -185,33 +188,51 @@ public sealed class MemoryTileStore
     /// <summary>Number of windows newly computed and cached since startup.</summary>
     public long TotalComputedWindowCount => Interlocked.Read(ref _totalComputedWindowCount);
 
-    /// <summary>Pins a tensor's windows while a slice of it is read.</summary>
+    /// <summary>
+    /// Pins the windows a slice is about to be read from, computed or not, so that computing it (and
+    /// anything its computation reads in turn) cannot evict them before the slice is copied.
+    /// </summary>
+    /// <remarks>
+    /// Only the windows under the slice are pinned, not the whole tensor. A large tensor read a part
+    /// at a time - the river draft, a block at a time - would otherwise pin every window it ever
+    /// cached, and once those outgrew the budget every other window would be evicted straight after
+    /// each read and recomputed by the next, the coarse map's hundreds of times over.
+    /// </remarks>
     /// <param name="id">The tensor.</param>
-    internal void BeginRead(string id)
+    /// <param name="windows">The windows under the slice.</param>
+    internal void BeginRead(string id, IReadOnlyList<int[]> windows)
     {
-        _activeReaders.TryGetValue(id, out int readers);
-        _activeReaders[id] = readers + 1;
+        Dictionary<WindowKey, int> pins = _caches[id].Pins;
+        foreach (int[] window in windows)
+        {
+            var key = new WindowKey(window);
+            pins.TryGetValue(key, out int reads);
+            pins[key] = reads + 1;
+        }
     }
 
-    /// <summary>Unpins after a read, and evicts if over budget.</summary>
+    /// <summary>Unpins a read's windows, and evicts if over budget.</summary>
     /// <param name="id">The tensor.</param>
-    internal void EndRead(string id)
+    /// <param name="windows">The windows <see cref="BeginRead"/> pinned.</param>
+    internal void EndRead(string id, IReadOnlyList<int[]> windows)
     {
-        if (!_activeReaders.TryGetValue(id, out int readers))
+        Dictionary<WindowKey, int> pins = _caches[id].Pins;
+        foreach (int[] window in windows)
         {
-            EvictIfNeeded();
-            return;
+            var key = new WindowKey(window);
+            if (!pins.TryGetValue(key, out int reads)) continue;
+            if (reads <= 1) pins.Remove(key);
+            else pins[key] = reads - 1;
         }
-
-        readers--;
-        if (readers == 0) _activeReaders.Remove(id);
-        else _activeReaders[id] = readers;
         EvictIfNeeded();
     }
 
+    /// <summary>Whether a cached window is pinned by a read in progress.</summary>
+    private bool IsPinned(CacheNode node) => _caches[node.CacheId].Pins.ContainsKey(node.Key);
+
     /// <summary>
-    /// Drops least recently used windows of unpinned tensors until within budget, or until only pinned
-    /// windows are left.
+    /// Drops least recently used unpinned windows until within budget, or until only pinned windows
+    /// are left.
     /// </summary>
     private void EvictIfNeeded()
     {
@@ -220,11 +241,11 @@ public sealed class MemoryTileStore
         while (_cachedBytes > _cacheLimitBytes)
         {
             LinkedListNode<CacheNode> candidate = _order.First;
-            while (candidate != null && _activeReaders.ContainsKey(candidate.Value.CacheId))
+            while (candidate != null && IsPinned(candidate.Value))
                 candidate = candidate.Next;
 
-            // Active reads pin their tensor's windows until the requested slice has been copied.
-            // If every entry is pinned, the outermost read will trim the cache when it completes.
+            // Reads pin the windows under their slice until it has been copied. If every entry is
+            // pinned, the outermost read will trim the cache when it completes.
             if (candidate == null) break;
 
             _order.Remove(candidate);

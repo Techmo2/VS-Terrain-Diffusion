@@ -34,6 +34,19 @@ internal static class TensorRtShapeProfiles
                 return (min, max);
             }
 
+            case "controlled":
+            {
+                // The base's inputs plus the river control image (native resolution, eight times the
+                // latent tile) and its strength.
+                int maxBatch = WorldPipeline.ResolveLatentBatchSize();
+                const int control = latent * 8;
+                string min = $"x:1x5x{latent}x{latent},noise_labels:1,cond_0:1x58," +
+                             $"control:1x6x{control}x{control},control_scale:1";
+                string max = $"x:{maxBatch}x5x{latent}x{latent},noise_labels:{maxBatch},cond_0:{maxBatch}x58," +
+                             $"control:{maxBatch}x6x{control}x{control},control_scale:{maxBatch}";
+                return (min, max);
+            }
+
             case "decoder":
             {
                 // Not batched: one window saturates the GPU.

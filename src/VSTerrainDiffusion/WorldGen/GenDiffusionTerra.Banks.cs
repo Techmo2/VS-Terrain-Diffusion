@@ -22,6 +22,12 @@ public sealed partial class GenDiffusionTerra
     public const int BankBlocks = 3;
 
     /// <summary>
+    /// How far beside a channel, blocks, the ground is raised to the water where it lies lower, so the river
+    /// stays in its banks (<see cref="CutWater"/>).
+    /// </summary>
+    private const double BankLipBlocks = 2.0;
+
+    /// <summary>
     /// Blocks beyond a channel's edge its banks are sloped over: ground there stands no more than the bank's
     /// slope (<see cref="RiverBedNoise.BankSlope"/>) above the water per block from the edge.
     /// </summary>

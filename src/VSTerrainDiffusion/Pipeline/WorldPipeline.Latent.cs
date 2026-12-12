@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using VSTerrainDiffusion.Pipeline.Rivers;
 using VSTerrainDiffusion.Tensors;
 using static VSTerrainDiffusion.Pipeline.Raster;
 
@@ -7,34 +8,63 @@ namespace VSTerrainDiffusion.Pipeline;
 
 /// <summary>
 /// The latent stage: the base model's two flow-matching steps, conditioned on the coarse map, giving
-/// the decoder's latents.
+/// the decoder's latents. With river control both steps are steered along the draft's rivers
+/// (<see cref="WorldPipeline.RiverControlOn"/>), and the bare first step is a map of its own, the draft.
 /// </summary>
 public sealed partial class WorldPipeline
 {
+    /// <summary>A latent map's output windows: 64 pixels at a stride of 32, five channels and the blend weight.</summary>
+    private static TensorWindow LatentOutputWindow() =>
+        new(new[] { 6, LatentTileSize, LatentTileSize }, new[] { 6, LatentTileStride, LatentTileStride });
+
+    /// <summary>The coarse cells a latent window reads: 4 x 4, from one cell before it.</summary>
+    private TensorWindow LatentCoarseWindow()
+    {
+        int mapChannels = _coarseChannels + 1;
+        return new TensorWindow(new[] { mapChannels, 4, 4 }, new[] { mapChannels, 1, 1 }, new[] { 0, -1, -1 });
+    }
+
+    /// <summary>The first step's noise angle: from pure noise.</summary>
+    private static float InitialT => (float)Math.Atan(EdmScheduler.SigmaMax / SigmaData);
+
     /// <summary>
     /// Registers the latent maps: a first step from noise and a second from the first, re-noised to
-    /// <see cref="_renoiseT"/>, both over 64-pixel windows at a stride of 32.
+    /// <see cref="_renoiseT"/>, both over 64-pixel windows at a stride of 32. With river control both
+    /// are steered.
     /// </summary>
     /// <returns>The second step's map, which the decoder reads.</returns>
     private InfiniteTensor BuildLatentStage()
     {
-        const int s = LatentTileSize, st = LatentTileStride;
-        var outWindow = new TensorWindow(new[] { 6, s, s }, new[] { 6, st, st });
-        int mapChannels = _coarseChannels + 1;
-        var coarseWindow = new TensorWindow(new[] { mapChannels, 4, 4 }, new[] { mapChannels, 1, 1 }, new[] { 0, -1, -1 });
-        float[] weights = LinearWeightWindow(s);
+        TensorWindow outWindow = LatentOutputWindow(), coarseWindow = LatentCoarseWindow();
+        float[] weights = LinearWeightWindow(LatentTileSize);
+        bool steered = RiverControlOn;
 
-        float initialT = (float)Math.Atan(EdmScheduler.SigmaMax / SigmaData);
+        float initialT = InitialT;
         InfiniteTensor initialLatent = _tileStore.GetOrCreateBatched(
             "init_latent_map", new int?[] { 6, null, null },
-            (windowIndices, args) => LatentBatch(windowIndices, null, args[0], initialT, 5819, weights),
+            (windowIndices, args) => LatentBatch(windowIndices, null, args[0], initialT, 5819, weights, steered),
             outWindow, new[] { _coarse }, new[] { coarseWindow }, _latentBatchSize);
 
         float intermediateT = _renoiseT;
         return _tileStore.GetOrCreateBatched(
             "step_latent_map_0", new int?[] { 6, null, null },
-            (windowIndices, args) => LatentBatch(windowIndices, args[0], args[1], intermediateT, 5820, weights),
+            (windowIndices, args) => LatentBatch(windowIndices, args[0], args[1], intermediateT, 5820, weights, steered),
             outWindow, new[] { initialLatent, _coarse }, new[] { outWindow, coarseWindow }, _latentBatchSize);
+    }
+
+    /// <summary>
+    /// Registers the draft's latents: the bare base model's first step, from the same noise as the
+    /// world's. It is the whole terrain the model would make unsteered, which the rivers are routed on.
+    /// </summary>
+    /// <returns>The draft's latent map.</returns>
+    private InfiniteTensor BuildDraftLatentStage()
+    {
+        float[] weights = LinearWeightWindow(LatentTileSize);
+        float initialT = InitialT;
+        return _tileStore.GetOrCreateBatched(
+            "draft_latent_map", new int?[] { 6, null, null },
+            (windowIndices, args) => LatentBatch(windowIndices, null, args[0], initialT, 5819, weights, steered: false),
+            LatentOutputWindow(), new[] { _coarse }, new[] { LatentCoarseWindow() }, _latentBatchSize);
     }
 
     /// <summary>Runs one base-model step over a batch of latent windows.</summary>
@@ -44,11 +74,15 @@ public sealed partial class WorldPipeline
     /// <param name="t">The step's noise angle.</param>
     /// <param name="seedOffset">Separates the steps' noise streams.</param>
     /// <param name="weights">The blend window.</param>
+    /// <param name="steered">
+    /// Run the river-controlled model, given the rivers under each window (<see cref="RiverControlBatch"/>),
+    /// rather than the bare base.
+    /// </param>
     /// <returns>One window per input: five latent channels then the weight.</returns>
     private IReadOnlyList<FloatTensor> LatentBatch(IReadOnlyList<int[]> windowIndices,
                                                    IReadOnlyList<FloatTensor> previousSamples,
                                                    IReadOnlyList<FloatTensor> coarseSlices,
-                                                   float t, int seedOffset, float[] weights)
+                                                   float t, int seedOffset, float[] weights, bool steered = false)
     {
         const int s = LatentTileSize, st = LatentTileStride;
         int plane = s * s;
@@ -97,10 +131,25 @@ public sealed partial class WorldPipeline
         var noiseLabels = new float[batch];
         for (int b = 0; b < batch; b++) noiseLabels[b] = t;
 
-        InferencePreemption.ThrowIfPreempted();
-        float[] predictionBatch = _baseModel.RunModel(
-            modelInBatch, new long[] { batch, 5, s, s },
-            noiseLabels, new[] { condInputBatch }, new[] { new long[] { batch, 58 } });
+        float[] predictionBatch;
+        if (steered)
+        {
+            // The rivers first: a new region routes the draft, which runs the models itself.
+            (float[] control, float[] scale) = RiverControlBatch(windowIndices);
+            InferencePreemption.ThrowIfPreempted();
+            int c = s * _latentCompression;
+            predictionBatch = _controlledModel.RunModel(
+                modelInBatch, new long[] { batch, 5, s, s }, noiseLabels,
+                new[] { condInputBatch, control, scale },
+                new[] { new long[] { batch, 58 }, new long[] { batch, ControlImage.Channels, c, c }, new long[] { batch } });
+        }
+        else
+        {
+            InferencePreemption.ThrowIfPreempted();
+            predictionBatch = _baseModel.RunModel(
+                modelInBatch, new long[] { batch, 5, s, s },
+                noiseLabels, new[] { condInputBatch }, new[] { new long[] { batch, 58 } });
+        }
 
         var results = new List<FloatTensor>(batch);
         for (int b = 0; b < batch; b++)

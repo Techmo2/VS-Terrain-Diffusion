@@ -383,6 +383,7 @@ public class TerrainDiffusionModSystem : ModSystem
     private void InstallCompatibilityPatches()
     {
         TranslocatorSearchCompat.Install(_api, _provider);
+        StoredTerrainGate.Install(_api, _provider, () => _water);
         StoryTeleportCompat.Install(_api, _provider);
         DryShallowsCompat.Install(_settings.DryShallowsFill, _api.Logger);
         if (_water != null && _water.RiverMode != RiverMode.Off)
@@ -729,6 +730,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _debugMap = null;
         Render?.Stop();
         TranslocatorSearchCompat.Uninstall();
+        StoredTerrainGate.Uninstall();
         ConfigLibCompat.Uninstall();
         _pregeneration?.Stop(forget: false);
         _water?.StopBackground();

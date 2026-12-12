@@ -20,7 +20,7 @@ public static class LeastEffort
     /// <summary>
     /// Dijkstra from the targets outward. Water moving from a cell to a neighbour pays the distance times the
     /// roughness of the cell it leaves, plus <paramref name="climbCost"/> for every metre the neighbour stands
-    /// higher.
+    /// higher, both times the shyness of the cell it leaves (where given).
     /// </summary>
     /// <param name="level">Water surface to travel over (ground, or the lake over it), metres.</param>
     /// <param name="target">The cells to reach.</param>
@@ -29,10 +29,13 @@ public static class LeastEffort
     /// over flat ground wander instead of running straight.</param>
     /// <param name="size">Box side, cells.</param>
     /// <param name="effort">Receives the effort of each cell's way, if not null.</param>
+    /// <param name="shyness">Factor on all the effort paid for leaving each cell, distance and climb; empty for
+    /// none. Ways keep clear of where it is high, even where that costs a climb.</param>
     /// <returns>D8 code of each cell's next step, <see cref="D8.Sink"/> at the targets (and where no target can
     /// be reached); follow with <see cref="BoxFlood.Follow"/>.</returns>
     public static sbyte[] Route(ReadOnlySpan<float> level, ReadOnlySpan<bool> target, float climbCost,
-                                ReadOnlySpan<float> roughness, int size, float[]? effort = null)
+                                ReadOnlySpan<float> roughness, int size, float[]? effort = null,
+                                ReadOnlySpan<float> shyness = default)
     {
         int cells = size * size;
         float[] cost = effort ?? new float[cells];
@@ -66,7 +69,8 @@ public static class LeastEffort
                 float distance = rowStep[code] != 0 && columnStep[code] != 0 ? Diagonal : 1f;
                 // The water would move from the neighbour to this cell
                 float climb = Math.Max(level[cell] - level[neighbour], 0f);
-                float through = cellCost + distance * roughness[neighbour] + climbCost * climb;
+                float shy = shyness.IsEmpty ? 1f : shyness[neighbour];
+                float through = cellCost + shy * (distance * roughness[neighbour] + climbCost * climb);
                 if (through < cost[neighbour])
                 {
                     cost[neighbour] = through;

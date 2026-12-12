@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Text;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
@@ -15,13 +14,20 @@ namespace VSTerrainDiffusion.WorldGen;
 public sealed class PregenerationController
 {
     /// <summary>
-    /// Where a running job is recorded in the save, as "x,z,radius". Emptied once it finishes or is
-    /// stopped.
+    /// Where a running job is recorded in the save, as <see cref="PregenArea.Serialize"/> writes it.
+    /// Emptied once it finishes or is stopped.
     /// </summary>
     private const string SaveKey = "terraindiffusionPregen";
 
-    /// <summary>Furthest a pregeneration may reach, in blocks: 100 km, about 480,000 tiles of 256.</summary>
+    /// <summary>
+    /// Furthest a pregeneration may reach along either axis, in blocks: 100 km, about 480,000 tiles
+    /// of 256 for a circle and 610,000 for a square.
+    /// </summary>
     public const int MaxRadius = 100_000;
+
+    /// <summary>How to start a job, as the command's errors show it.</summary>
+    public const string UsageText =
+        "/tdiff pregen [circle|square] <radius> [x z], or /tdiff pregen rect <north/south> <east/west> [x z]";
 
     /// <summary>The server API.</summary>
     private readonly ICoreServerAPI _api;
@@ -49,14 +55,12 @@ public sealed class PregenerationController
     /// <paramref name="playerUid"/>'s chat when a player started it.
     /// </summary>
     /// <param name="provider">The world's terrain, which must have a tile database attached.</param>
-    /// <param name="x">Centre block X.</param>
-    /// <param name="z">Centre block Z.</param>
-    /// <param name="radius">Radius in blocks.</param>
+    /// <param name="area">The area to cover.</param>
     /// <param name="playerUid">The player to tell, or null.</param>
     /// <returns>The running job.</returns>
-    public TilePregenerator Start(TerrainDiffusionProvider provider, int x, int z, int radius, string playerUid)
+    public TilePregenerator Start(TerrainDiffusionProvider provider, PregenArea area, string playerUid)
     {
-        var job = new TilePregenerator(provider, _api.Logger, x, z, radius, _api.WorldManager.RegionSize);
+        var job = new TilePregenerator(provider, _api.Logger, area, _api.WorldManager.RegionSize, _water());
         job.Progress += j =>
         {
             string line = "Pregen: " + j.Describe();
@@ -74,8 +78,7 @@ public sealed class PregenerationController
         };
 
         Current = job;
-        _api.WorldManager.SaveGame.StoreData(SaveKey,
-            Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{x},{z},{radius}")));
+        _api.WorldManager.SaveGame.StoreData(SaveKey, Encoding.UTF8.GetBytes(area.Serialize()));
         job.Start();
         return job;
     }
@@ -87,11 +90,7 @@ public sealed class PregenerationController
         byte[] stored = _api.WorldManager.SaveGame.GetData(SaveKey);
         if (stored == null || stored.Length == 0) return;
 
-        string[] parts = Encoding.UTF8.GetString(stored).Split(',');
-        if (parts.Length != 3 ||
-            !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ||
-            !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int z) ||
-            !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int radius))
+        if (!PregenArea.TryParse(Encoding.UTF8.GetString(stored), out PregenArea area))
         {
             Forget();
             return;
@@ -105,9 +104,8 @@ public sealed class PregenerationController
             return;
         }
 
-        _api.Logger.Notification("[{0}] Resuming pregen: {1} blocks around ({2}, {3}).",
-            DiffusionPaths.ModId, TilePregenerator.Count(radius), x, z);
-        Start(provider, x, z, radius, null);
+        _api.Logger.Notification("[{0}] Resuming pregen: {1}.", DiffusionPaths.ModId, area.Describe());
+        Start(provider, area, null);
     }
 
     /// <summary>Stops the running job, waiting for its tile.</summary>
@@ -129,13 +127,11 @@ public sealed class PregenerationController
         TilePregenerator job = Current;
         if (job == null)
         {
-            return "No pregen has run this session. Start one with /tdiff pregen <radius> [x z].";
+            return "No pregen has run this session. Start one with " + UsageText + ".";
         }
         string state = job.IsStopping ? "stopping" : job.IsRunning ? "running"
             : job.Completed ? "finished" : "stopped";
-        return $"Pregen {state}, {TilePregenerator.Count(job.RadiusBlocks)} blocks around " +
-               $"({job.CentreX}, {job.CentreZ}): " +
-               job.Describe();
+        return $"Pregen {state}, {job.Area.Describe()}: {job.Describe()}";
     }
 
     /// <summary>A chat line to a player, if they are still online. Safe from any thread.</summary>

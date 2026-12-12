@@ -127,6 +127,31 @@ public sealed partial class DiffusionWorldSettings
     [Newtonsoft.Json.JsonIgnore]
     public float RiverWidth { get; private set; } = 20f;
 
+    /// <summary>
+    /// How many boxes out the water of a box is worked out from (<c>terraindiffusionWaterReach</c>, 1 to 3;
+    /// <see cref="TerrainDiffusion.Water.Valleys.ValleyRiverSettings.Reach"/>). 1 reads the box and its four
+    /// neighbours; 2 also theirs, so a box chooses its trunk's exit with the next box's way on in view; 3 one ring
+    /// more, so lakes on the seams along a trunk's way are crossed rather than cut. Each step costs more time and
+    /// terrain per box.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public int WaterReach { get; private set; } = 3;
+
+    /// <summary>
+    /// The deepest a closed basin's lake is filled above its floor, metres (<c>terraindiffusionBasinLakeDepth</c>);
+    /// a trunk leaving the basin is cut through the rest of its rim (<see cref="WorldGen.CoarseOrder"/>).
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public float BasinLakeDepthMetres { get; private set; } = 25f;
+
+    /// <summary>
+    /// The deepest a trunk is cut through a closed basin's rim, metres (<c>terraindiffusionBasinCanyonDepth</c>):
+    /// a basin whose rim stands higher above its lake than this fills deeper instead
+    /// (<see cref="WorldGen.CoarseOrder"/>).
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public float BasinCanyonDepthMetres { get; private set; } = 100f;
+
     /// <summary>Path length over straight distance of a river on a wide plain; 1 is straight.</summary>
     [Newtonsoft.Json.JsonIgnore]
     public float MeanderSinuosity { get; private set; } = 1.9f;
@@ -294,6 +319,11 @@ public sealed partial class DiffusionWorldSettings
             RiverMode = ParseRiverMode(ReadWorldConfig(worldConfig, "terraindiffusionRiverMode", "trunk")),
             RiverWidth = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionRiverWidth", "2000").ToInt(2000), 100, 4000) / 100f,
+            WaterReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterReach", "3").ToInt(3), 1, 3),
+            BasinLakeDepthMetres = Math.Clamp(
+                ReadWorldConfig(worldConfig, "terraindiffusionBasinLakeDepth", "25").ToInt(25), 0, 200),
+            BasinCanyonDepthMetres = Math.Clamp(
+                ReadWorldConfig(worldConfig, "terraindiffusionBasinCanyonDepth", "100").ToInt(100), 0, 1000),
             MeanderSinuosity = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionMeanderSinuosity", "190").ToInt(190), 100, 300) / 100f,
             MeanderWavelengthMeters = Math.Clamp(

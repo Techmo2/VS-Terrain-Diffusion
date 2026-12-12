@@ -229,6 +229,16 @@ public class WorldGenConfig
     public bool TranslocatorStoredTerrainOnly { get; set; }
 
     /// <summary>
+    /// Generate chunks only where their terrain is already in the tile database. A column past the
+    /// stored area is held, ungenerated, so players see the edge of the world there instead of the
+    /// whole server stalling while the model runs. For a dedicated server with pregenerated terrain
+    /// (<c>/tdiff pregen</c>): a later pregen widens the area without a restart. Columns already
+    /// saved load as usual, and blocking loads (the spawn area at startup, a mod's
+    /// <c>LoadChunkColumnPriority</c>) still generate. Needs the tile database. Off by default.
+    /// </summary>
+    public bool ChunksStoredTerrainOnly { get; set; }
+
+    /// <summary>
     /// Swing the year the opposite way south of the equator.
     ///
     /// On by default, and not really optional: Vintage Story already does this. Its calendar takes

@@ -12,7 +12,8 @@ namespace VSTerrainDiffusion.Pipeline;
 /// Three stages feed each other through <see cref="InfiniteTensor"/> caches:
 /// a coarse map (20-step DPM-Solver++), a latent map (2 flow-matching steps) and a decoder
 /// (1 flow-matching step). All pixel coordinates are in native model resolution
-/// (<see cref="WorldPipelineModelConfig.NativeResolution"/> metres per pixel).
+/// (<see cref="WorldPipelineModelConfig.NativeResolution"/> metres per pixel). With river control,
+/// a draft and the rivers routed on it steer the latent steps (WorldPipeline.Rivers.cs).
 /// </summary>
 public sealed partial class WorldPipeline
 {
@@ -275,6 +276,11 @@ public sealed partial class WorldPipeline
         _coarseModel = models.Coarse;
         _baseModel = models.Base;
         _decoderModel = models.Decoder;
+        _riverConfig = DiffusionConfig.Instance.RiverControl;
+        _riverRouting = InferenceSettings.Current.RiverRouting;
+        _riverStrength = InferenceSettings.Current.RiverControlStrength;
+        // Only loaded when the world's base model carves rivers (BaseModelSpec.RiversFp16).
+        _controlledModel = models.Controlled;
 
         _syntheticMapFactory = new SyntheticMapFactory(seed, _landmask, _landmaskStrength, _climate, _latitude,
                                                       _riverBasins, _riverBasinDepth,
@@ -285,7 +291,8 @@ public sealed partial class WorldPipeline
 
         _coarse = BuildCoarseStage();
         _latents = BuildLatentStage();
-        _residual = BuildDecoderStage();
+        _residual = BuildDecoderStage(_latents, "init_residual_map");
+        BuildRiverStages(out _draftLatents, out _draftResidual, out _draft, out _streams);
     }
 
     /// <summary>
@@ -322,14 +329,20 @@ public sealed partial class WorldPipeline
     public string ModelTimingSummary =>
         $"coarse [{_coarseModel.Backend}] {_coarseModel.RunCount} calls/{_coarseModel.RunItems} items/{_coarseModel.RunMilliseconds} ms, " +
         $"base [{_baseModel.Backend}] {_baseModel.RunCount} calls/{_baseModel.RunItems} items/{_baseModel.RunMilliseconds} ms, " +
-        $"decoder [{_decoderModel.Backend}] {_decoderModel.RunCount} calls/{_decoderModel.RunItems} items/{_decoderModel.RunMilliseconds} ms";
+        $"decoder [{_decoderModel.Backend}] {_decoderModel.RunCount} calls/{_decoderModel.RunItems} items/{_decoderModel.RunMilliseconds} ms" +
+        RiverTimingSummary;
 
-    /// <summary>Time spent in the three models so far.</summary>
+    /// <summary>Time spent in the models so far.</summary>
     public long TotalModelInferenceMilliseconds =>
-        _coarseModel.RunMilliseconds + _baseModel.RunMilliseconds + _decoderModel.RunMilliseconds;
+        _coarseModel.RunMilliseconds + _baseModel.RunMilliseconds + _decoderModel.RunMilliseconds +
+        (_controlledModel?.RunMilliseconds ?? 0);
 
-    /// <summary>Drops every cached window, for when the world closes.</summary>
-    public void ClearCaches() => _tileStore.ClearAllCaches();
+    /// <summary>Drops every cached window, and the draft's rivers, for when the world closes.</summary>
+    public void ClearCaches()
+    {
+        _tileStore.ClearAllCaches();
+        ResetRivers();
+    }
 
     /// <summary>Switches to a different world seed and drops every cached window.</summary>
     public void SetSeed(ulong newSeed)
@@ -340,6 +353,7 @@ public sealed partial class WorldPipeline
                                                       _riverBasins, _riverBasinDepth,
                                                       SiteBasins);
         _tileStore.ClearAllCaches();
+        ResetRivers();
     }
 
     /// <summary>

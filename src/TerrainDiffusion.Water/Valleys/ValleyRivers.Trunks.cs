@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using TerrainDiffusion.Water.Grid;
 
 namespace TerrainDiffusion.Water.Valleys;
@@ -41,6 +42,50 @@ public sealed partial class ValleyRivers
         return field;
     }
 
+    /// <summary>
+    /// How much more the way of a trunk entering by <paramref name="entrySide"/> pays, in distance and climb alike,
+    /// for each cell of a box: 1 + the <see cref="ValleyRiverSettings.EdgeShyness"/> at the other three sides,
+    /// falling off to 1 at <see cref="ValleyRiverSettings.EdgeShyCells"/> in. The same for every box.
+    /// </summary>
+    /// <remarks>
+    /// <para>A trunk's way through a box is known to that box and the one it comes from (<see cref="Room"/>). The
+    /// boxes beyond the other sides would know it only if they could work out the plans that make it, which the
+    /// reach rarely allows. A way that runs along one of those sides, as over a ridge that is lowest at the seam,
+    /// is then cut next to ground the neighbour leaves standing, and ends at the seam in a cliff. Charging the
+    /// climb too keeps such ways far enough in for the squeeze to slope the ground back up to the seam.</para>
+    /// <para>The side it enters by costs nothing extra: running along it does no harm, as the box beyond is the
+    /// one it comes from, and keeping off it would only cut deeper further in.</para>
+    /// </remarks>
+    private float[] EdgeShy(int entrySide)
+    {
+        if (_edgeShy[entrySide] is { } known) return known;
+        var field = new float[_cells];
+        float band = Math.Max(1, _settings.EdgeShyCells);
+        for (int row = 0; row < _size; row++)
+        for (int column = 0; column < _size; column++)
+        {
+            int cell = row * _size + column, fromSide = int.MaxValue;
+            for (int side = 0; side < BoxSide.Count; side++)
+            {
+                if (side != entrySide) fromSide = Math.Min(fromSide, BoxSide.DistanceFrom(side, cell, _size));
+            }
+            field[cell] = 1f + _settings.EdgeShyness * Math.Max(1f - fromSide / band, 0f);
+        }
+        return _edgeShy[entrySide] = field;
+    }
+
+    /// <summary>
+    /// The way a trunk entering a box by a side takes to what it may join in that box's plan: D8 codes of the way
+    /// of least effort to the nearest of <see cref="TrunkPlan.Joins"/>, shy of the box's other sides
+    /// (<see cref="EdgeShy"/>). Null where there is nothing to join.
+    /// </summary>
+    private sbyte[]? RouteIn(BoxCoord box, TrunkPlan plan, int entrySide)
+    {
+        if (!plan.CanJoin) return null;
+        return plan.Routes[entrySide] ??= LeastEffort.Route(RouteLevel(box), plan.Joins, _settings.ClimbCost,
+                                                            Roughness(box), _size, shyness: EdgeShy(entrySide));
+    }
+
     /// <summary>A well-mixed hash of a seed, a box and an index (SplitMix64's finaliser over their sum).</summary>
     private static ulong Hash(ulong seed, int row, int column, int index)
     {
@@ -60,30 +105,34 @@ public sealed partial class ValleyRivers
     /// </summary>
     /// <remarks>
     /// Any neighbour that ranks lower in the coarse order is a safe way down (water passed down the ranks cannot
-    /// loop, and reaches the sea), provided its trunk is no smaller than this box's (a trunk passed to it cannot
-    /// narrow) or it is sea. The coarse parent is always one of them.
+    /// loop, and reaches the sea). By preference its trunk is also no smaller than this box's (a trunk passed to
+    /// it does not narrow) or it is sea; the coarse parent is always one of those. With
+    /// <paramref name="mayNarrow"/> the size is not asked about: a river that narrows looks wrong, but one that
+    /// leaves against its own terrain is impossible (<see cref="Options"/>).
     /// </remarks>
-    private List<int> AllowedSides(BoxCoord box)
+    /// <param name="box">The box.</param>
+    /// <param name="mayNarrow">Whether a neighbour with a smaller trunk will do.</param>
+    private List<int> AllowedSides(BoxCoord box, bool mayNarrow = false)
     {
         var sides = new List<int>(BoxSide.Count);
         for (int side = 0; side < BoxSide.Count; side++)
         {
             BoxCoord there = box.Neighbour(side);
             if (!_order.RanksBelow(there, box)) continue;
-            if (_order.ParentSide(there) < 0 || _order.Discharge(there) >= _order.Discharge(box)) sides.Add(side);
+            if (mayNarrow || _order.ParentSide(there) < 0 || _order.Discharge(there) >= _order.Discharge(box)) sides.Add(side);
         }
         return sides;
     }
 
     /// <summary>
     /// Where a box's trunk could naturally leave it, as (side, position along that side), largest first: on each
-    /// allowed side, the largest stream the box's own terrain sends out by it. Empty where it sends no stream out
-    /// by any of them (<see cref="ForcedExit"/>).
+    /// allowed side (<see cref="AllowedSides"/>, with <paramref name="mayNarrow"/>), the largest stream the box's
+    /// own terrain sends out by it. Empty where it sends no stream out by any of them (<see cref="ForcedExit"/>).
     /// </summary>
-    private List<(int Side, int Position)> ExitCandidates(BoxCoord box, BoxFlood water)
+    private List<(int Side, int Position)> ExitCandidates(BoxCoord box, BoxFlood water, bool mayNarrow = false)
     {
         var candidates = new List<(float Leaving, int Side, int Position)>(BoxSide.Count);
-        foreach (int side in AllowedSides(box))
+        foreach (int side in AllowedSides(box, mayNarrow))
         {
             int best = 0;
             float most = water.Crossing(side, 0);
@@ -101,6 +150,65 @@ public sealed partial class ValleyRivers
         candidates.Sort((a, b) => b.CompareTo(a));
         var exits = new List<(int, int)>(candidates.Count);
         foreach ((_, int side, int position) in candidates) exits.Add((side, position));
+        return exits;
+    }
+
+    /// <summary>
+    /// On each side a box's trunk may leave by (narrowing too), the lowest place a stream crosses it: where the
+    /// box's low ground (a basin lake, a broad valley) drains out, which need not be where its largest stream
+    /// does. A trunk arriving down there would otherwise have to climb to the largest stream's exit, cut through
+    /// whatever lies between.
+    /// </summary>
+    private List<(int Side, int Position)> LowestCrossings(BoxCoord box, BoxFlood water)
+    {
+        var exits = new List<(int, int)>(BoxSide.Count);
+        float[] level = RouteLevel(box);
+        foreach (int side in AllowedSides(box, mayNarrow: true))
+        {
+            int best = -1;
+            for (int k = 1; k < _size - 1; k++)
+            {
+                if (!(water.Crossing(side, k) >= _settings.StreamCells)) continue;
+                if (best < 0 || level[BoxSide.Cell(side, k, _size)] < level[BoxSide.Cell(side, best, _size)]) best = k;
+            }
+            if (best >= 0) exits.Add((side, best));
+        }
+        return exits;
+    }
+
+    /// <summary>
+    /// Where the trunks that may arrive in a box (from its senders, by their drafts, and from the neighbours that
+    /// may send theirs although their drafts do not) would leave it: down the box flooded toward the sides its
+    /// trunk may leave by (narrowing too), from where each comes in. Water arriving in a hollow of the box leaves
+    /// by that hollow's outlet, though the box's own streams there may be too small to offer it as an exit.
+    /// </summary>
+    private List<(int Side, int Position)> ArrivalExits(BoxCoord box, List<(BoxCoord Box, TrunkPlan Plan)> senders,
+                                                        List<(BoxCoord Box, int ExitCell, int ExitSide)> relying)
+    {
+        var exits = new List<(int, int)>();
+        if (senders.Count == 0 && relying.Count == 0) return exits;
+        List<int> allowed = AllowedSides(box, mayNarrow: true);
+        if (allowed.Count == 0) return exits;
+
+        float[] surface = Surface(box)!;
+        var outlet = new sbyte[_cells];
+        foreach (int side in allowed)
+        {
+            for (int k = 1; k < _size - 1; k++) outlet[BoxSide.Cell(side, k, _size)] = BoxFlood.EdgeOutlet;
+        }
+        BoxFlood toward = BoxFlood.Flood(surface, outlet, _size, Height(box));
+
+        IEnumerable<(int ExitCell, int ExitSide)> arriving = senders.Select(sender => (sender.Plan.ExitCell, sender.Plan.ExitSide))
+            .Concat(relying.Select(neighbour => (neighbour.ExitCell, neighbour.ExitSide)));
+        foreach ((int exitCell, int exitSide) in arriving)
+        {
+            int position = BoxSide.RunsAlongColumns(exitSide) ? exitCell % _size : exitCell / _size;
+            int entry = BoxSide.Cell(BoxSide.Opposite(exitSide), position, _size);
+            int end = EndOf(toward.Direction, entry);
+            if (toward.Outlet[end] != BoxFlood.EdgeOutlet) continue;
+            (int, int) exit = (BoxSide.Of(end, _size), BoxSide.PositionOf(end, _size));
+            if (!exits.Contains(exit)) exits.Add(exit);
+        }
         return exits;
     }
 
@@ -127,7 +235,8 @@ public sealed partial class ValleyRivers
         }
         if (!any) return null;
         var effort = new float[_cells];
-        sbyte[] route = LeastEffort.Route(water.Level, target, _settings.ClimbCost, Roughness(box), _size, effort);
+        float[] level = RouteLevel(box);
+        sbyte[] route = LeastEffort.Route(level, target, _settings.ClimbCost, Roughness(box), _size, effort);
 
         // The box's largest stream, from where it leaves the box up to its source
         int mouth = 0;
@@ -148,7 +257,7 @@ public sealed partial class ValleyRivers
         for (int k = 0; k < stem.Length; k++)
         {
             if (effort[stem[k]] < effort[stem[anyTurn]]) anyTurn = k;
-            bool downhill = water.Level[stem[k]] >= water.Level[EndOf(route, stem[k])];
+            bool downhill = level[stem[k]] >= level[EndOf(route, stem[k])];
             if (downhill && (turn < 0 || effort[stem[k]] < effort[stem[turn]])) turn = k;
         }
         if (turn < 0) turn = anyTurn;
@@ -238,9 +347,6 @@ public sealed partial class ValleyRivers
             JoinStreamsToSea(water, joins);
         }
 
-        sbyte[]? route = anyJoin
-            ? LeastEffort.Route(water.Level, joins, _settings.ClimbCost, Roughness(box), _size)
-            : null;
         return new TrunkPlan
         {
             ExitCell = exitCell,
@@ -248,7 +354,7 @@ public sealed partial class ValleyRivers
             Natural = natural,
             Down = down,
             Joins = joins,
-            Route = route,
+            CanJoin = anyJoin,
             Stem = stem,
             Share = share,
             Forced = forced,
@@ -359,40 +465,49 @@ public sealed partial class ValleyRivers
     /// A box's trunk plan; null where it has no terrain.
     /// </summary>
     /// <remarks>
-    /// <para>With a reach of 2, each candidate exit is judged by the trouble it gives: to the box's own trunk on
-    /// its way through the box it enters, and to the trunks that neighbours send in, on their way to that exit.
-    /// The box leaves on its largest candidate stream if that gives no trouble to speak of, otherwise on the
-    /// candidate that gives the least.</para>
+    /// <para>With a reach of 2, each way out (<see cref="Options"/>) is judged by the trouble it gives: to the
+    /// box's own trunk on its way through the box it enters (and through this box, for a forced way out), and to
+    /// the trunks that neighbours send in, on their way to that exit. The box takes the first that gives no
+    /// trouble to speak of, otherwise the one that gives the least. Water standing over low ground counts
+    /// several times over a cut (<see cref="ValleyRiverSettings.ImpossibleWeight"/>), so an exit whose way on
+    /// would hold a river above the land loses to one that cuts.</para>
     /// <para>The neighbours are taken at their draft plans, which their own terrain fixes, so this reads the box
     /// and its four neighbours and no further: a box two away from the one being solved is never asked for its
     /// plan, only for its terrain. A neighbour that ends up leaving its draft makes the judgement wrong, never
-    /// the result inconsistent: everyone works out the same final plans.</para>
+    /// the result inconsistent: everyone works out the same final plans. To keep such wrong judgements rare, a box
+    /// also counts the trouble each way out gives the neighbours that may send their trunk in although their
+    /// drafts do not (<see cref="Relying"/>).</para>
     /// </remarks>
     private TrunkPlan? Plan(BoxCoord box)
     {
         TrunkPlan? draft = Draft(box);
         if (_plans.TryGetValue(box, out TrunkPlan? plan)) return plan;
         plan = draft;
-        if (_settings.Reach >= 2 && draft is { Natural: true, ExitCell: >= 0 })
+        if (_settings.Reach >= 2 && draft is { ExitCell: >= 0 })
         {
             List<(BoxCoord Box, TrunkPlan Plan)> senders = Senders(box, Draft);
+            List<(BoxCoord Box, int ExitCell, int ExitSide)> relying = Relying(box, senders);
             float least = float.PositiveInfinity;
-            List<(int Side, int Position)> candidates = ExitCandidates(box, Open(box)!);
-            for (int index = 0; index < candidates.Count; index++)
+            foreach (TrunkPlan candidate in Options(box, draft, () => ArrivalExits(box, senders, relying)))
             {
-                TrunkPlan candidate = index == 0 ? draft : BuildPlan(box, candidates[index]);
                 float trouble = Trouble(WayThrough(box, candidate.ExitCell, candidate.ExitSide,
                                                    Draft(box.Neighbour(candidate.ExitSide))));
+                if (!candidate.Natural) trouble += Trouble(ForcedPassage(box, candidate));
                 foreach ((BoxCoord sender, TrunkPlan senderPlan) in senders)
                 {
                     trouble += Trouble(WayThrough(sender, senderPlan.ExitCell, senderPlan.ExitSide, candidate));
+                }
+                // And to the neighbours that may send their trunk here although their drafts do not
+                foreach ((BoxCoord neighbour, int exitCell, int exitSide) in relying)
+                {
+                    trouble += Trouble(WayThrough(neighbour, exitCell, exitSide, candidate));
                 }
                 if (trouble < least)
                 {
                     plan = candidate;
                     least = trouble;
                 }
-                // Candidates come largest first: the first good one will do
+                // Options come best first: the first good one will do
                 if (trouble <= _settings.TroubleTolerance) break;
             }
         }
@@ -401,16 +516,104 @@ public sealed partial class ValleyRivers
     }
 
     /// <summary>
+    /// The neighbours that may send their trunk into a box although their drafts do not: every exit by which one
+    /// could naturally leave toward the box (<see cref="ExitCandidates"/>, narrowing too).
+    /// </summary>
+    /// <remarks>
+    /// A neighbour chooses its exit with this box's draft in view (<see cref="Plan"/>), and may leave its own
+    /// draft to send its trunk here. Should this box then leave by another exit than its draft, that trunk's way
+    /// would lead somewhere else, perhaps over a ridge; should it keep a draft that is hard to reach from where
+    /// that trunk comes in, the trunk is cut all the way to it. So a box weighs those ways too.
+    /// </remarks>
+    private List<(BoxCoord Box, int ExitCell, int ExitSide)> Relying(BoxCoord box,
+                                                                   List<(BoxCoord Box, TrunkPlan Plan)> senders)
+    {
+        var relying = new List<(BoxCoord, int, int)>();
+        for (int side = 0; side < BoxSide.Count; side++)
+        {
+            BoxCoord neighbour = box.Neighbour(side);
+            if (_order.Discharge(neighbour) < _settings.TrunkCells || _order.ParentSide(neighbour) < 0) continue;
+            if (senders.Exists(sender => sender.Box == neighbour)) continue;
+            BoxFlood? water = Open(neighbour);
+            if (water == null) continue;
+            int toward = BoxSide.Opposite(side);
+            foreach ((int exitSide, int position) in ExitCandidates(neighbour, water, mayNarrow: true))
+            {
+                if (exitSide == toward) relying.Add((neighbour, BoxSide.Cell(exitSide, position, _size), exitSide));
+            }
+        }
+        return relying;
+    }
+
+    /// <summary>
+    /// The ways a land box's trunk may leave it, best first: the draft; the other natural exits on sides whose
+    /// trunk is as large, largest first; then the natural exits on sides that rank lower but carry a smaller
+    /// trunk (the river narrows, but goes the way the land goes); then the lowest stream crossing of each side
+    /// (<see cref="LowestCrossings"/>) and where arriving trunks drain out (<paramref name="arrivals"/>); then, for
+    /// a box whose draft is natural, the forced way out over the least rise (<see cref="ForcedExit"/>).
+    /// </summary>
+    /// <param name="box">The box.</param>
+    /// <param name="draft">Its draft plan (<see cref="Draft"/>), which leaves it.</param>
+    /// <param name="arrivals">Further natural exits: where trunks that may arrive drain out
+    /// (<see cref="ArrivalExits"/>); worked out only if the options get that far.</param>
+    private IEnumerable<TrunkPlan> Options(BoxCoord box, TrunkPlan draft, Func<List<(int Side, int Position)>> arrivals)
+    {
+        yield return draft;
+        BoxFlood water = Open(box)!;
+        List<(int Side, int Position)> asLarge = ExitCandidates(box, water);
+        foreach ((int Side, int Position) exit in asLarge)
+        {
+            if (BoxSide.Cell(exit.Side, exit.Position, _size) != draft.ExitCell) yield return BuildPlan(box, exit);
+        }
+        var offered = new List<(int Side, int Position)>(asLarge);
+        foreach ((int Side, int Position) exit in ExitCandidates(box, water, mayNarrow: true))
+        {
+            if (!offered.Contains(exit) && BoxSide.Cell(exit.Side, exit.Position, _size) != draft.ExitCell)
+            {
+                offered.Add(exit);
+                yield return BuildPlan(box, exit);
+            }
+        }
+        foreach ((int Side, int Position) exit in LowestCrossings(box, water).Concat(arrivals()))
+        {
+            if (!offered.Contains(exit) && BoxSide.Cell(exit.Side, exit.Position, _size) != draft.ExitCell)
+            {
+                offered.Add(exit);
+                yield return BuildPlan(box, exit);
+            }
+        }
+        if (draft.Natural && BuildPlan(box, null) is { ExitCell: >= 0, Natural: false } forced) yield return forced;
+    }
+
+    /// <summary>
     /// The water surface of a trunk along a way through a box, and what the ground needs for it.
     /// </summary>
     /// <remarks>
-    /// The water arrives at one level and has to come down to the level it leaves at without climbing. Its
+    /// <para>The water arrives at one level and has to come down to the level it leaves at without climbing. Its
     /// surface is therefore the lowest ground met so far, held between those two levels: where the ground is
-    /// higher it is cut, where lower the water stands over it.
+    /// higher it is cut, where lower the water stands over it.</para>
+    /// <para>Water that has been through a basin lake cannot stand above it. A trunk that arrives carrying a
+    /// lake's water (<paramref name="carried"/>, the level of the lowest lake it has been through, or positive
+    /// infinity) is held at or below that level from the start; from the first cell under the box's own basin
+    /// lake on, or from where it joins the box's own trunk where that carries the lake's water
+    /// (<paramref name="joins"/>), it is held at or below the box's canyon level
+    /// (<see cref="ICoarseOrder.CanyonLevel"/>). The ground is cut to it. A trunk on its way down into a lake is
+    /// left as it is.</para>
     /// </remarks>
-    private Passage Profile(BoxCoord box, int knownSide, int[] cells, float arriving, float leaving)
+    private Passage Profile(BoxCoord box, int knownSide, int[] cells, float arriving, float leaving, float carried,
+                            int joins = int.MaxValue)
     {
-        float[] level = Open(box)!.Level;
+        float canyon = _order.CanyonLevel(box);
+        int lakeFrom = -1;
+        for (int k = 0; k < cells.Length && lakeFrom < 0 && canyon < carried; k++)
+        {
+            if (UnderBasinLake(box, cells[k]) || k >= joins) lakeFrom = k;
+        }
+        float lastCap = lakeFrom >= 0 ? canyon : carried;
+        leaving = Math.Min(leaving, lastCap);
+        arriving = Math.Min(arriving, carried);
+
+        float[] level = RouteLevel(box);
         var water = new float[cells.Length];
         var cut = new float[cells.Length];
         var fill = new float[cells.Length];
@@ -418,7 +621,8 @@ public sealed partial class ValleyRivers
         for (int k = 0; k < cells.Length; k++)
         {
             float surface = level[cells[k]];
-            lowest = Math.Min(lowest, surface);
+            float cap = k == 0 ? carried : k == lakeFrom ? canyon : float.PositiveInfinity;
+            lowest = Math.Min(lowest, Math.Min(surface, cap));
             water[k] = Math.Clamp(lowest, leaving, ceiling);
             cut[k] = Math.Max(surface - water[k], 0f);
             fill[k] = Math.Max(water[k] - surface, 0f);
@@ -432,25 +636,84 @@ public sealed partial class ValleyRivers
     /// down it. Null where that box has no terrain, or nothing for a trunk to join (sea by the coarse map, with no
     /// sea in it), or where the exit cell is itself sea, so there is no trunk left to take on.
     /// </summary>
-    private Passage? WayThrough(BoxCoord source, int exitCell, int exitSide, TrunkPlan? targetPlan)
+    /// <param name="source">The box the trunk leaves.</param>
+    /// <param name="exitCell">The cell it leaves by.</param>
+    /// <param name="exitSide">The side it leaves by.</param>
+    /// <param name="targetPlan">The plan of the box beyond.</param>
+    /// <param name="settled">Whether both plans are the boxes' final ones: the trunk then arrives and leaves at
+    /// the boxes' exit levels (<see cref="ExitLevel"/>); while plans are being chosen, at the routing level of
+    /// the cells it leaves by.</param>
+    private Passage? WayThrough(BoxCoord source, int exitCell, int exitSide, TrunkPlan? targetPlan, bool settled = false)
     {
-        if (targetPlan?.Route == null) return null;
+        if (targetPlan is not { CanJoin: true }) return null;
         if (Height(source)![exitCell] <= 0f) return null;   // the exit lies in the sea: the trunk has already arrived
         BoxCoord target = source.Neighbour(exitSide);
         int position = BoxSide.RunsAlongColumns(exitSide) ? exitCell % _size : exitCell / _size;
         int entry = BoxSide.Cell(BoxSide.Opposite(exitSide), position, _size);
-        int[] cells = BoxFlood.Follow(targetPlan.Route, _size, entry);
+        int[] cells = BoxFlood.Follow(RouteIn(target, targetPlan, BoxSide.Opposite(exitSide))!, _size, entry);
+        int joined = int.MaxValue;
         if (Height(target)![cells[^1]] > 0f)
         {
             // Joined a stream that runs to the exit: on down it
             int[] onward = BoxFlood.Follow(targetPlan.Down, _size, cells[^1]);
-            int joined = cells.Length;
-            Array.Resize(ref cells, joined + onward.Length - 1);
-            Array.Copy(onward, 1, cells, joined, onward.Length - 1);
+            joined = cells.Length - 1;
+            Array.Resize(ref cells, joined + onward.Length);
+            Array.Copy(onward, 1, cells, joined + 1, onward.Length - 1);
         }
         bool endsAtExit = targetPlan.ExitCell == cells[^1];
-        float leaving = endsAtExit ? Open(target)!.Level[cells[^1]] : 0f;           // else: the sea
-        return Profile(target, BoxSide.Opposite(exitSide), cells, Open(source)!.Level[exitCell], leaving);
+        // From where it joins the target's own trunk on, it carries the lake water that trunk carries: where the
+        // trunk's stem runs under the target's basin lake. (Lake water brought in by another box's trunk is that
+        // trunk's own cap; where the two share cells the lower water is the river's.)
+        if (!CarriesOwnLake(target, targetPlan)) joined = int.MaxValue;
+        float leaving = !endsAtExit ? 0f                                            // the sea
+            : settled ? ExitLevel(target) : RouteLevel(target)[cells[^1]];
+        float arriving = settled ? ExitLevel(source) : RouteLevel(source)[exitCell];
+        // The trunk of a box with a basin lake upstream carries that lake's water
+        return Profile(target, BoxSide.Opposite(exitSide), cells, arriving, leaving, _order.CanyonLevel(source),
+                       endsAtExit ? joined : int.MaxValue);
+    }
+
+    /// <summary>
+    /// The level a box's trunk leaves it at, metres, the same for every box that asks: the routing level of its
+    /// exit cell, and no higher than the water that has to get there (NaN where it has no exit). That is the
+    /// level of its forced way out's turn-off, and that of the exit of every neighbour whose draft
+    /// (<see cref="Draft"/>) sends its trunk in.
+    /// </summary>
+    /// <remarks>
+    /// <para>Water arriving lower than its box's exit cannot climb to it: the exit is cut down to it. The box
+    /// beyond has to know, or the trunk would step up at the seam into it. It does, as far as its reach lets it:
+    /// a box's plan needs the boxes two away from it, so the box beyond can work out this box's plan but not those
+    /// of the boxes sending in, only their drafts. A sender that left its draft for this box, or a trunk lowered on
+    /// its way through two boxes in a row, can still step up; both are rare (<see cref="Relying"/> keeps boxes
+    /// near their drafts).</para>
+    /// </remarks>
+    private float ExitLevel(BoxCoord box)
+    {
+        TrunkPlan? plan = Plan(box);
+        if (_exitLevels.TryGetValue(box, out float exit)) return exit;
+        exit = float.NaN;
+        if (plan is { ExitCell: >= 0 })
+        {
+            float[] level = RouteLevel(box);
+            exit = level[plan.ExitCell];
+            if (!plan.Natural) exit = Math.Min(exit, level[plan.Forced[0]]);
+            foreach ((BoxCoord sender, TrunkPlan draft) in Senders(box, Draft))
+            {
+                if (Height(sender)![draft.ExitCell] > 0f) exit = Math.Min(exit, RouteLevel(sender)[draft.ExitCell]);
+            }
+        }
+        _exitLevels[box] = exit;
+        return exit;
+    }
+
+    /// <summary>Whether a box's own trunk carries the water of its basin lake: its stem runs under it.</summary>
+    private bool CarriesOwnLake(BoxCoord box, TrunkPlan plan)
+    {
+        foreach (int cell in plan.Stem)
+        {
+            if (UnderBasinLake(box, cell)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -461,14 +724,24 @@ public sealed partial class ValleyRivers
     {
         TrunkPlan? plan = Plan(source);
         if (plan == null || plan.ExitCell < 0) return null;
-        return WayThrough(source, plan.ExitCell, plan.ExitSide, Plan(source.Neighbour(plan.ExitSide)));
+        return WayThrough(source, plan.ExitCell, plan.ExitSide, Plan(source.Neighbour(plan.ExitSide)), settled: true);
     }
 
-    /// <summary>A box's own forced way out, as a passage: from the level of the turn-off down to that of the exit.</summary>
-    private Passage ForcedPassage(BoxCoord box, TrunkPlan plan)
+    /// <summary>A box's own forced way out, as a passage: from the level of the turn-off down to that of the exit
+    /// (with <paramref name="settled"/>, for the box's final plan, its exit level: <see cref="ExitLevel"/>).</summary>
+    private Passage ForcedPassage(BoxCoord box, TrunkPlan plan, bool settled = false)
     {
-        float[] level = Open(box)!.Level;
-        return Profile(box, BoxSide.None, plan.Forced, level[plan.Forced[0]], level[plan.ExitCell]);
+        float[] level = RouteLevel(box);
+        // It carries lake water where a lower basin drains into the box, or its stem crossed the box's own lake
+        float canyon = _order.CanyonLevel(box), own = _order.LakeLevel(box);
+        float carried = canyon < own || float.IsNaN(own) ? canyon : float.PositiveInfinity;
+        for (int k = 0; k < plan.Stem.Length && float.IsPositiveInfinity(carried); k++)
+        {
+            if (plan.Stem[k] == plan.Forced[0]) break;
+            if (UnderBasinLake(box, plan.Stem[k])) carried = canyon;
+        }
+        float leaving = settled ? ExitLevel(box) : level[plan.ExitCell];
+        return Profile(box, BoxSide.None, plan.Forced, level[plan.Forced[0]], leaving, carried);
     }
 
     /// <summary>
@@ -500,7 +773,7 @@ public sealed partial class ValleyRivers
             for (int k = 0; k < plan.Stem.Length; k++) discharge[plan.Stem[k]] += own * plan.Share[k];
             // Never more than that promise: what leaves here cannot exceed what arrives next door
             for (int cell = 0; cell < _cells; cell++) discharge[cell] = Math.Min(discharge[cell], promised);
-            if (!plan.Natural) passages.Add(ForcedPassage(home, plan));
+            if (!plan.Natural) passages.Add(ForcedPassage(home, plan, settled: true));
         }
 
         foreach (Passage passage in passages)
@@ -514,6 +787,57 @@ public sealed partial class ValleyRivers
     }
 
     /// <summary>
+    /// Per cell of the box being solved with its margin (<paramref name="wide"/> cells a side, the box at
+    /// <paramref name="pad"/>), how far it lies from ground outside the boxes that know a passage, cells (a
+    /// chamfer distance): the room the passage's squeeze has.
+    /// </summary>
+    private float[] Room(int wide, int pad, BoxCoord home, IReadOnlyCollection<BoxCoord> known)
+    {
+        var room = new float[wide * wide];
+        for (int row = 0; row < wide; row++)
+        for (int column = 0; column < wide; column++)
+        {
+            // Which box the cell lies in, relative to the box being solved
+            int boxRow = home.Row + FloorDiv(row - pad, _size), boxColumn = home.Column + FloorDiv(column - pad, _size);
+            var box = new BoxCoord(boxRow, boxColumn);
+            room[row * wide + column] = known.Contains(box) ? float.PositiveInfinity : 0f;
+        }
+        const float straight = 1f, diagonal = 1.41421356f;
+        for (int row = 0; row < wide; row++)
+        for (int column = 0; column < wide; column++)
+        {
+            int at = row * wide + column;
+            float best = room[at];
+            if (column > 0) best = Math.Min(best, room[at - 1] + straight);
+            if (row > 0)
+            {
+                best = Math.Min(best, room[at - wide] + straight);
+                if (column > 0) best = Math.Min(best, room[at - wide - 1] + diagonal);
+                if (column < wide - 1) best = Math.Min(best, room[at - wide + 1] + diagonal);
+            }
+            room[at] = best;
+        }
+        for (int row = wide - 1; row >= 0; row--)
+        for (int column = wide - 1; column >= 0; column--)
+        {
+            int at = row * wide + column;
+            float best = room[at];
+            if (column < wide - 1) best = Math.Min(best, room[at + 1] + straight);
+            if (row < wide - 1)
+            {
+                best = Math.Min(best, room[at + wide] + straight);
+                if (column < wide - 1) best = Math.Min(best, room[at + wide + 1] + diagonal);
+                if (column > 0) best = Math.Min(best, room[at + wide - 1] + diagonal);
+            }
+            room[at] = best;
+        }
+        return room;
+    }
+
+    /// <summary>Integer division rounding toward negative infinity.</summary>
+    private static int FloorDiv(int value, int divisor) => value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
+
+    /// <summary>
     /// The box's terrain squeezed to the trunks that have to cross it (<see cref="ValleyCarve"/>).
     /// </summary>
     /// <remarks>
@@ -522,26 +846,27 @@ public sealed partial class ValleyRivers
     /// out:</para>
     /// <list type="bullet">
     /// <item>a trunk's passage through the box it enters is known to that box and to the box it came from. Its
-    /// mask may cross the edge between those two and is kept inside the other three;</item>
+    /// mask may cross the edge between those two and fades out toward the others (<see cref="Room"/>);</item>
     /// <item>a box's own forced way out depends on that box alone, so every neighbour knows it. Its mask is
     /// free.</item>
     /// </list>
     /// <para>So the box is squeezed for: the passages through it, its own trunk's passage through the next box,
     /// and its neighbours' forced ways out.</para>
     /// </remarks>
-    private float[] Squeezed(BoxCoord home, List<Passage> passages)
+    /// <returns>The box's squeezed terrain, and the same with a margin of <see cref="AroundMargin"/> cells of
+    /// its neighbours' terrain as this box squeezes it (<see cref="BoxRivers.Around"/>).</returns>
+    private (float[] Home, float[] Around) Squeezed(BoxCoord home, List<Passage> passages)
     {
-        int size = _size, pad = (int)Math.Ceiling(_settings.Carve.MaxReach), wide = size + 2 * pad;
+        int size = _size, pad = Math.Max((int)Math.Ceiling(_settings.Carve.MaxReach), AroundMargin), wide = size + 2 * pad;
         var sources = new List<Passage>(passages);
         if (PassageOf(home) is { } own) sources.Add(own);
         for (int side = 0; side < BoxSide.Count; side++)
         {
             BoxCoord neighbour = home.Neighbour(side);
             TrunkPlan? plan = Plan(neighbour);
-            if (plan is { Natural: false }) sources.Add(ForcedPassage(neighbour, plan));
+            if (plan is { Natural: false }) sources.Add(ForcedPassage(neighbour, plan, settled: true));
         }
         float[] height = Height(home)!;
-        if (sources.Count == 0) return (float[])height.Clone();
 
         // The box with a margin of its neighbours' terrain around it (its own edge repeated where there is none)
         var ground = new float[wide * wide];
@@ -565,39 +890,59 @@ public sealed partial class ValleyRivers
             }
         }
 
-        // Every source's cells that fall on the padded box, with the level each needs and how far its mask may go
+        // Every source's cells that fall on the padded box, with the level each needs and the ground its mask must
+        // keep out of. Cells under standing water the trunk crosses on its surface are kept as they are: the lake
+        // carries the trunk there, and its bed stays. Where the trunk runs lower (held down by a canyon), the lake
+        // drains into its cut, which goes through the bed like any other ground
+        // The room each passage's squeeze has, one per set of boxes that know a passage: a passage through a box,
+        // that box and the one it came from; a box's forced way out, that box and its neighbours (each works out
+        // its plan)
+        var rooms = new List<float[]?>();
+        var roomIndex = new Dictionary<(BoxCoord, int), int>();
         var river = new List<int>();
         var water = new List<float>();
-        var limits = new List<float>();
+        var roomOf = new List<int>();
+        var keep = new List<int>();
         foreach (Passage passage in sources)
         {
             int rowShift = (passage.Box.Row - home.Row) * size + pad, columnShift = (passage.Box.Column - home.Column) * size + pad;
+            if (!roomIndex.TryGetValue((passage.Box, passage.KnownSide), out int known))
+            {
+                var knowing = new List<BoxCoord> { passage.Box };
+                if (passage.KnownSide >= 0) knowing.Add(passage.Box.Neighbour(passage.KnownSide));
+                else for (int side = 0; side < BoxSide.Count; side++) knowing.Add(passage.Box.Neighbour(side));
+                known = rooms.Count;
+                roomIndex[(passage.Box, passage.KnownSide)] = known;
+                rooms.Add(Room(wide, pad, home, knowing));
+            }
             for (int k = 0; k < passage.Cells.Length; k++)
             {
-                int row = passage.Cells[k] / size, column = passage.Cells[k] % size;
-                int r = row + rowShift, c = column + columnShift;
+                int r = passage.Cells[k] / size + rowShift, c = passage.Cells[k] % size + columnShift;
                 if ((uint)r >= (uint)wide || (uint)c >= (uint)wide) continue;
-
-                // How far the cell lies from the sides of its box the mask must stay inside
-                float limit = float.PositiveInfinity;
-                if (passage.KnownSide >= 0)
+                if (CrossesOnSurface(passage, k))
                 {
-                    if (passage.KnownSide != BoxSide.North) limit = Math.Min(limit, row + 0.5f);
-                    if (passage.KnownSide != BoxSide.South) limit = Math.Min(limit, size - row - 0.5f);
-                    if (passage.KnownSide != BoxSide.West) limit = Math.Min(limit, column + 0.5f);
-                    if (passage.KnownSide != BoxSide.East) limit = Math.Min(limit, size - column - 0.5f);
+                    keep.Add(r * wide + c);
+                    continue;
                 }
                 river.Add(r * wide + c);
                 water.Add(passage.Water[k]);
-                limits.Add(limit);
+                roomOf.Add(known);
             }
         }
-        if (river.Count == 0) return (float[])height.Clone();
-
-        float[] squeezed = ValleyCarve.Squeeze(ground, wide, wide, river.ToArray(), water.ToArray(), _settings.Carve,
-                                               limits.ToArray());
+        float[] squeezed = river.Count == 0
+            ? ground
+            : ValleyCarve.Squeeze(ground, wide, wide, river.ToArray(), water.ToArray(), _settings.Carve,
+                                  roomOf.ToArray(), rooms, keep.ToArray());
         var result = new float[_cells];
         for (int row = 0; row < size; row++) Array.Copy(squeezed, (row + pad) * wide + pad, result, row * size, size);
-        return result;
+
+        // And a margin around it, for what is drawn along its edges
+        int margin = AroundMargin, around = size + 2 * margin, skip = pad - margin;
+        var aroundGround = new float[around * around];
+        for (int row = 0; row < around; row++) Array.Copy(squeezed, (row + skip) * wide + skip, aroundGround, row * around, around);
+        return (result, aroundGround);
     }
+
+    /// <summary>Cells of the neighbours' terrain around a box given with its result (<see cref="BoxRivers.Around"/>).</summary>
+    public const int AroundMargin = 64;
 }

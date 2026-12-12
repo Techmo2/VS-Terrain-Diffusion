@@ -261,7 +261,16 @@ public sealed partial class TerrainDiffusionProvider
     /// precipitation in mm and mean annual temperature in °C. Computes the coarse windows it needs (under the
     /// scheduler). False if the coarse stage failed or a cell came out empty.
     /// </summary>
-    public bool CoarseRegion(int i0, int j0, int size, float[] elevationM, float[] precipitationMm, float[] temperatureC)
+    /// <param name="i0">First coarse row.</param>
+    /// <param name="j0">First coarse column.</param>
+    /// <param name="size">Cells per side of the square.</param>
+    /// <param name="elevationM">Receives each cell's mean elevation, metres.</param>
+    /// <param name="precipitationMm">Receives each cell's annual precipitation, mm.</param>
+    /// <param name="temperatureC">Receives each cell's mean annual temperature, °C.</param>
+    /// <param name="lowElevationM">Receives each cell's fifth percentile of elevation, metres (its valley
+    /// floors), if not null.</param>
+    public bool CoarseRegion(int i0, int j0, int size, float[] elevationM, float[] precipitationMm, float[] temperatureC,
+                             float[] lowElevationM = null)
     {
         int cells = size * size, weightBase = _pipeline.CoarseSpec.WeightChannel * cells;
         float[] data;
@@ -284,6 +293,12 @@ public sealed partial class TerrainDiffusionProvider
             if (weight <= 1e-6f) return false;
             float root = data[CoarseChannel.Elevation * cells + k] / weight;
             elevationM[k] = Math.Sign(root) * root * root;
+            if (lowElevationM != null)
+            {
+                // A signed square root, like the elevation
+                float low = data[CoarseChannel.ElevationP5 * cells + k] / weight;
+                lowElevationM[k] = Math.Sign(low) * low * low;
+            }
             precipitationMm[k] = data[CoarseChannel.Precipitation * cells + k] / weight;
             temperatureC[k] = data[CoarseChannel.Temperature * cells + k] / weight;
         }

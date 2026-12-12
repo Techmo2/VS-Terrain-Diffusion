@@ -4,12 +4,13 @@ using System.Threading;
 using Vintagestory.API.Common;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Native;
+using VSTerrainDiffusion.Pipeline.Rivers;
 
 namespace VSTerrainDiffusion.Pipeline;
 
 /// <summary>
-/// Owns the three model graphs used by <see cref="WorldPipeline"/>, and the
-/// <see cref="InferenceWorker"/> they run in. Loading happens once per world on a background
+/// Owns the model graphs used by <see cref="WorldPipeline"/> (coarse, base and decoder; in a world
+/// that carves rivers, the river model in the base's place), and the <see cref="InferenceWorker"/> they run in. Loading happens once per world on a background
 /// thread; anything that needs the models waits on <see cref="Await"/>. <see cref="Shutdown"/>
 /// ends the worker, and the native runtime with it.
 /// </summary>
@@ -55,6 +56,19 @@ public sealed class PipelineModels : IDisposable
     /// <summary>The decoder: elevation from the base model's latents.</summary>
     public IModelRunner Decoder { get; private set; }
 
+    /// <summary>
+    /// The base model with the river control adapter (<see cref="RiverControlConfig"/>), or null unless
+    /// the world's base model carves rivers. Its inputs are the base's plus the control image and its strength.
+    /// </summary>
+    public IModelRunner Controlled { get; private set; }
+
+    /// <summary>
+    /// The river model when the world's base model carves rivers, or null: <see cref="Controlled"/> is its steered view and
+    /// <see cref="Base"/> its bare one, so the base model itself is not loaded. Owned here; a
+    /// <see cref="WithCoarse"/> copy shares it without owning it.
+    /// </summary>
+    private RiverModel _riverModel;
+
     /// <summary>The process the models run in. Shared by <see cref="WithCoarse"/> copies, owned here.</summary>
     public InferenceWorker Worker { get; private set; }
 
@@ -67,7 +81,7 @@ public sealed class PipelineModels : IDisposable
     /// <paramref name="coarse"/> separately, never the copy.
     /// </summary>
     internal PipelineModels WithCoarse(IModelRunner coarse) =>
-        new() { Coarse = coarse, CoarseSpec = CoarseSpec, Base = Base, Decoder = Decoder, Worker = Worker };
+        new() { Coarse = coarse, CoarseSpec = CoarseSpec, Base = Base, Decoder = Decoder, Controlled = Controlled, Worker = Worker };
 
     /// <summary>True once the models are resident and ready to run.</summary>
     public static bool IsReady => _instance != null;
@@ -140,15 +154,17 @@ public sealed class PipelineModels : IDisposable
         if (OnnxRuntimeBootstrap.Provider is not (InferenceProvider.Cpu or InferenceProvider.OpenVino)) return;
 
         InferenceSettings config = InferenceSettings.Current;
+        BaseModelSpec baseModel = config.BaseSpec;
         var half = new List<string>();
-        if (config.BasePrecision == "fp16") half.Add("base");
+        if (baseModel.Precision == "fp16") half.Add(baseModel.CarvesRivers ? "river base" : "base");
         if (config.DecoderPrecision == "fp16") half.Add("decoder");
         if (half.Count == 0) return;
 
         logger.Warning(
             "[{0}] FP16 is selected for the {1} model(s) but inference runs on {2}, which widens half precision " +
-            "back to float: slower than FP32 and still different terrain. Use a GPU provider, or set these back to fp32.",
-            DiffusionPaths.ModId, string.Join(" and ", half), OnnxRuntimeBootstrap.Provider);
+            "back to float: slower than FP32 and still different terrain. Use a GPU provider, or FP32 models " +
+            "({3} for the base).",
+            DiffusionPaths.ModId, string.Join(" and ", half), OnnxRuntimeBootstrap.Provider, BaseModelSpec.OriginalFp32.Code);
     }
 
     /// <summary>
@@ -198,7 +214,10 @@ public sealed class PipelineModels : IDisposable
                 InferenceSettings.Current.ModelLoadMode);
             string decoderPath = ModelAssetManager.ResolveDecoderPath(logger);
             string coarsePath = ModelAssetManager.ResolveCoarsePath(logger);
+            // The river model is the base model too (RiverModel.Bare), so a world that carves rivers
+            // loads no other base model.
             string basePath = ModelAssetManager.ResolveBasePath(logger);
+            bool carvesRivers = InferenceSettings.Current.BaseSpec.CarvesRivers;
             WarnIfHalfPrecisionOnCpu(logger);
             WarnIfInt8OnGpu(logger);
             if (OnnxRuntimeBootstrap.Provider == InferenceProvider.OpenVino)
@@ -213,13 +232,13 @@ public sealed class PipelineModels : IDisposable
                 // base model's resident CPU session.
                 loading.Coarse = new OnnxModel(loading.Worker, coarsePath, "coarse", logger, token);
                 token.ThrowIfCancellationRequested();
-                loading.Base = new OnnxModel(loading.Worker, basePath, "base", logger, token);
+                loading.LoadBase(basePath, carvesRivers, logger, token);
             }
             else
             {
                 loading.Coarse = new OnnxModel(loading.Worker, coarsePath, "coarse", logger, token);
                 token.ThrowIfCancellationRequested();
-                loading.Base = new OnnxModel(loading.Worker, basePath, "base", logger, token);
+                loading.LoadBase(basePath, carvesRivers, logger, token);
                 token.ThrowIfCancellationRequested();
                 loading.Decoder = new OnnxModel(loading.Worker, decoderPath, "decoder", logger, token);
             }
@@ -229,8 +248,10 @@ public sealed class PipelineModels : IDisposable
             {
                 if (generation != _loadGeneration || !ReferenceEquals(_loadCancellation, cancellation)) return;
                 logger.Notification(
-                    "[{0}] Terrain Diffusion models ready (coarse: {1}, base: {2}, decoder: {3})",
-                    DiffusionPaths.ModId, loading.Coarse.Backend, loading.Base.Backend, loading.Decoder.Backend);
+                    "[{0}] Terrain Diffusion models ready (coarse: {1}, {2}: {3}, decoder: {4})",
+                    DiffusionPaths.ModId, loading.Coarse.Backend,
+                    loading._riverModel == null ? "base" : "river model, also the base",
+                    loading.Base.Backend, loading.Decoder.Backend);
                 _instance = loading;
                 loading = null;
             }
@@ -357,12 +378,37 @@ public sealed class PipelineModels : IDisposable
             "Terrain Diffusion models are unavailable", _loadFailure);
     }
 
+    /// <summary>
+    /// Loads the world's base model. The river model (<see cref="BaseModelSpec.RiversFp16"/>) is loaded
+    /// in the base's place: its steered view becomes <see cref="Controlled"/> and its bare view, the
+    /// adapter switched off, <see cref="Base"/>, so one graph holds the base's weights, not two.
+    /// </summary>
+    /// <param name="path">The base model's file (<see cref="ModelAssetManager.ResolveBasePath"/>).</param>
+    /// <param name="carvesRivers">Whether it is the river model.</param>
+    /// <param name="logger">The server log.</param>
+    /// <param name="cancellation">Cancels the load.</param>
+    private void LoadBase(string path, bool carvesRivers, ILogger logger, CancellationToken cancellation)
+    {
+        if (!carvesRivers)
+        {
+            Base = new OnnxModel(Worker, path, "base", logger, cancellation);
+            return;
+        }
+
+        _riverModel = new RiverModel(new OnnxModel(Worker, path, "controlled", logger, cancellation),
+                                     WorldPipelineModelConfig.Instance.LatentCompression);
+        Base = _riverModel.Bare;
+        Controlled = _riverModel.Steered;
+    }
+
     /// <summary>Disposes the models, then the worker they ran in.</summary>
     public void Dispose()
     {
         Coarse?.Dispose();
         Base?.Dispose();
         Decoder?.Dispose();
+        Controlled?.Dispose();
+        _riverModel?.Dispose();
 
         // Last: the models above unload in it, and its exit is what frees the native runtime.
         Worker?.Dispose();

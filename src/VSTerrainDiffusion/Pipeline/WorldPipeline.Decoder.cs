@@ -11,10 +11,12 @@ namespace VSTerrainDiffusion.Pipeline;
 public sealed partial class WorldPipeline
 {
     /// <summary>
-    /// Registers the residual map: 256-pixel windows at a stride of 192, one decoder step from the latents.
+    /// Registers a residual map: 256-pixel windows at a stride of 192, one decoder step from a latent map.
     /// </summary>
+    /// <param name="latents">The latents it decodes: the world's, or with river control the draft's.</param>
+    /// <param name="id">The map's name in the tile cache.</param>
     /// <returns>The residual map.</returns>
-    private InfiniteTensor BuildDecoderStage()
+    private InfiniteTensor BuildDecoderStage(InfiniteTensor latents, string id)
     {
         const int s = DecoderTileSize, st = DecoderTileStride;
         int lc = _latentCompression;
@@ -26,9 +28,9 @@ public sealed partial class WorldPipeline
         // Deliberately not batched. The decoder is the widest graph in the pipeline and already
         // saturates the GPU with one 256x256 window: batching four of them measured 5% slower for
         // the same work, because there is no launch overhead left to hide.
-        return _tileStore.GetOrCreate("init_residual_map", new int?[] { 2, null, null },
+        return _tileStore.GetOrCreate(id, new int?[] { 2, null, null },
             (windowIndex, args) => DecoderTile(windowIndex, args[0], t, weights),
-            outWindow, new[] { _latents }, new[] { inputWindow });
+            outWindow, new[] { latents }, new[] { inputWindow });
     }
 
     /// <summary>Runs the decoder over one window.</summary>

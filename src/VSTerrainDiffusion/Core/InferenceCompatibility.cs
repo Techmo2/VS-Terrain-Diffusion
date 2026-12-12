@@ -8,7 +8,7 @@ using VSTerrainDiffusion.Native;
 namespace VSTerrainDiffusion.Core;
 
 /// <summary>
-/// Which inference devices and model precisions this machine can run, worked out once per process
+/// Which inference devices, base models and model precisions this machine can run, worked out once per process
 /// from the operating system, the GPU and its driver.
 ///
 /// It is the single answer to "can this run here": a world whose settings name anything else is
@@ -21,9 +21,6 @@ public sealed class InferenceCompatibility
     /// <summary>Every device the world settings understand, in the order the Customize screen lists them.</summary>
     public static readonly string[] AllDevices =
         { "auto", "cpu", "openvino", "cuda", "tensorrt-rtx", "rocm", "directml", "coreml" };
-
-    /// <summary>Every base-model precision the world settings understand.</summary>
-    public static readonly string[] AllBasePrecisions = { "fp32", "fp16" };
 
     /// <summary>Every decoder precision the world settings understand.</summary>
     public static readonly string[] AllDecoderPrecisions = { "fp32", "fp16", "int8" };
@@ -73,6 +70,10 @@ public sealed class InferenceCompatibility
     /// <summary>The devices this machine can run, in settings-screen order.</summary>
     public List<string> CompatibleDevices() => new(Array.FindAll(AllDevices, IsDeviceCompatible));
 
+    /// <summary>The base models this machine can run, in settings-screen order.</summary>
+    public List<string> CompatibleBaseModels() =>
+        new(Array.FindAll(Pipeline.BaseModelSpec.AllCodes, code => BaseModelProblem(code) == null));
+
     /// <summary>The precisions this machine can run for one model, in settings-screen order.</summary>
     public List<string> CompatiblePrecisions(IEnumerable<string> all)
     {
@@ -102,7 +103,7 @@ public sealed class InferenceCompatibility
     public void Require(InferenceSettings settings, ILogger logger)
     {
         RequireDevice(settings.InferenceDevice, logger);
-        RequirePrecision(nameof(InferenceSettings.BasePrecision), settings.BasePrecision, AllBasePrecisions, logger);
+        RequireBaseModel(settings.BaseModel, logger);
         RequirePrecision(nameof(InferenceSettings.DecoderPrecision), settings.DecoderPrecision, AllDecoderPrecisions, logger);
     }
 
@@ -117,6 +118,17 @@ public sealed class InferenceCompatibility
             ? problem
             : "it is not a known inference device";
         throw Refuse(nameof(InferenceSettings.InferenceDevice), device, reason, CompatibleDevices(), logger);
+    }
+
+    /// <summary>Stops the game if this machine cannot run <paramref name="baseModel"/>.</summary>
+    /// <param name="baseModel">The world's <see cref="InferenceSettings.BaseModel"/>.</param>
+    /// <param name="logger">Where the reason is written.</param>
+    public void RequireBaseModel(string baseModel, ILogger logger)
+    {
+        string reason = BaseModelProblem(baseModel);
+        if (reason == null) return;
+
+        throw Refuse(nameof(InferenceSettings.BaseModel), baseModel, reason, CompatibleBaseModels(), logger);
     }
 
     /// <summary>
@@ -168,15 +180,20 @@ public sealed class InferenceCompatibility
             Gpu.GpuModelName, Gpu.Manufacturer, capability, RuntimeInformation.OSDescription,
             RuntimeInformation.OSArchitecture);
 
-        logger.Notification("[{0}] Compatible inference devices: {1} (auto = {2}); precisions: base {3}, decoder {4}",
+        logger.Notification("[{0}] Compatible inference devices: {1} (auto = {2}); base models: {3}; decoder precisions: {4}",
             DiffusionPaths.ModId, string.Join(", ", CompatibleDevices()), AutomaticDevice(),
-            string.Join("/", CompatiblePrecisions(AllBasePrecisions)),
+            string.Join("/", CompatibleBaseModels()),
             string.Join("/", CompatiblePrecisions(AllDecoderPrecisions)));
 
         foreach (string device in AllDevices)
             if (_deviceProblems.TryGetValue(device, out string problem))
                 logger.Debug("[{0}] {1} unavailable: {2}", DiffusionPaths.ModId, device, problem);
     }
+
+    /// <summary>Why the base model <paramref name="code"/> names cannot run here, or null when it can.</summary>
+    private string BaseModelProblem(string code) => Pipeline.BaseModelSpec.TryByCode(code) is { } model
+        ? PrecisionProblem(model.Precision)
+        : $"it is not one of {string.Join(", ", Pipeline.BaseModelSpec.AllCodes)}";
 
     /// <summary>Why <paramref name="precision"/> cannot run here, or null when it can.</summary>
     private string PrecisionProblem(string precision) => precision switch

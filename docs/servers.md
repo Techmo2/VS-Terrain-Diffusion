@@ -33,6 +33,16 @@ A server without a fast GPU can serve terrain generated on another machine.
 `/tdiff pregen <radius> [x z]` stores every tile needed for chunks within `radius` blocks. It reports
 progress every 10 s and resumes after a restart.
 
+| Shape     | Command                                        | Covers |
+| --------- | ---------------------------------------------- | ------ |
+| Circle    | `pregen <radius>` or `pregen circle <radius>`  | Within `radius` blocks |
+| Square    | `pregen square <radius>`                       | Within `radius` blocks along each axis |
+| Rectangle | `pregen rect <north/south> <east/west>`        | Within each radius along its axis |
+
+All take an optional `x z` centre after the radii. Each radius is at most 100,000 blocks. The tiles
+reach 800 to 1,300 blocks past the edge, or about 1,800 with lakes and rivers at water reach 3. A
+stopped job leaves a smaller copy of the shape.
+
 Both machines must have the same mod version, the same worldgen mods and configs (copying the
 server's `Mods` and `ModConfig` is simplest), and the same `WorldGen` section. Device, precision and
 tile size may differ.
@@ -63,12 +73,29 @@ Players can keep playing during steps 1–4.
 
 ### On the server
 
-1. In `ModConfig/vsterraindiffusion.json`, set `TerrainSamplerHeight` to `"stored"` and
-   `WorldGen.TranslocatorStoredTerrainOnly` to `true`.
+1. In `ModConfig/vsterraindiffusion.json`, set `TerrainSamplerHeight` to `"stored"`, and
+   `WorldGen.TranslocatorStoredTerrainOnly` and `WorldGen.ChunksStoredTerrainOnly` to `true`.
 2. Check that `/tdiff tiles`, or the `Tile database:` line in `Logs/server-main.log`, shows the counts
    you noted. `Emptied the tile database ... generated under different <inputs>` means those inputs
    differ between the machines.
 
 Inside the pregenerated area, chunks never run the model. Translocator searches never do, anywhere.
+
 If the game didn't close cleanly, open and quit the world once so the `.db-wal` file is folded in
 before copying.
+
+### Past the edge
+
+With `ChunksStoredTerrainOnly`, chunks past the stored area are held, ungenerated. Players see the
+edge of the world there.
+
+| Case | Result |
+| ---- | ------ |
+| A new chunk whose terrain isn't stored | Held, then asked for again every 5 s while in view |
+| A chunk saved earlier | Loads as usual |
+| A blocking load (spawn area at startup, a mod's `LoadChunkColumnPriority`) | Generates, because the game stops if it waits |
+| A later `/tdiff pregen` | Held chunks generate once their terrain is stored, no restart needed |
+
+Chunks finish up to the pregen radius. Past it, the stored terrain covers what chunks and their
+water read. `/tdiff status` shows holds under `Stored terrain only`, and how many tiles were generated
+anyway. Each of those is logged at most once a minute with its position.

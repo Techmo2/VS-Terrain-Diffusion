@@ -13,12 +13,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// </summary>
 public sealed partial class WorldWater
 {
-    /// <summary>
-    /// Blocks a river's water surface is set below the ground it runs over, so a river sits in its banks rather
-    /// than brim-full with the land. Never applied under a lake, and never taken below the water the river runs
-    /// into (<see cref="BoxBuild.Tops"/>).
-    /// </summary>
-    private const int RiverSinkBlocks = 1;
+    /// <summary>How a river's water level is set in blocks: buffers below its banks, given up toward lakes and
+    /// the sea (<see cref="RiverLevels"/>).</summary>
+    private static readonly RiverLevelSettings Levels = new();
 
     /// <summary>What the solver reads of a box.</summary>
     /// <param name="Heights">Its heights, metres, row-major (lowered into Rivers' valleys with
@@ -56,7 +53,7 @@ public sealed partial class WorldWater
             if (_stopping) throw new OperationCanceledException("The world is closing.");
 
             // A box's plan asks about its neighbours, and theirs about their own
-            int around = BoxReach + 1;
+            int around = _reach + 1;
             _coarse?.Ensure(box.Row - around, box.Column - around, box.Row + around, box.Column + around);
             foreach (BoxCoord read in _solver.Reads(box))
             {
@@ -65,7 +62,11 @@ public sealed partial class WorldWater
 
             long start = Stopwatch.GetTimestamp();
             BoxRivers rivers = _solver.Solve(box);
-            if (DumpFolder != null) Dump(box, rivers);
+            if (DumpFolder != null)
+            {
+                Dump(box, rivers);
+                Capture(box);
+            }
             BoxWater water = new BoxBuild(this, box, rivers, _inputs[box]).Finish();
             Interlocked.Add(ref _solveTicks, Stopwatch.GetTimestamp() - start);
             Interlocked.Increment(ref _boxesSolved);
@@ -175,12 +176,12 @@ public sealed partial class WorldWater
     /// </summary>
     private void ForgetFarInputs(BoxCoord last)
     {
-        if (_solver.HeldBoxes <= MaxSolverBoxes) return;
-        _solver.Forget(box => box.DistanceTo(last) <= KeepSolverBoxes);
+        if (_solver.HeldBoxes <= _maxSolverBoxes) return;
+        _solver.Forget(box => box.DistanceTo(last) <= _keepSolverBoxes);
         var far = new List<BoxCoord>();
         foreach (BoxCoord box in _inputs.Keys)
         {
-            if (box.DistanceTo(last) > KeepSolverBoxes) far.Add(box);
+            if (box.DistanceTo(last) > _keepSolverBoxes) far.Add(box);
         }
         foreach (BoxCoord box in far) _inputs.Remove(box);
     }
@@ -219,9 +220,6 @@ public sealed partial class WorldWater
     /// </summary>
     private sealed partial class BoxBuild
     {
-        /// <summary>Marks a river surface not worked out yet.</summary>
-        private const int Unknown = int.MinValue;
-
         /// <summary>The world's water.</summary>
         private readonly WorldWater _owner;
 
@@ -243,11 +241,8 @@ public sealed partial class WorldWater
         /// <summary>Each column's lake surface block; 0 where it holds no lake.</summary>
         private readonly short[] _lakeTop;
 
-        /// <summary>Each river cell's water surface block (<see cref="Tops"/>).</summary>
-        private readonly int[] _top;
-
         /// <summary>Whether the box has any lake column.</summary>
-        private readonly bool _anyLake;
+        private bool _anyLake;
 
         /// <summary>Starts building a box: works out every column's ground block and lake.</summary>
         /// <param name="owner">The world's water.</param>
@@ -266,8 +261,6 @@ public sealed partial class WorldWater
             int cells = _size * _size;
             _groundY = new int[cells];
             _lakeTop = new short[cells];
-            _top = new int[cells];
-            Array.Fill(_top, Unknown);
             for (int cell = 0; cell < cells; cell++)
             {
                 _groundY[cell] = owner._settings.ElevationToBlockY(rivers.Ground[cell]);
@@ -282,53 +275,84 @@ public sealed partial class WorldWater
         /// <summary>Whether a column holds lake water.</summary>
         private bool IsLake(int cell) => _lakeTop[cell] != 0;
 
-        /// <summary>
-        /// A river cell's water surface block.
-        /// </summary>
-        /// <remarks>
-        /// Under a lake it is the lake's. Elsewhere it is the block of the river's own level, or the ground's
-        /// where that is lower, set <see cref="RiverSinkBlocks"/> down so the river sits in its banks, and never
-        /// below the sea. It is then raised to the surface of the next cell downstream wherever it would fall
-        /// below it, so a river never steps up into the lake, the trunk or the sea it runs into. The walk stays
-        /// within the box, like every other river measure.
-        /// </remarks>
-        /// <param name="cell">A river cell.</param>
-        /// <returns>The surface block.</returns>
-        private int Tops(int cell)
-        {
-            if (_top[cell] != Unknown) return _top[cell];
+        /// <summary>Most times the river levels are worked out again after lakes were fitted to them.</summary>
+        private const int MaxFitPasses = 4;
 
-            // Down the river to a cell already worked out, or its end; then back up, never falling below
-            var path = new List<int>();
-            int below = int.MinValue;
-            for (int at = cell; at >= 0; at = _net.Downstream(at))
+        /// <summary>
+        /// Settles the box's rivers and then its lakes, before anything is placed: the rivers' levels
+        /// (<see cref="Tops"/>), then every lake standing above a river channel it touches lowered to that river's
+        /// water (<see cref="LakeFit"/>), and again while lakes move, since a river under a lake takes its level
+        /// and a channel's size follows the lakes on its river.
+        /// </summary>
+        /// <returns>The channel sizes and every river cell's water surface block.</returns>
+        private (ChannelTaper Taper, int[] Tops) SettleRiversAndLakes()
+        {
+            WorldWater o = _owner;
+            var taper = new ChannelTaper(this);
+            float[] halfWidth = HalfWidths(taper);
+            int[] tops = Tops(halfWidth);
+            for (int pass = 0; pass < MaxFitPasses; pass++)
             {
-                if (_top[at] != Unknown)
-                {
-                    below = _top[at];
-                    break;
-                }
-                if (path.Count > _top.Length) break;        // a loop cannot happen; never spin if one does
-                path.Add(at);
-                _top[at] = Unknown + 1;                     // in hand: stops a walk that came round
+                LakeFitStats fit = LakeFit.Fit(_size, _groundY, _lakeTop, _rivers.Kind, tops, halfWidth, o._seaLevel);
+                if (fit.Lowered == 0) break;
+                taper = new ChannelTaper(this);
+                halfWidth = HalfWidths(taper);
+                tops = Tops(halfWidth);
             }
-            if (below == Unknown + 1) below = int.MinValue;
-            for (int k = path.Count - 1; k >= 0; k--)
-            {
-                int at = path[k];
-                below = Math.Max(Own(at), below);
-                _top[at] = below;
-            }
-            return _top[cell];
+            _anyLake = Array.Exists(_lakeTop, top => top != 0);
+            return (taper, tops);
         }
 
-        /// <summary>A river cell's surface block by itself, before the water downstream is looked at
-        /// (<see cref="Tops"/>).</summary>
-        private int Own(int cell)
+        /// <summary>Each river cell's channel half-width, blocks; 0 off rivers.</summary>
+        private float[] HalfWidths(ChannelTaper taper)
         {
-            if (IsLake(cell)) return _lakeTop[cell];
-            int level = _owner._settings.ElevationToBlockY(_rivers.Surface[cell]);
-            return Math.Max(Math.Min(level, _groundY[cell]) - RiverSinkBlocks, _owner._seaLevel - 1);
+            var halfWidth = new float[_size * _size];
+            for (int cell = 0; cell < halfWidth.Length; cell++)
+            {
+                if (_net.IsRiver(cell)) halfWidth[cell] = (float)(0.5 * taper.Tapered(cell).WidthBlocks);
+            }
+            return halfWidth;
+        }
+
+        /// <summary>
+        /// Every river cell's water surface block (<see cref="RiverLevels"/>): below the lowest ground its channel
+        /// and banks cover, by a buffer given up toward lakes and the sea; level or falling downstream; the lake's
+        /// own under a lake.
+        /// </summary>
+        /// <param name="halfWidth">Each river cell's channel half-width, blocks.</param>
+        private int[] Tops(float[] halfWidth)
+        {
+            WorldWater o = _owner;
+            int cells = _size * _size;
+            var solved = new int[cells];
+            for (int cell = 0; cell < cells; cell++)
+            {
+                if (!_net.IsRiver(cell)) continue;
+                float surface = _rivers.Surface[cell];
+                solved[cell] = float.IsFinite(surface) ? o._settings.ElevationToBlockY(surface) : _groundY[cell];
+            }
+            // The ground and lakes around the box: its own columns as built, its neighbours' as it squeezed and
+            // flooded them; and the lakes as every box sees them (shared), which levels at seams are taken over
+            int margin = ValleyRivers.AroundMargin, wide = _size + 2 * margin;
+            var around = new int[wide * wide];
+            var lakes = new short[wide * wide];
+            var shared = new short[wide * wide];
+            for (int at = 0; at < around.Length; at++)
+            {
+                around[at] = o._settings.ElevationToBlockY(_rivers.Around[at]);
+                float level = _rivers.AroundLevel[at];
+                if (!(level > _rivers.Around[at])) continue;
+                (int top, bool lake) = o.LakeColumn(level, around[at]);
+                if (!lake) continue;
+                lakes[at] = shared[at] = (short)top;
+            }
+            for (int row = 0; row < _size; row++)
+            {
+                Array.Copy(_groundY, row * _size, around, (row + margin) * wide + margin, _size);
+                Array.Copy(_lakeTop, row * _size, lakes, (row + margin) * wide + margin, _size);
+            }
+            return RiverLevels.Tops(_size, around, margin, lakes, shared, o._seaLevel - 1, _rivers.Kind, _rivers.Next,
+                                    halfWidth, solved, Levels);
         }
 
         /// <summary>Builds the box's water.</summary>
@@ -350,14 +374,14 @@ public sealed partial class WorldWater
             var byChunk = new Dictionary<long, List<RiverCell>>();
             if (o.HasRivers)
             {
-                var taper = new ChannelTaper(this);
+                (ChannelTaper taper, int[] tops) = SettleRiversAndLakes();
                 for (int cell = 0; cell < cells; cell++)
                 {
                     // Land may carry a river; under a lake it carries only the river's current.
                     if (!_net.IsRiver(cell) || !(_rivers.Ground[cell] > 0f)) continue;
                     bool inLake = IsLake(cell);
                     ChannelSize channel = taper.Tapered(cell);
-                    RiverCell river = RiverGeometry.Cell(_net, cell, Tops(cell), inLake ? taper.Raw(cell) : channel, inLake);
+                    RiverCell river = RiverGeometry.Cell(_net, cell, tops[cell], inLake ? taper.Raw(cell) : channel, inLake);
                     if (inLake)
                     {
                         // The current the lake carries comes from the river's own channel; the channel drawn

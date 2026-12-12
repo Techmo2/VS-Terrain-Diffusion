@@ -38,8 +38,15 @@ public sealed partial class ValleyRivers
         /// <summary>The box flooded toward <see cref="Targets"/>; made when the first stream is turned.</summary>
         public BoxFlood? TurnWater;
 
+        /// <summary>The same, with the hollows it holds only against the box's edge walled off (null where there
+        /// are none); made with <see cref="TurnWater"/>.</summary>
+        public BoxFlood? TurnAround;
+
         /// <summary>Water surface of the turned streams' cells, metres; made with <see cref="TurnWater"/>.</summary>
         public float[]? TurnSurface;
+
+        /// <summary>Where each turned stream cell's water goes next (D8 code); made with <see cref="TurnWater"/>.</summary>
+        public sbyte[]? TurnNext;
 
         /// <summary>Starts a canvas.</summary>
         public Canvas(BoxCoord home, float[] level, bool[] stream, BoxFlood water, bool[] lowered, bool[] targets, int cells)
@@ -64,32 +71,101 @@ public sealed partial class ValleyRivers
     /// <summary>
     /// Turns a stream away from a seam that would not carry it on: from a cell of the box being solved it is sent
     /// to the nearest water of that box that does go on (a stream, the trunk or the sea), down a flood of the box
-    /// toward those. That follows the ground down where it can and crosses the lowest rise where it must; over a
-    /// rise the stream is cut, its surface never climbing and never falling below the water it joins.
+    /// toward those (<see cref="TurnPath"/>). That follows the ground down where it can and crosses the lowest
+    /// rise where it must; over a rise the stream is cut, its surface never climbing and never falling below the
+    /// water it joins.
     /// </summary>
     private void Turn(Canvas canvas, int cell)
     {
         if (canvas.TurnWater == null)
         {
-            float[] height = Height(canvas.Home)!;
-            var outlet = new sbyte[_cells];
-            for (int k = 0; k < _cells; k++)
-            {
-                outlet[k] = height[k] <= 0f ? BoxFlood.SeaOutlet : canvas.Targets[k] ? BoxFlood.EdgeOutlet : BoxFlood.NotOutlet;
-            }
-            canvas.TurnWater = BoxFlood.Flood(height, outlet, _size);
+            (canvas.TurnWater, canvas.TurnAround) = TurnFloods(canvas);
             canvas.TurnSurface = new float[_cells];
             Array.Fill(canvas.TurnSurface, float.PositiveInfinity);
+            canvas.TurnNext = new sbyte[_cells];
         }
 
-        int[] path = canvas.TurnWater.PathDown(cell);
+        int[] path = TurnPath(canvas, cell);
         float joined = canvas.Level[path[^1]], lowest = float.PositiveInfinity;
         for (int k = 0; k < path.Length - 1; k++)
         {
             lowest = Math.Min(lowest, canvas.Level[path[k]]);
             canvas.Turned[path[k]] = true;
             canvas.TurnSurface![path[k]] = Math.Min(canvas.TurnSurface[path[k]], Math.Max(lowest, joined));
+            canvas.TurnNext![path[k]] = StepCode(path[k], path[k + 1]);
         }
+    }
+
+    /// <summary>
+    /// The way a turned stream takes from a cell to the water it joins (the cell first, that water's cell last):
+    /// down the turn flood, around the hollows it holds only against the box's edge where it can get round them
+    /// (<see cref="TurnFloods"/>). Where that way drops below the water it leads to, the stream would have to
+    /// climb out of a hollow to get there (a hollow there was no way round, or the one it starts in): it is cut
+    /// through the rises instead, by the way of least effort, to the nearest water no higher than it starts at.
+    /// </summary>
+    private int[] TurnPath(Canvas canvas, int cell)
+    {
+        BoxFlood water = canvas.TurnAround != null && canvas.TurnAround.Level[cell] < Wall ? canvas.TurnAround : canvas.TurnWater!;
+        int[] path = water.PathDown(cell);
+        float start = canvas.Level[cell], joined = canvas.Level[path[^1]], lowest = start;
+        foreach (int step in path) lowest = Math.Min(lowest, canvas.Level[step]);
+        if (lowest >= joined - HeldAgainstEdgeMetres) return path;
+
+        var lower = new bool[_cells];
+        bool any = false;
+        for (int k = 0; k < _cells; k++)
+        {
+            if (!(canvas.Targets[k] || water.Outlet[k] == BoxFlood.SeaOutlet) || canvas.Level[k] > start) continue;
+            lower[k] = any = true;
+        }
+        if (!any) return path;
+        sbyte[] route = LeastEffort.Route(canvas.Level, lower, _settings.ClimbCost, Roughness(canvas.Home), _size);
+        return BoxFlood.Follow(route, _size, cell);
+    }
+
+    /// <summary>A height no ground reaches, metres: what the cells a turned stream must keep out of are raised to.</summary>
+    private const float Wall = 1e6f;
+
+    /// <summary>How deep, metres, the water a turned stream's flood holds against the box's edge must be before
+    /// the stream is kept out of it.</summary>
+    private const float HeldAgainstEdgeMetres = 2f;
+
+    /// <summary>
+    /// The floods turned streams follow: the box's surface flooded toward the water that goes on
+    /// (<see cref="Canvas.Targets"/>, each at its water's level, and the sea); and the same with the stream kept
+    /// out of the hollows that flood holds water in only because the box's edge is closed to it (null where there
+    /// are none).
+    /// </summary>
+    /// <remarks>
+    /// A turned stream may not leave the box, so its flood treats the edge as a wall. Ground that really drains
+    /// out over the edge (lower in the box's own flood, <see cref="Canvas.Level"/>, than in this one) then fills
+    /// up to wherever it spills toward a target, and the flood's way across it runs along the bottom of the
+    /// hollow: the stream would drop into it and then have to climb out to the water it joins, held above the
+    /// ground all the way. Kept out of such hollows it stays on the ground around them, crossing the rises
+    /// between (where it is cut) instead.
+    /// </remarks>
+    private (BoxFlood Water, BoxFlood? Around) TurnFloods(Canvas canvas)
+    {
+        float[] height = Surface(canvas.Home)!, bed = Height(canvas.Home)!;
+        var surface = (float[])height.Clone();
+        var outlet = new sbyte[_cells];
+        for (int k = 0; k < _cells; k++)
+        {
+            outlet[k] = height[k] <= 0f ? BoxFlood.SeaOutlet : canvas.Targets[k] ? BoxFlood.EdgeOutlet : BoxFlood.NotOutlet;
+            // A stream joins the water at its surface, not the ground under it
+            if (canvas.Targets[k]) surface[k] = Math.Max(surface[k], canvas.Level[k]);
+        }
+        BoxFlood water = BoxFlood.Flood(surface, outlet, _size, bed);
+
+        float[]? walled = null;
+        for (int k = 0; k < _cells; k++)
+        {
+            if (outlet[k] != BoxFlood.NotOutlet) continue;
+            bool held = water.Level[k] > surface[k] + HeldAgainstEdgeMetres;
+            bool drains = canvas.Level[k] < water.Level[k] - HeldAgainstEdgeMetres;
+            if (held && drains) (walled ??= (float[])surface.Clone())[k] = Wall;
+        }
+        return (water, walled == null ? null : BoxFlood.Flood(walled, outlet, _size, bed));
     }
 
     /// <summary>
@@ -132,16 +208,24 @@ public sealed partial class ValleyRivers
     /// <summary>
     /// Follows a stream from a cell of a box down that box's flood. Returns as <see cref="Arrive"/>.
     /// </summary>
+    /// <remarks>
+    /// Where the stream goes on from the box is decided on the box's open flood (<see cref="Open"/>), which every
+    /// box that follows the stream knows; the box being solved alone knows its terrain as squeezed to its trunks,
+    /// and deciding on that made it carry streams on to places of a seam its neighbour did not, which then ended
+    /// there or filled half a lake. The box being solved draws the stream over its own terrain
+    /// (<see cref="DrawHome"/>).
+    /// </remarks>
     private bool CrossBox(Canvas canvas, SeamKey origin, BoxCoord box, int cell, out int gutterRow, out int position,
                           out StreamOutcome ending)
     {
         gutterRow = position = 0;
-        BoxFlood water = box == canvas.Home ? canvas.Water : Open(box)!;
+        bool home = box == canvas.Home;
+        BoxFlood water = Open(box)!;
         int[] path = water.PathDown(cell);
         for (int k = 0; k < path.Length; k++)
         {
             if (!(water.Area[path[k]] >= _settings.StreamCells)) continue;
-            Draw(canvas, box, path.AsSpan(0, k));
+            if (home) DrawHome(canvas, cell, -1);
             ending = StreamOutcome.JoinsBoxStream;
             return false;
         }
@@ -149,8 +233,8 @@ public sealed partial class ValleyRivers
         int end = path[^1];
         if (water.Outlet[end] != BoxFlood.EdgeOutlet)
         {
-            Draw(canvas, box, path);
-            ending = water.Outlet[end] == BoxFlood.SeaOutlet ? StreamOutcome.ReachesSea : StreamOutcome.JoinsTrunk;
+            if (home) DrawHome(canvas, cell, -1);
+            ending = StreamOutcome.ReachesSea;
             return false;
         }
 
@@ -160,11 +244,41 @@ public sealed partial class ValleyRivers
             // The natural way on leads to a seam that would not carry it: leave that undrawn and turn aside
             Turn(canvas, cell);
         }
-        else
+        else if (home)
         {
-            Draw(canvas, box, path);
+            DrawHome(canvas, cell, carriesOn ? end : -1);
         }
         return carriesOn;
+    }
+
+    /// <summary>
+    /// Draws a stream down the flood of the box being solved (over its terrain as squeezed to its trunks) from a
+    /// cell, to the first stream, trunk or sea it meets, or to the box's edge. Where it reaches the edge anywhere
+    /// but at <paramref name="carriedOnFrom"/> (the edge cell the stream is carried on from, or −1) and the seam
+    /// carries no stream there, nothing would carry it on: it is turned aside there (<see cref="Turn"/>).
+    /// </summary>
+    private void DrawHome(Canvas canvas, int cell, int carriedOnFrom)
+    {
+        BoxFlood water = canvas.Water;
+        int[] path = water.PathDown(cell);
+        for (int k = 0; k < path.Length; k++)
+        {
+            if (!(water.Area[path[k]] >= _settings.StreamCells)) continue;
+            Draw(canvas, canvas.Home, path.AsSpan(0, k));
+            return;
+        }
+        Draw(canvas, canvas.Home, path);
+        int end = path[^1];
+        if (water.Outlet[end] == BoxFlood.EdgeOutlet && end != carriedOnFrom && !GutterCarries(end)) Turn(canvas, end);
+    }
+
+    /// <summary>Whether the seam beside an edge cell of the box being solved carries a stream at that cell.</summary>
+    private bool GutterCarries(int cell)
+    {
+        int side = BoxSide.Of(cell, _size);
+        SeamKey key = SeamKey.Along(_home, side);
+        Seam? seam = SeamOf(key);
+        return seam != null && seam.Flow[key.GutterRow(_home) * _size + BoxSide.PositionOf(cell, _size)] >= _settings.StreamCells;
     }
 
     /// <summary>
@@ -175,7 +289,7 @@ public sealed partial class ValleyRivers
     private bool Spill(Canvas canvas, SeamKey key, int gutterRow, int position, out BoxCoord fromBox, out int fromCell,
                        out StreamOutcome ending)
     {
-        SeamPit lake = SeamPit.Fill(key, Height(key.First)!, Open(key.First)!.Level, Height(key.Second)!,
+        SeamPit lake = SeamPit.Fill(key, Surface(key.First)!, Open(key.First)!.Level, Surface(key.Second)!,
                                     Open(key.Second)!.Level, _size, gutterRow, position);
         fromBox = lake.ExitBox;
         fromCell = lake.ExitCell;
@@ -185,9 +299,18 @@ public sealed partial class ValleyRivers
         {
             List<int> under = canvas.Home == key.First ? lake.FirstCells : lake.SecondCells;
             // The lake was found on the terrain as it was. Where a trunk has since been cut through it, it has
-            // drained; this box then leaves its part of it out (the neighbour, who cannot know, keeps its own)
+            // drained. Below a reach of 3 this box then leaves its part of it out (the neighbour, who cannot know,
+            // keeps its own). From a reach of 3 trunks cross seam lakes on their surface (RouteLevel), and only a
+            // trunk held below the lake drains it, which both boxes can tell (DrainedByTrunk)
             bool drained = false;
-            foreach (int cell in under) drained |= canvas.Lowered[cell];
+            if (_settings.Reach < SeamLakeReach)
+            {
+                foreach (int cell in under) drained |= canvas.Lowered[cell];
+            }
+            else
+            {
+                drained = DrainedByTrunk(key, lake);
+            }
             if (!drained)
             {
                 foreach (int cell in under) canvas.Level[cell] = Math.Max(canvas.Level[cell], lake.Level);

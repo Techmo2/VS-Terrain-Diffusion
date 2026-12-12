@@ -100,7 +100,22 @@ public sealed class OnnxModel : IModelRunner
 
     /// <summary>Runs the graph with the pipeline's (x, noise_labels, cond_0..cond_n) signature.</summary>
     public float[] RunModel(float[] x, long[] xShape, float[] noiseLabels,
-                            float[][] condInputs, long[][] condShapes)
+                            float[][] condInputs, long[][] condShapes) =>
+        RunModel(x, xShape, noiseLabels, condInputs, condShapes, out _);
+
+    /// <summary>
+    /// <see cref="RunModel(float[], long[], float[], float[][], long[][])"/>, also giving the time this call
+    /// spent inside ONNX Runtime, for a caller that keeps counters of its own (one graph run two ways).
+    /// </summary>
+    /// <param name="x">The noisy input, NCHW.</param>
+    /// <param name="xShape">Shape of <paramref name="x"/>; its first dimension is the batch size.</param>
+    /// <param name="noiseLabels">One noise level per batch item.</param>
+    /// <param name="condInputs">The conditioning tensors, in graph input order; may be null.</param>
+    /// <param name="condShapes">Shape of each conditioning tensor.</param>
+    /// <param name="elapsedNanoseconds">Nanoseconds inside ONNX Runtime, in the worker.</param>
+    /// <returns>The graph's single output, flattened.</returns>
+    public float[] RunModel(float[] x, long[] xShape, float[] noiseLabels,
+                            float[][] condInputs, long[][] condShapes, out long elapsedNanoseconds)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -112,7 +127,7 @@ public sealed class OnnxModel : IModelRunner
         };
         for (int i = 0; i < condCount; i++) inputs.Add((condInputs[i], condShapes[i]));
 
-        float[] output = _worker.Run(_id, inputs, out long elapsedNanoseconds);
+        float[] output = _worker.Run(_id, inputs, out elapsedNanoseconds);
 
         Interlocked.Add(ref _runNanoseconds, elapsedNanoseconds);
         Interlocked.Increment(ref _runCount);

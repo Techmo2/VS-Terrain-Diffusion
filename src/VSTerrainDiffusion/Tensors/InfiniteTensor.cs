@@ -75,22 +75,27 @@ public sealed class InfiniteTensor
     /// <summary>Retrieves a contiguous slice; <paramref name="start"/> inclusive, <paramref name="end"/> exclusive.</summary>
     public FloatTensor GetSlice(int[] start, int[] end)
     {
-        _store.BeginRead(_id);
+        int n = _shape.Length;
+        int[][] pixelRange = BuildRange(start, end);
+        int[] lo = _outputWindow.GetLowestIntersection(pixelRange);
+        int[] hi = _outputWindow.GetHighestIntersection(pixelRange);
+        var windows = new List<int[]>();
+        IterateWindows(lo, hi, windows.Add);
+
+        _store.BeginRead(_id, windows);
         try
         {
-            int n = _shape.Length;
-            int[][] pixelRange = BuildRange(start, end);
-
             EnsureComputed(pixelRange);
 
             var outShape = new int[n];
             for (int d = 0; d < n; d++) outShape[d] = end[d] - start[d];
             var output = new FloatTensor(outShape);
 
-            int[] lo = _outputWindow.GetLowestIntersection(pixelRange);
-            int[] hi = _outputWindow.GetHighestIntersection(pixelRange);
+            foreach (int[] windowIndex in windows) CopyWindow(windowIndex);
+            return output;
 
-            IterateWindows(lo, hi, windowIndex =>
+            // Adds the part of one window that overlaps the slice.
+            void CopyWindow(int[] windowIndex)
             {
                 FloatTensor cached = _store.GetCachedWindow(_id, windowIndex);
                 if (cached == null) return;
@@ -115,13 +120,11 @@ public sealed class InfiniteTensor
                 }
 
                 output.AddFrom(cached, dstRegion, srcRegion);
-            });
-
-            return output;
+            }
         }
         finally
         {
-            _store.EndRead(_id);
+            _store.EndRead(_id, windows);
         }
     }
 
