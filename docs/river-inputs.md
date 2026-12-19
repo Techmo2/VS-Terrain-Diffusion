@@ -158,12 +158,19 @@ terrain is (the lab's "coarse" routing terrain), at 90 m cells, bilinear between
   and Watersheds routes their chunks through the pause. Without the mark, a window drawn during a pause
   lost its streams, and the tile made from it was stored without its valleys. If a Watersheds version
   does not have the mark, the log says so when the world loads.
-- **Chunk build**: the model's ground `F` (brought into Rivers' valleys) is lowered towards the
-  stream's carved surface `S = routing surface − carve` by the stream's influence `w`:
-  `F − w·max(0, F − S)`. That is all the
-  way in the bed, fading out across the valley, and never raised. The model was told the bed's level,
-  so this mostly trims what it did not quite reach. It keeps Watersheds' water, reckoned on the routing
-  surface, in a bed that is really there.
+- **Chunk build**: each column is the lower of two grounds, from the model's ground `F` (brought into
+  Rivers' valleys) and Watersheds' carve `d` there:
+  - **The channel**, `F − max(0, d)`: the carve cut into the model's ground, as Watersheds cuts it into
+    its own terrain. A bed a few blocks wide is narrower than a model pixel, so the model's valley floor
+    is flat at about the level it was told, with no bed in it. This cut is what puts the bed 6 to 8 blocks
+    (Watersheds' defaults) below its 1-block banks.
+  - **The stream's carved surface**, `F − w·max(0, F − S)` with `S = routing surface − d` and `w` the
+    stream's influence (1 across its bed, banks and valley in Watersheds 7, less at its mouth). This
+    lowers ground the model left above the stream's profile.
+
+  Neither ever raises the ground. Watersheds sets its water from these same heights, so its water sits
+  in the bed. Before 2026-12-19 only the second was used: wherever the model laid its floor at or below
+  the told level, a stream had no bed, and Watersheds laid a one-block sheet of water over the floor.
 
 Without a river base model (or if Watersheds' streams cannot be read), Watersheds routes over the
 model's own terrain as before.

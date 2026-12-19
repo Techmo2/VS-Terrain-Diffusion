@@ -61,10 +61,11 @@ namespace VSTerrainDiffusion.WorldGen;
 /// which Watersheds asks only while routing and laying out streams - is answered from the
 /// <see cref="RoutingSurface"/>, the roughened coarse map that exists before any terrain does.</item>
 /// <item><b>Building a chunk</b> - the carved height and the column's solidity - is answered from the
-/// model, lowered to the stream's own carved surface (the routing surface less the carve) as far as the
-/// stream's influence reaches: fully in its bed, fading out across its valley, and never raised. The
-/// model was told the bed's level, so this mostly trims what it did not quite reach; it is what keeps
-/// Watersheds' water, reckoned on the routing surface, sitting in a bed that is really there.</item>
+/// model, with the stream's carve cut into it, and lowered further to the stream's own carved surface
+/// (the routing surface less the carve) where the model stands above that; never raised. The model was
+/// told the bed's level, but a bed is narrower than its pixels, so its valley floor has no bed in it: the
+/// cut puts one there, its own depth below its banks, and the lowering keeps it on the profile Watersheds
+/// laid out where the model did not get down to it (see <see cref="CarvedSurfaceAt"/>).</item>
 /// </list>
 ///
 /// <para><b>Rivers' valleys.</b> With Rivers installed, Watersheds takes it in. It cuts Rivers' channels
@@ -365,10 +366,26 @@ public static class WatershedsCompat
     /// raises mountains.
     ///
     /// While the network is routed over the routing surface, the carve was worked out against that
-    /// surface, not the model's ground, and the model has already made the valley it was told of. So
-    /// instead of cutting the carve into the model's ground a second time, the ground is lowered to the
-    /// stream's carved surface (routing surface less carve) by the stream's influence: all the way in its
-    /// bed, fading to nothing at its valley's edge. Ground already lower stays as it is.
+    /// surface, not the model's ground, and the model has made a valley down to the bed's level it was told
+    /// (<see cref="WatershedsRiverSource"/>). The column is the lower of two grounds:
+    /// <list type="bullet">
+    /// <item><b>The channel</b>: the carve cut into the model's own ground, as Watersheds cuts it into its own
+    /// terrain. A bed a few blocks wide is far narrower than a model pixel (30 m, three blocks at the
+    /// default scale), so the model's valley has a flat floor at about the bed's level, banks and all; only
+    /// this puts the bed below its banks. Without it a stream whose floor the model laid at or under the told
+    /// level had no bed at all, and Watersheds, finding its water level no higher than the ground, laid a
+    /// sheet of water one block deep over the floor; a floor laid a little higher got a shallow bed. Never a
+    /// lift: Watersheds' negative carve, which raises a valley's edges, is left out. Two parts of the carve
+    /// are along the stream rather than across it - its deepening where the bed is steep and its envelope
+    /// cut through rises (at most 3 blocks in Watersheds 7) - and the model's floor already followed them,
+    /// so here they deepen the bed a second time, by a few blocks at most, which Watersheds' water fills
+    /// as a pool.</item>
+    /// <item><b>The stream's carved surface</b> (routing surface less carve), which the model's ground is
+    /// lowered to by the stream's influence: all the way in its bed, banks and valley (Watersheds 7 gives
+    /// them all an influence of 1), less at a stream's mouth. This is for where the model did not bring its
+    /// valley down to the told level, and keeps the bed on the profile Watersheds laid out.</item>
+    /// </list>
+    /// Either way the bed sits its own depth below its banks wherever the model's floor fell.
     ///
     /// Both the ground and the routing surface are first brought down into Rivers' valleys, where Watersheds'
     /// own terrain would have had them (<see cref="GroundAt"/>, <see cref="NetworkGroundY"/>).
@@ -383,9 +400,10 @@ public static class WatershedsCompat
         if (_routing == null)
             return GameMath.Clamp(ground - (int)MathF.Round(streamDisplacement), 1, _maxTerrainY);
 
+        float channel = ground - Math.Max(0f, streamDisplacement);
         float streamSurface = NetworkGroundY(_routing, worldX, worldZ) - streamDisplacement;
         float lowered = ground - Math.Clamp(streamInfluence, 0f, 1f) * Math.Max(0f, ground - streamSurface);
-        return GameMath.Clamp((int)MathF.Round(lowered), 1, _maxTerrainY);
+        return GameMath.Clamp((int)MathF.Round(Math.Min(channel, lowered)), 1, _maxTerrainY);
     }
 
     /// <summary>Records which chunk column the per-column work below belongs to.</summary>

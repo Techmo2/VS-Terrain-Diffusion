@@ -21,10 +21,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// (<c>heightDisplacementFromStream</c>), in the model's metres. Where Rivers runs, the routing surface is
 /// first brought down into its valley, as Watersheds lays its network out against
 /// (<see cref="WatershedsCompat.NetworkGroundY"/>), so a tributary is drawn coming down to the river.
-/// The model brings its valley floor to that, so Watersheds' carve, its water and its banks, all reckoned
-/// on the routing surface, land on ground that agrees with them; at chunk build
-/// <see cref="WatershedsCompat"/> lowers the model's ground to the stream's carved surface wherever the
-/// model did not quite get there.</para>
+/// The model brings its valley floor to that. A bed is narrower than the model's pixels, so the floor is
+/// flat across it; at chunk build <see cref="WatershedsCompat"/> cuts the bed into that floor and lowers
+/// the ground to the stream's carved surface wherever the model did not get down to it.</para>
 ///
 /// <para><b>What is not said.</b> Watersheds' streams are many but not every valley real terrain has, so
 /// the drawing covers a corridor around them (<see cref="RiverCanvas.DefaultCorridorPixels"/>) and leaves
