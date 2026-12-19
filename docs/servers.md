@@ -40,7 +40,7 @@ progress every 10 s and resumes after a restart.
 | Rectangle | `pregen rect <north/south> <east/west>`        | Within each radius along its axis |
 
 All take an optional `x z` centre after the radii. Each radius is at most 100,000 blocks. The tiles
-reach 800 to 1,300 blocks past the edge, or about 1,800 with lakes and rivers at water reach 3. A
+reach 800 to 1,300 blocks past the edge, or about 1,800 with lakes at water reach 3. A
 stopped job leaves a smaller copy of the shape.
 
 Both machines must have the same mod version, the same worldgen mods and configs (copying the

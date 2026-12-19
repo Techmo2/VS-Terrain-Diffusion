@@ -13,7 +13,7 @@ namespace VSTerrainDiffusion.Pipeline;
 /// a coarse map (20-step DPM-Solver++), a latent map (2 flow-matching steps) and a decoder
 /// (1 flow-matching step). All pixel coordinates are in native model resolution
 /// (<see cref="WorldPipelineModelConfig.NativeResolution"/> metres per pixel). With river control,
-/// a draft and the rivers routed on it steer the latent steps (WorldPipeline.Rivers.cs).
+/// the rivers other mods draw steer the latent steps (WorldPipeline.Rivers.cs).
 ///
 /// <para><b>Threads.</b> The latent and decoder stages are not thread safe: their caller keeps them to
 /// one thread at a time (the provider's inference scheduler). The coarse stage is: its map lives in a
@@ -280,8 +280,6 @@ public sealed partial class WorldPipeline
         _coarseModel = models.Coarse;
         _baseModel = models.Base;
         _decoderModel = models.Decoder;
-        _riverConfig = DiffusionConfig.Instance.RiverControl;
-        _riverRouting = InferenceSettings.Current.RiverRouting;
         _riverStrength = InferenceSettings.Current.RiverControlStrength;
         // Only loaded when the world's base model carves rivers (BaseModelSpec.RiversFp16).
         _controlledModel = models.Controlled;
@@ -296,7 +294,6 @@ public sealed partial class WorldPipeline
         _coarse = BuildCoarseStage();
         _latents = BuildLatentStage();
         _residual = BuildDecoderStage(_latents, "init_residual_map");
-        BuildRiverStages(out _draftLatents, out _draftResidual, out _draft, out _streams);
     }
 
     /// <summary>
@@ -341,7 +338,7 @@ public sealed partial class WorldPipeline
         _coarseModel.RunMilliseconds + _baseModel.RunMilliseconds + _decoderModel.RunMilliseconds +
         (_controlledModel?.RunMilliseconds ?? 0);
 
-    /// <summary>Drops every cached window, and the draft's rivers, for when the world closes.</summary>
+    /// <summary>Drops every cached window, and the river drawings, for when the world closes.</summary>
     public void ClearCaches()
     {
         _tileStore.ClearAllCaches();

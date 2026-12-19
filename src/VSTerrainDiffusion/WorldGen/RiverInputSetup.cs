@@ -22,8 +22,7 @@ namespace VSTerrainDiffusion.WorldGen;
 /// network is then routed over the routing surface rather than the model's terrain; see
 /// <see cref="WatershedsRiverSource"/>.</para>
 ///
-/// <para>Only for a base model that reads rivers, and only while this mod's own routing is off
-/// (<see cref="OwnRivers"/>): with its own routing on, the model reads that instead.</para>
+/// <para>Only for a base model that reads rivers.</para>
 /// </summary>
 internal static class RiverInputSetup
 {
@@ -36,7 +35,7 @@ internal static class RiverInputSetup
     /// <returns>The world's sources, or null when its model reads none.</returns>
     public static RiverInputSet ForWorld(ICoreServerAPI api, Func<RoutingSurface> routing)
     {
-        if (OwnRivers.Enabled || !InferenceSettings.Current.BaseSpec.CarvesRivers)
+        if (!InferenceSettings.Current.BaseSpec.CarvesRivers)
         {
             RiverInputs.EndWorld();
             return null;

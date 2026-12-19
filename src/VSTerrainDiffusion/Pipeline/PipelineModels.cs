@@ -57,7 +57,7 @@ public sealed class PipelineModels : IDisposable
     public IModelRunner Decoder { get; private set; }
 
     /// <summary>
-    /// The base model with the river control adapter (<see cref="RiverControlConfig"/>), or null unless
+    /// The base model with the river control adapter (<see cref="BaseModelSpec.RiversFp16"/>), or null unless
     /// the world's base model carves rivers. Its inputs are the base's plus the control image and its strength.
     /// </summary>
     public IModelRunner Controlled { get; private set; }

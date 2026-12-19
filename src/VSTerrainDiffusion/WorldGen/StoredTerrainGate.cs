@@ -24,7 +24,7 @@ namespace VSTerrainDiffusion.WorldGen;
 ///
 /// <para><b>What counts as stored.</b> Everything generating the column's terrain reads: its map
 /// region, the ring around it, and the map layers' margin (<see cref="TerrainFootprint.Regions"/>),
-/// and with lakes and rivers every tile their solver reads for it
+/// and with lakes every tile their solver reads for it
 /// (<see cref="WorldWater.TerrainReadForChunk"/>), which reaches kilometres. Finishing a column also needs its neighbours six chunks out to have terrain, and
 /// a neighbour that is held keeps it unfinished. Pregeneration covers exactly that much past its
 /// edge, so every column inside the pregenerated area finishes.</para>
@@ -65,7 +65,7 @@ public static class StoredTerrainGate
     /// <summary>The world's terrain, asked whether a column's terrain is stored.</summary>
     private static TerrainDiffusionProvider _provider;
 
-    /// <summary>The world's lakes and rivers, or null when it has none.</summary>
+    /// <summary>The world's lakes, or null when it has none.</summary>
     private static Func<WorldWater> _water;
 
     /// <summary>The release timer's listener id, or 0.</summary>
@@ -164,7 +164,7 @@ public static class StoredTerrainGate
     /// <summary>Patches the column load and the blocking area load, if Vintage Story still has them where expected.</summary>
     /// <param name="api">The server.</param>
     /// <param name="provider">The world's terrain.</param>
-    /// <param name="water">Returns the world's lakes and rivers, or null when it has none.</param>
+    /// <param name="water">Returns the world's lakes, or null when it has none.</param>
     public static void Install(ICoreServerAPI api, TerrainDiffusionProvider provider, Func<WorldWater> water)
     {
         Uninstall();

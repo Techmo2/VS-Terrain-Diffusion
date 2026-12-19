@@ -12,16 +12,16 @@ using static VSTerrainDiffusion.Core.IntMath;
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// Lakes and rivers for the world, worked out one <em>box</em> at a time (a box is one coarse cell's square of
-/// blocks, 512 at the default scale) by TerrainDiffusion.Water's <see cref="ValleyRivers"/>, and handed to the
-/// terrain pass chunk by chunk.
+/// Lakes for the world, worked out one <em>box</em> at a time (a box is one coarse cell's square of blocks, 512
+/// at the default scale) by TerrainDiffusion.Water's <see cref="ValleyRivers"/>, and handed to the terrain pass
+/// chunk by chunk.
 /// </summary>
 /// <remarks>
-/// <para><b>Coarse order, fine valleys.</b> A flood from the sea over the coarse model's grid
-/// (<see cref="CoarseOrder"/>) says which way the large rivers (trunks) may pass from box to box and how much
-/// they carry. Inside a box the fine terrain decides everything: valley streams follow its own valleys, and a
-/// trunk follows the largest of them out. So rivers always reach the sea and only widen on the way, yet run
-/// where the model's valleys are.</para>
+/// <para><b>Lakes only.</b> The solver can also draw valley streams and trunk rivers, but this mod asks it for
+/// none (no stream threshold is ever reached and no box is sent a trunk, <see cref="NoTrunks"/>): rivers come
+/// from other mods (Rivers, Watersheds). Each box's lakes fill its own hollows and those on the seams between
+/// boxes, up to where they spill. This mod's own rivers (the coarse order, channels, currents, banks) were moved
+/// out on 2026-12-19, to become a separate mod one day (the VSDiffusionRivers project).</para>
 /// <para><b>What a chunk waits for.</b> A box's water comes from its own terrain and that of the boxes around it
 /// (<see cref="ValleyRiverSettings.Reach"/>) and nothing further, so a chunk never waits for a watershed: only
 /// for the terrain tiles of those boxes, which <see cref="Settle"/> generates if need be. A box's water is the
@@ -62,9 +62,6 @@ public sealed partial class WorldWater : IDisposable
     /// (<see cref="_keepSolverBoxes"/>).</summary>
     private const int KeepSolverBoxes = 3;
 
-    /// <summary>Drainage, km², from which a trunk river is drawn (at typical runoff).</summary>
-    public const double TrunkAreaKm2 = 25.0;
-
     /// <summary>The world's terrain.</summary>
     private readonly TerrainDiffusionProvider _provider;
 
@@ -86,23 +83,11 @@ public sealed partial class WorldWater : IDisposable
     /// <summary>The world's sea level, as a block Y.</summary>
     private readonly int _seaLevel;
 
-    /// <summary>Local drainage, in cells, from which a valley stream is drawn; 0 for no rivers.</summary>
-    private readonly double _streamCells;
-
-    /// <summary>The world's river width multiplier.</summary>
-    private readonly float _riverWidth;
-
-    /// <summary>Width and depth factors applied to rivers after routing (<see cref="RiverGeometry.HumanScale"/>).</summary>
-    private readonly (double Horizontal, double Vertical) _humanScale;
-
     /// <summary>
     /// Lowers the heights the water is worked out on into Rivers' valleys when Rivers cuts them
     /// (<see cref="UsesRiverValleys"/>); null otherwise, when the water sees the model's own heights.
     /// </summary>
     private readonly RiverValleyGround _valleys;
-
-    /// <summary>The coarse order; null without rivers, when no box has a trunk.</summary>
-    private readonly CoarseOrder _coarse;
 
     /// <summary>The box solver. Only touched under <see cref="_solveGate"/>.</summary>
     private readonly ValleyRivers _solver;
@@ -134,12 +119,11 @@ public sealed partial class WorldWater : IDisposable
     /// <summary>Creates the world's water.</summary>
     /// <param name="provider">The world's terrain.</param>
     /// <param name="settings">The world's settings.</param>
-    /// <param name="seed">The world seed, for the wandering of trunks across open ground.</param>
-    /// <param name="rivers">False when another mod supplies the rivers.</param>
+    /// <param name="seed">The world seed, which the solver's settings carry.</param>
     /// <param name="distanceToPlayers">Distance in blocks from a position to the nearest player.</param>
     /// <param name="logger">The server log.</param>
     public WorldWater(TerrainDiffusionProvider provider, DiffusionWorldSettings settings, uint seed,
-                      bool rivers, PlayerDistance distanceToPlayers, ILogger logger)
+                      PlayerDistance distanceToPlayers, ILogger logger)
     {
         _provider = provider;
         _settings = settings;
@@ -152,30 +136,16 @@ public sealed partial class WorldWater : IDisposable
         _maxSolverBoxes = Math.Max(MinSolverBoxes, 2 * reads + 16);
         _keepSolverBoxes = Math.Max(KeepSolverBoxes, _reach + 1);
         _seaLevel = settings.SeaLevel;
-        RiverMode = rivers ? settings.RiverMode : RiverMode.Off;
-        _streamCells = RiverGeometry.ThresholdCells(RiverMode, settings);
-        _riverWidth = settings.RiverWidth;
-        _humanScale = RiverGeometry.HumanScale(settings);
         _valleys = UsesRiverValleys ? new RiverValleyGround(provider, settings, logger) : null;
 
-        double metres = settings.MetersPerBlock, cellKm2 = metres * metres / 1e6;
-        TrunkCells = TrunkAreaKm2 / cellKm2;
-        ICoarseOrder order = NoTrunks.Instance;
-        if (HasRivers)
-        {
-            _coarse = new CoarseOrder(provider, settings, RiverGeometry.WidestAreaCells(settings, settings.RiverWidth),
-                                      settings.BasinLakeDepthMetres, settings.BasinCanyonDepthMetres, logger);
-            order = _coarse;
-        }
-
         // The solver's distances were tuned on 30 m cells; they are kept the same on the ground at any scale
-        double perLabCell = LabCellMetres / metres;
+        double metres = settings.MetersPerBlock, perLabCell = LabCellMetres / metres;
         Solver = new ValleyRiverSettings
         {
             Size = _box,
-            // Without rivers no stream is ever drawn, and the boxes' own lakes are all the water there is
-            StreamCells = HasRivers ? (float)_streamCells : float.MaxValue,
-            TrunkCells = TrunkCells,
+            // No stream is ever drawn and no trunk ever reaches a box: the boxes' own lakes are all the water there is
+            StreamCells = float.MaxValue,
+            TrunkCells = double.MaxValue,
             ClimbCost = (float)(4.0 * perLabCell),
             WanderCells = Math.Max(2, (int)Math.Round(12.0 * perLabCell)),
             EdgeShyCells = Math.Max(1, (int)Math.Round(16.0 * perLabCell)),
@@ -188,7 +158,7 @@ public sealed partial class WorldWater : IDisposable
                 MaxReach = (float)(48.0 * perLabCell),
             },
         };
-        _solver = new ValleyRivers(BoxHeights, order, Solver);
+        _solver = new ValleyRivers(BoxHeights, NoTrunks.Instance, Solver);
     }
 
     /// <summary>Cell size, metres, the solver's distances were tuned at.</summary>
@@ -203,33 +173,22 @@ public sealed partial class WorldWater : IDisposable
     /// <summary>The box solver's settings, derived from the world's.</summary>
     public ValleyRiverSettings Solver { get; }
 
-    /// <summary>Discharge, in cells of drainage at typical runoff, from which a trunk river is drawn.</summary>
-    public double TrunkCells { get; }
-
-    /// <summary>The rivers cut into the land: the world's setting, or off when another mod has rivers.</summary>
-    public RiverMode RiverMode { get; }
-
-    /// <summary>Whether rivers are cut at all.</summary>
-    private bool HasRivers => _streamCells > 0.0;
-
     /// <summary>
-    /// The water of chunk column (chunkX, chunkZ), with the river cells of the chunks around it when there are
-    /// rivers (<see cref="RiverGeometry.HaloChunks"/>: a channel reaches that far). Solves the boxes it lies
-    /// in, generating the terrain tiles they need.
+    /// The water of chunk column (chunkX, chunkZ). Solves the boxes it lies in, generating the terrain tiles they
+    /// need.
     /// </summary>
     /// <param name="chunkX">Chunk column.</param>
     /// <param name="chunkZ">Chunk row.</param>
     /// <returns>The chunk's water.</returns>
     public SettledWater Settle(int chunkX, int chunkZ)
     {
-        int halo = HasRivers ? RiverGeometry.HaloChunks : 0;
-        if (TryAssemble(chunkX, chunkZ, halo, out SettledWater water)) return water;
+        if (TryAssemble(chunkX, chunkZ, out SettledWater water)) return water;
 
         long start = Stopwatch.GetTimestamp();
         try
         {
-            foreach (BoxCoord box in BoxesUnder(chunkX, chunkZ, halo)) SolveBox(box);
-            if (!TryAssemble(chunkX, chunkZ, halo, out water))
+            foreach (BoxCoord box in BoxesUnder(chunkX, chunkZ)) SolveBox(box);
+            if (!TryAssemble(chunkX, chunkZ, out water))
             {
                 throw new InvalidOperationException($"The water of chunk ({chunkX}, {chunkZ}) could not be put together.");
             }
@@ -242,21 +201,19 @@ public sealed partial class WorldWater : IDisposable
     }
 
     /// <summary>
-    /// The lakes of a chunk if its boxes happen to be solved, for a throwaway peek: never waits, never
-    /// generates, and has no rivers.
+    /// The lakes of a chunk if its boxes happen to be solved, for a throwaway peek: never waits and never
+    /// generates.
     /// </summary>
     /// <param name="chunkX">Chunk column.</param>
     /// <param name="chunkZ">Chunk row.</param>
     /// <returns>The chunk's lakes, or dry where they are not known.</returns>
     public SettledWater Peek(int chunkX, int chunkZ) =>
-        TryAssemble(chunkX, chunkZ, 0, out SettledWater water)
-            ? new SettledWater(water.LakeTop, Array.Empty<RiverCell>(), water.GroundShift)
-            : SettledWater.Dry;
+        TryAssemble(chunkX, chunkZ, out SettledWater water) ? water : SettledWater.Dry;
 
-    /// <summary>Whether a column gets lake or river water. Solves its chunk's water.</summary>
+    /// <summary>Whether a column gets lake water. Solves its chunk's water.</summary>
     /// <param name="blockX">Column X.</param>
     /// <param name="blockZ">Column Z.</param>
-    /// <returns>True for a column under a lake or in a river's channel.</returns>
+    /// <returns>True for a column under a lake.</returns>
     public bool IsWater(int blockX, int blockZ)
     {
         int chunkX = FloorDiv(blockX, ChunkBlocks), chunkZ = FloorDiv(blockZ, ChunkBlocks);
@@ -266,18 +223,11 @@ public sealed partial class WorldWater : IDisposable
         TerrainTile tile = _provider.GetTileAt(blockX, blockZ);
         int index = tile.Index(blockX - tile.BlockX, blockZ - tile.BlockZ);
         int surface = tile.SurfaceY[index] + (water.GroundShift?[column] ?? 0);
-        if (tile.ElevationMeters[index] < 0f) return false;   // the sea, not a lake or river
+        if (tile.ElevationMeters[index] < 0f) return false;   // the sea, not a lake
         if (_valleys != null) surface = _provider.BuiltSurfaceY(surface, blockX, blockZ);
 
         int lake = water.LakeTop?[column] ?? 0;
-        if (lake >= _seaLevel && lake > surface) return true;
-
-        foreach (RiverCell cell in water.Rivers)
-        {
-            if (cell.Dry) continue;
-            if (cell.DistanceTo(blockX, blockZ) <= cell.Reach) return true;
-        }
-        return false;
+        return lake >= _seaLevel && lake > surface;
     }
 
     /// <summary>One line on the water's state, for <c>/tdiff status</c>.</summary>
@@ -287,10 +237,9 @@ public sealed partial class WorldWater : IDisposable
         long solved = Interlocked.Read(ref _boxesSolved);
         double solveSeconds = Interlocked.Read(ref _solveTicks) / (double)Stopwatch.Frequency;
         string text =
-            $"rivers {RiverMode.ToString().ToLowerInvariant()}; {_boxes.Count} boxes ready, {solved} solved " +
+            $"lakes: {_boxes.Count} boxes ready, {solved} solved " +
             $"({(solved > 0 ? 1000.0 * solveSeconds / solved : 0):0} ms each), {Interlocked.Read(ref _boxesDropped)} dropped; " +
             $"chunks waited {Interlocked.Read(ref _chunkWaitTicks) / (double)Stopwatch.Frequency:0.#} s in all";
-        if (_coarse != null) text += $"; {_coarse.TileCount} coarse squares read for the river order";
         return text;
     }
 
@@ -301,8 +250,8 @@ public sealed partial class WorldWater : IDisposable
     public void Dispose() => StopBackground();
 
     /// <summary>
-    /// A coarse order with no trunks anywhere: every box counts as sea by the coarse map. For worlds whose rivers
-    /// another mod supplies, or that have none.
+    /// A coarse order with no trunks anywhere: every box counts as sea by the coarse map, so the solver draws no
+    /// trunk river (this mod draws no rivers; other mods do).
     /// </summary>
     private sealed class NoTrunks : ICoarseOrder
     {

@@ -10,8 +10,7 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <see cref="StoredTerrainGate"/> can tell whether a chunk's water would run the model.
 ///
 /// It reaches much further than the chunk's own footprint (<see cref="TerrainFootprint"/>). A chunk's
-/// water is taken from the boxes it lies in (and, with rivers, those of the chunks within
-/// <see cref="RiverGeometry.HaloChunks"/>), and solving one box reads the fine terrain of every box
+/// water is taken from the boxes it lies in, and solving one box reads the fine terrain of every box
 /// within the water reach of it (<see cref="ValleyRivers.Reads"/>): with 512-block boxes and reach
 /// 3, about 1,800 blocks out.
 /// </summary>
@@ -23,7 +22,7 @@ public sealed partial class WorldWater
     /// </summary>
     public List<BlockRect> TerrainReadForChunk(int chunkX, int chunkZ)
     {
-        var solved = new HashSet<BoxCoord>(BoxesUnder(chunkX, chunkZ, ChunkHalo));
+        var solved = new HashSet<BoxCoord>(BoxesUnder(chunkX, chunkZ));
         return ReadRectangles(solved);
     }
 
@@ -35,26 +34,20 @@ public sealed partial class WorldWater
     /// </summary>
     /// <param name="bounds">A rectangle around the area, maximum exclusive.</param>
     /// <param name="solvedHere">Whether a box solved for some column of <paramref name="bounds"/>
-    /// belongs to the area; given the box's block rectangle grown by the river halo.</param>
+    /// belongs to the area; given the box's block rectangle.</param>
     public List<BlockRect> TerrainReadForArea(BlockRect bounds, Func<BlockRect, bool> solvedHere)
     {
-        int halo = ChunkHalo * ChunkBlocks;
-        (int i0, int j0) = _provider.CoarseCellOfBlock(bounds.MinX - halo, bounds.MinZ - halo);
-        (int i1, int j1) = _provider.CoarseCellOfBlock(bounds.MaxX - 1 + halo, bounds.MaxZ - 1 + halo);
+        (int i0, int j0) = _provider.CoarseCellOfBlock(bounds.MinX, bounds.MinZ);
+        (int i1, int j1) = _provider.CoarseCellOfBlock(bounds.MaxX - 1, bounds.MaxZ - 1);
 
         var solved = new HashSet<BoxCoord>();
         for (int i = i0; i <= i1; i++)
         for (int j = j0; j <= j1; j++)
         {
-            BlockRect box = BoxRectangle(new BoxCoord(i, j));
-            if (solvedHere(new BlockRect(box.MinX - halo, box.MinZ - halo, box.MaxX + halo, box.MaxZ + halo)))
-                solved.Add(new BoxCoord(i, j));
+            if (solvedHere(BoxRectangle(new BoxCoord(i, j)))) solved.Add(new BoxCoord(i, j));
         }
         return ReadRectangles(solved);
     }
-
-    /// <summary>The chunks around a chunk whose river cells its water carries (see <see cref="Settle"/>).</summary>
-    private int ChunkHalo => HasRivers ? RiverGeometry.HaloChunks : 0;
 
     /// <summary>The rectangles <see cref="ReadInput"/> reads to solve each of <paramref name="solved"/>.</summary>
     private List<BlockRect> ReadRectangles(HashSet<BoxCoord> solved)

@@ -2,8 +2,7 @@
 
 A base model that reads rivers (`rivers-fp16` or `riveraware-fp16`, the world's **Base model**
 setting) makes its terrain around rivers it is given: valleys where they run, and their floors brought
-to the levels they flow at. This mod's own river routing is switched off (`Core/OwnRivers.cs`). Other
-mods now supply the rivers through a small API, the **river inputs**.
+to the levels they flow at. Other mods supply the rivers through a small API, the **river inputs**.
 
 Two are built in:
 

@@ -32,12 +32,12 @@ public sealed class PregenerationController
     /// <summary>The server API.</summary>
     private readonly ICoreServerAPI _api;
 
-    /// <summary>The world's current lakes and rivers, which a running job holds back for.</summary>
+    /// <summary>The world's current lakes, which a running job holds back for.</summary>
     private readonly Func<WorldWater> _water;
 
     /// <summary>Creates the controller for one server.</summary>
     /// <param name="api">The server API.</param>
-    /// <param name="water">Returns the world's current lakes and rivers, or null when it has none.</param>
+    /// <param name="water">Returns the world's current lakes, or null when it has none.</param>
     public PregenerationController(ICoreServerAPI api, Func<WorldWater> water)
     {
         _api = api;

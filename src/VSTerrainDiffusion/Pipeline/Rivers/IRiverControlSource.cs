@@ -1,9 +1,8 @@
 namespace VSTerrainDiffusion.Pipeline.Rivers;
 
 /// <summary>
-/// Where the pipeline's river-reading base model gets its rivers from when they are not routed by this
-/// mod itself (<see cref="Core.OwnRivers"/>): the drawing of the world's river input sources
-/// (<see cref="Api.RiverInputs"/>, drawn by <see cref="WorldGen.RiverInputDrawing"/>).
+/// Where the pipeline's river-reading base model gets its rivers from: the drawing of the world's river
+/// input sources (<see cref="Api.RiverInputs"/>, drawn by <see cref="WorldGen.RiverInputDrawing"/>).
 /// </summary>
 public interface IRiverControlSource
 {

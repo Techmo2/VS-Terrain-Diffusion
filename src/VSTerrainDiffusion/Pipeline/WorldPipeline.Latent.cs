@@ -8,8 +8,8 @@ namespace VSTerrainDiffusion.Pipeline;
 
 /// <summary>
 /// The latent stage: the base model's two flow-matching steps, conditioned on the coarse map, giving
-/// the decoder's latents. With river control both steps are steered along the draft's rivers
-/// (<see cref="WorldPipeline.RiverControlOn"/>), and the bare first step is a map of its own, the draft.
+/// the decoder's latents. With river control both steps are steered along the rivers other mods draw
+/// (<see cref="WorldPipeline.RiverControlOn"/>, <see cref="WorldPipeline.RiverInputs"/>).
 /// </summary>
 public sealed partial class WorldPipeline
 {
@@ -50,21 +50,6 @@ public sealed partial class WorldPipeline
             "step_latent_map_0", new int?[] { 6, null, null },
             (windowIndices, args) => LatentBatch(windowIndices, args[0], args[1], intermediateT, 5820, weights, steered),
             outWindow, new[] { initialLatent, _coarse }, new[] { outWindow, coarseWindow }, _latentBatchSize);
-    }
-
-    /// <summary>
-    /// Registers the draft's latents: the bare base model's first step, from the same noise as the
-    /// world's. It is the whole terrain the model would make unsteered, which the rivers are routed on.
-    /// </summary>
-    /// <returns>The draft's latent map.</returns>
-    private InfiniteTensor BuildDraftLatentStage()
-    {
-        float[] weights = LinearWeightWindow(LatentTileSize);
-        float initialT = InitialT;
-        return _tileStore.GetOrCreateBatched(
-            "draft_latent_map", new int?[] { 6, null, null },
-            (windowIndices, args) => LatentBatch(windowIndices, null, args[0], initialT, 5819, weights, steered: false),
-            LatentOutputWindow(), new[] { _coarse }, new[] { LatentCoarseWindow() }, _latentBatchSize);
     }
 
     /// <summary>Runs one base-model step over a batch of latent windows.</summary>
@@ -134,7 +119,7 @@ public sealed partial class WorldPipeline
         float[] predictionBatch;
         if (steered)
         {
-            // The rivers first: a new region routes the draft, which runs the models itself.
+            // The rivers first: drawing a new region may ask other mods for their rivers, which takes a while.
             (float[] control, float[] scale) = RiverControlBatch(windowIndices);
             InferencePreemption.ThrowIfPreempted();
             int c = s * _latentCompression;

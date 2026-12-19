@@ -73,13 +73,6 @@ public class DiffusionConfig
     /// </summary>
     public WorldGenConfig WorldGen { get; set; } = new();
 
-    /// <summary>
-    /// How rivers are carved by the control adapter along rivers routed on the model's own draft, in
-    /// worlds whose base model carves them (<see cref="Pipeline.BaseModelSpec.RiversFp16"/>). Like
-    /// <see cref="WorldGen"/> it changes what those worlds look like; see <see cref="RiverControlConfig"/>.
-    /// </summary>
-    public RiverControlConfig RiverControl { get; set; } = new();
-
     /// <summary>The loaded config, or defaults until <see cref="Load"/> runs.</summary>
     private static DiffusionConfig _instance;
 
@@ -158,7 +151,6 @@ public class DiffusionConfig
     private void Sanitize()
     {
         (WorldGen ??= new WorldGenConfig()).Sanitize();
-        (RiverControl ??= new RiverControlConfig()).Sanitize();
 
         if (DebugMapPort != 0 && (DebugMapPort < 1024 || DebugMapPort > 65535)) DebugMapPort = 0;
         DebugMapBindAddress = (DebugMapBindAddress ?? "127.0.0.1").Trim();

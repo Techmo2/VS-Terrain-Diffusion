@@ -90,7 +90,7 @@ internal sealed class RoutingSurface
     {
         _terrain = new CoarseRoutingTerrain(coarse, weightChannel, seed, nativeMetres, coarseCellPixels);
         _settings = settings;
-        _cellPixels = StreamRouting.HydroFactor(nativeMetres);
+        _cellPixels = CoarseRoutingTerrain.HydroFactor(nativeMetres);
     }
 
     /// <summary>What the surface is, for a river input source's identity: changing it moves the streams.</summary>
@@ -195,7 +195,7 @@ internal sealed class RoutingSurface
     {
         int side = RegionCells * _cellPixels;
         int i0 = regionRow * side, j0 = regionColumn * side;
-        float[] pixels = _terrain.Window(i0, j0, i0 + side, j0 + side).Elevation;
+        float[] pixels = _terrain.Window(i0, j0, i0 + side, j0 + side);
 
         var cells = new float[RegionCells * RegionCells];
         for (int row = 0; row < RegionCells; row++)

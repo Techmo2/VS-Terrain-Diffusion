@@ -10,15 +10,16 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 /// <list type="bullet">
 /// <item><see cref="Steered"/>: as exported, with the caller's control image and strength. The latent
 /// steps run here, steered along the rivers.</item>
-/// <item><see cref="Bare"/>: with the base model's signature, an empty control image and strength 0.
-/// The draft runs here.</item>
+/// <item><see cref="Bare"/>: with the base model's signature, an empty control image and strength 0:
+/// the base model. It fills the pipeline's base-model slot; a world that reads rivers steers both latent
+/// steps, so nothing runs it there now that this mod no longer routes rivers on an unsteered draft.</item>
 /// </list>
 /// At strength 0 the graph is the base model: the strength multiplies every residual the adapter adds
 /// to the base's skips and middle block (<c>skip + strength · residual</c>), so the base's own path is
 /// all that is left. A world with river control on therefore loads this graph in place of the base
 /// model and holds the base's weights once rather than twice (about 0.5 GB of VRAM at FP16).
 /// <para>
-/// Each view keeps its own counters, so the timings report the draft and the steered steps apart.
+/// Each view keeps its own counters, so the timings report the bare and the steered steps apart.
 /// The graph belongs to this object; the views' <see cref="IDisposable.Dispose"/> does nothing.
 /// </para>
 /// </summary>

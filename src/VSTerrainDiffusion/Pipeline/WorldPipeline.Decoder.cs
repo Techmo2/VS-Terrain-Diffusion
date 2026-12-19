@@ -13,7 +13,7 @@ public sealed partial class WorldPipeline
     /// <summary>
     /// Registers a residual map: 256-pixel windows at a stride of 192, one decoder step from a latent map.
     /// </summary>
-    /// <param name="latents">The latents it decodes: the world's, or with river control the draft's.</param>
+    /// <param name="latents">The latents it decodes.</param>
     /// <param name="id">The map's name in the tile cache.</param>
     /// <returns>The residual map.</returns>
     private InfiniteTensor BuildDecoderStage(InfiniteTensor latents, string id)

@@ -135,8 +135,7 @@ public static partial class ModelAssetManager
     };
 
     /// <summary>
-    /// The base model with the river control adapter (<see cref="BaseModelSpec.RiversFp16"/>,
-    /// <see cref="RiverControlConfig"/>), at half precision: terrain-diffusion's <c>onnx/export_controlled.py</c> of the released base and the
+    /// The base model with the river control adapter (<see cref="BaseModelSpec.RiversFp16"/>), at half precision: terrain-diffusion's <c>onnx/export_controlled.py</c> of the released base and the
     /// conditioning lab's 30 m adapter (run 4b, 2026-12-08). Inputs are the base's plus
     /// <c>control</c> [B, 6, 512, 512] (<see cref="Rivers.ControlImage"/>) and <c>control_scale</c>
     /// [B]; the output is the base's. Not published yet: the release URL is a placeholder, so the
@@ -214,10 +213,9 @@ public static partial class ModelAssetManager
     /// <summary>
     /// Which trained models these are, whatever precision they run at: the FP16 and INT8 files are
     /// exports of the same weights, so they are named by the FP32 originals. With a base model that
-    /// reads rivers, its file and what it reads are part of it (they change the terrain): this mod's
-    /// own routing and its settings while that is on (<see cref="OwnRivers"/>), else the world's river
+    /// reads rivers, its file and what it reads are part of it (they change the terrain): the world's river
     /// input sources and how each draws (<see cref="Api.RiverInputSet.Identity"/>), and the world's
-    /// strength either way; with the original
+    /// strength; with the original
     /// base at either precision it is what it always was, so existing tile databases stay valid.
     /// A quantization study graph, base or decoder, draws different terrain, so its file is part of it
     /// too; the other choices keep the identity they always had.
@@ -234,10 +232,8 @@ public static partial class ModelAssetManager
             if (!RiverControlEnabled) return models;
 
             float strength = InferenceSettings.Current.RiverControlStrength;
-            string rivers = OwnRivers.Enabled
-                ? DiffusionConfig.Instance.RiverControl.IdentityFor(InferenceSettings.Current.RiverRouting, strength)
-                : (Api.RiverInputs.World?.Identity ?? "inputs:none") +
-                  string.Create(CultureInfo.InvariantCulture, $":strength{strength:R}");
+            string rivers = (Api.RiverInputs.World?.Identity ?? "inputs:none") +
+                            string.Create(CultureInfo.InvariantCulture, $":strength{strength:R}");
             return $"{models}|{SelectedBaseAsset.Sha256}|{rivers}";
         }
     }

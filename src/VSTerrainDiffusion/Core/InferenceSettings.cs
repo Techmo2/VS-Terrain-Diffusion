@@ -83,15 +83,6 @@ public sealed class InferenceSettings
     public Pipeline.BaseModelSpec BaseSpec => Pipeline.BaseModelSpec.ByCode(BaseModel);
 
     /// <summary>
-    /// What the rivers base model's rivers are routed on: a <see cref="Pipeline.Rivers.RiverRouting"/>
-    /// code, the draft by default. Only worlds whose base model carves rivers read it.
-    /// </summary>
-    public string RiverControlRouting { get; private init; } = Pipeline.Rivers.RiverRouting.Default.Code;
-
-    /// <summary>The routing <see cref="RiverControlRouting"/> names.</summary>
-    public Pipeline.Rivers.RiverRouting RiverRouting => Pipeline.Rivers.RiverRouting.ByCode(RiverControlRouting);
-
-    /// <summary>
     /// How strongly the river control adapter steers (its <c>control_scale</c>): 0 is the bare base
     /// model, 1 the strength it was trained at and the conditioning lab's default. Stronger carves
     /// deeper than the levels ask and lifts the land between rivers: at 2, 77 m below the levels and
@@ -109,6 +100,12 @@ public sealed class InferenceSettings
     /// "fp16". Worlds made before the change still hold it, and it is carried over from there.
     /// </summary>
     private const string LegacyBasePrecision = "BasePrecision";
+
+    /// <summary>
+    /// The setting that chose what this mod's own rivers were routed on (the draft or the coarse map), before
+    /// its own rivers were moved out. Worlds made before then still hold it; it is read by nothing.
+    /// </summary>
+    private const string LegacyRiverControlRouting = "RiverControlRouting";
 
     /// <summary>Keep every generated terrain tile on disk; see <see cref="WorldGen.TerrainTileStore"/>.</summary>
     public bool TileDatabase { get; private init; } = true;
@@ -135,7 +132,7 @@ public sealed class InferenceSettings
     {
         nameof(InferenceDevice), nameof(ModelLoadMode), nameof(OffloadModels), nameof(GpuUtilizationPercent),
         nameof(CpuThreads), nameof(ValidateModelHashes), nameof(DownloadRuntime), nameof(DecoderPrecision), nameof(BaseModel),
-        LegacyBasePrecision, nameof(RiverControlRouting), nameof(RiverControlStrength), nameof(TileDatabase)
+        LegacyBasePrecision, LegacyRiverControlRouting, nameof(RiverControlStrength), nameof(TileDatabase)
     }.Select(Code);
 
     /// <summary>Backing field of <see cref="Current"/>.</summary>
@@ -171,7 +168,6 @@ public sealed class InferenceSettings
             DownloadRuntime = Read(world, nameof(DownloadRuntime), "true").ToBool(defaults.DownloadRuntime),
             DecoderPrecision = Normalize(Read(world, nameof(DecoderPrecision), defaults.DecoderPrecision)),
             BaseModel = Normalize(Read(world, nameof(BaseModel), defaults.BaseModel)),
-            RiverControlRouting = Normalize(Read(world, nameof(RiverControlRouting), defaults.RiverControlRouting)),
             RiverControlStrength = Math.Clamp(Read(world, nameof(RiverControlStrength), "100").ToInt(100), 0,
                                               (int)(MaxRiverControlStrength * 100)) / 100f,
             TileDatabase = Read(world, nameof(TileDatabase), "true").ToBool(defaults.TileDatabase),
@@ -183,13 +179,6 @@ public sealed class InferenceSettings
             throw DiffusionFailure.Fatal(api.Logger,
                 $"World setting {Code(nameof(ModelLoadMode))} is \"{settings.ModelLoadMode}\", which is not one of " +
                 $"{string.Join(", ", AllModelLoadModes)}. Change it with /worldconfig.");
-        }
-
-        if (Pipeline.Rivers.RiverRouting.TryByCode(settings.RiverControlRouting) == null)
-        {
-            throw DiffusionFailure.Fatal(api.Logger,
-                $"World setting {Code(nameof(RiverControlRouting))} is \"{settings.RiverControlRouting}\", which is not one of " +
-                $"{string.Join(", ", Pipeline.Rivers.RiverRouting.AllCodes)}. Change it with /worldconfig.");
         }
 
         if (Array.IndexOf(Pipeline.CoarseModelSpec.AllCodes, settings.ClimateModel) < 0)

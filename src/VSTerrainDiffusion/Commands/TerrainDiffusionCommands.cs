@@ -208,8 +208,6 @@ public sealed class TerrainDiffusionCommands
     /// </summary>
     private static string RiverInputsLine(InferenceSettings inference)
     {
-        if (OwnRivers.Enabled && inference.BaseSpec.CarvesRivers) return "this mod's own routing";
-
         IReadOnlyList<string> active = Api.RiverInputs.ActiveIds, registered = Api.RiverInputs.RegisteredIds;
         if (!inference.BaseSpec.CarvesRivers)
         {

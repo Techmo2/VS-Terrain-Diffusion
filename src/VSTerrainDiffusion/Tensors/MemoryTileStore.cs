@@ -238,7 +238,7 @@ public sealed class MemoryTileStore
     /// </summary>
     /// <remarks>
     /// Only the windows under the slice are pinned, not the whole tensor. A large tensor read a part
-    /// at a time - the river draft, a block at a time - would otherwise pin every window it ever
+    /// at a time - a block at a time, say - would otherwise pin every window it ever
     /// cached, and once those outgrew the budget every other window would be evicted straight after
     /// each read and recomputed by the next, the coarse map's hundreds of times over.
     /// </remarks>

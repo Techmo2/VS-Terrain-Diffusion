@@ -8,10 +8,8 @@ namespace VSTerrainDiffusion.Pipeline;
 /// is most of the work in a tile. Each choice is a set of weights at one precision:
 /// <list type="bullet">
 /// <item><b>original</b>: the released 30 m base, at FP32 or FP16;</item>
-/// <item><b>rivers</b>: the released base with the river control adapter attached
-/// (<see cref="Core.RiverControlConfig"/>), which carves the rivers it is given: other mods' (river input
-/// sources, <see cref="Api.RiverInputs"/>), or while <see cref="Core.OwnRivers"/> is on, the rivers this
-/// mod routes on the model's own draft.
+/// <item><b>rivers</b>: the released base with the river control adapter attached, which carves the
+/// rivers other mods draw for it (river input sources, <see cref="Api.RiverInputs"/>).
 /// It is the original base as well, run with its adapter switched off
 /// (<see cref="Rivers.RiverModel"/>), so a world set to it loads no other base model.</item>
 /// <item><b>riveraware</b>: the released base taught to read the rivers itself, with no adapter
@@ -58,12 +56,10 @@ public sealed class BaseModelSpec
     public static readonly BaseModelSpec OriginalModelOpt10m = new("original-modelopt-10m", "modelopt-10m", carvesRivers: false);
 
     /// <summary>
-    /// What a new world is made with, as <c>worldconfig.json</c>'s default: the rivers model, or the
-    /// original FP16 base while this mod's own rivers are switched off (<see cref="Core.OwnRivers"/>). A
-    /// river model then reads other mods' rivers (<see cref="Api.RiverInputs"/>), which a world opts into
-    /// by choosing one.
+    /// What a new world is made with, as <c>worldconfig.json</c>'s default: the original FP16 base. A river
+    /// model reads other mods' rivers (<see cref="Api.RiverInputs"/>), which a world opts into by choosing one.
     /// </summary>
-    public static BaseModelSpec NewWorldDefault => Core.OwnRivers.Enabled ? RiversFp16 : OriginalFp16;
+    public static BaseModelSpec NewWorldDefault => OriginalFp16;
 
     /// <summary>Every model, in the order the Customize screen lists them.</summary>
     private static readonly BaseModelSpec[] All =

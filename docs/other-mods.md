@@ -41,7 +41,7 @@ one that is in neither.
 ## Algernon's Watersheds
 
 Watersheds replaces terrain generation, so this mod gives it the model's heights instead of generating
-terrain itself. Streams come from Watersheds, and this mod's lakes and rivers are turned off. The first
+terrain itself. Streams and lakes come from Watersheds, and this mod's lakes are turned off. The first
 load of a new world takes a few minutes while Watersheds surveys the area around spawn.
 
 With a base model that reads rivers, Watersheds' streams are drawn for the model, which makes their

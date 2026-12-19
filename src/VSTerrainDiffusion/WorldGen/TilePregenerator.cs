@@ -107,7 +107,7 @@ public sealed class TilePregenerator : IDisposable
     /// <param name="logger">The server log.</param>
     /// <param name="area">The area whose chunks the tiles cover.</param>
     /// <param name="regionSize">The world's map region size in blocks, 512 in Vintage Story.</param>
-    /// <param name="water">The world's lakes and rivers, whose reads are stored too, or null.</param>
+    /// <param name="water">The world's lakes, whose reads are stored too, or null.</param>
     public TilePregenerator(TerrainDiffusionProvider provider, ILogger logger, PregenArea area, int regionSize,
                             WorldWater water)
     {
@@ -128,7 +128,7 @@ public sealed class TilePregenerator : IDisposable
     /// <summary>
     /// Every tile that finishing a chunk within the area can read (<see cref="TerrainFootprint"/>):
     /// the map regions within reach of it, neighbouring columns included, and their margins - 800 to
-    /// 1,300 blocks past the edge. With lakes and rivers, also every tile their solver reads for those
+    /// 1,300 blocks past the edge. With lakes, also every tile their solver reads for those
     /// columns (<see cref="WorldWater.TerrainReadForArea"/>), about 1,800 blocks past the edge at
     /// water reach 3. Nearest first in the area's own terms
     /// (<see cref="PregenArea.Rank"/>), so that a job stopped part way leaves a solid, smaller copy of

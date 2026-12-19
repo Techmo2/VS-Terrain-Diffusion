@@ -57,20 +57,11 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>The chunk column generator that writes the terrain.</summary>
     private GenDiffusionTerra _generator;
 
-    /// <summary>Lakes and rivers, or null when the world does not fill water or Watersheds does.</summary>
+    /// <summary>Lakes, or null when the world does not fill water or Watersheds does.</summary>
     private WorldWater _water;
 
     /// <summary>The surface pass: bare rock on steep ground, permanent ice where it never thaws.</summary>
     private DiffusionSurface _surface;
-
-    /// <summary>River beds, point bars and bank plants (water version 5 and later); null without them.</summary>
-    private RiverBanks _riverBanks;
-
-    /// <summary>Currents and boulders in river water (water version 5 and later); null without them.</summary>
-    private RiverWaterPass _riverWater;
-
-    /// <summary>The world generation block accessor, set when the generator threads start.</summary>
-    private IBlockAccessor _worldgenBlocks;
 
     /// <summary>The live debug map, when its port is configured.</summary>
     private DebugMapServer _debugMap;
@@ -109,7 +100,7 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>The world's terrain, or null when the mod is not generating this world.</summary>
     internal TerrainDiffusionProvider Provider => _provider;
 
-    /// <summary>The world's lakes and rivers, or null when it has none.</summary>
+    /// <summary>The world's lakes, or null when it has none.</summary>
     internal WorldWater Water => _water;
 
     /// <summary>The debug map server, or null when it is off.</summary>
@@ -187,8 +178,6 @@ public class TerrainDiffusionModSystem : ModSystem
 
         // After GenBlockLayers, which is registered on the same pass at execute order 0.4.
         api.Event.ChunkColumnGeneration(OnSurfacePass, EnumWorldGenPass.TerrainFeatures, "standard");
-        api.Event.ChunkColumnGeneration(OnVegetationPass, EnumWorldGenPass.Vegetation, "standard");
-        api.Event.GetWorldgenBlockAccessor(provider => _worldgenBlocks = provider.GetBlockAccessor(true));
 
         api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, _spawn.ApplyPending);
         api.Event.ServerRunPhase(EnumServerRunPhase.Shutdown, OnShutdown);
@@ -286,8 +275,6 @@ public class TerrainDiffusionModSystem : ModSystem
         _water = CreateWater();
         _generator = new GenDiffusionTerra(_api, _provider, _settings, _water);
         _surface = new DiffusionSurface(_api, _provider);
-        _riverWater = _water != null ? new RiverWaterPass(_api) : null;
-        _riverBanks = _water != null && _water.RiverMode != RiverMode.Off ? new RiverBanks(_api, () => _worldgenBlocks) : null;
 
         _terrainHandler.Install(OnTerrainPass);
         _forestLayer = _shrubLayer = null;
@@ -352,7 +339,6 @@ public class TerrainDiffusionModSystem : ModSystem
     /// </summary>
     private void SetUpRivers()
     {
-        if (!OwnRivers.Enabled) _api.Logger.Notification("[{0}] " + OwnRivers.OffNotice, DiffusionPaths.ModId);
         if (!RiversCompat.IsPresent(_api)) return;
 
         if (WatershedsCompat.IsPresent(_api))
@@ -422,8 +408,6 @@ public class TerrainDiffusionModSystem : ModSystem
         StoredTerrainGate.Install(_api, _provider, () => _water);
         StoryTeleportCompat.Install(_api, _provider);
         DryShallowsCompat.Install(_settings.DryShallowsFill, _api.Logger);
-        if (_water != null && _water.RiverMode != RiverMode.Off)
-            SlowWaterPlants.Install(_api.World, _api.Logger);
         if (!_settings.DryShallowsFill)
         {
             _api.Logger.Notification("[{0}] Vanilla's filling of dry-climate shallows is off: the model's water stays water.",
@@ -604,13 +588,13 @@ public class TerrainDiffusionModSystem : ModSystem
     }
 
     /// <summary>
-    /// Lakes and rivers for this world, or null when it has them off or another mod fills the terrain.
+    /// Lakes for this world, or null when it has them off or another mod fills the terrain.
     /// </summary>
     private WorldWater CreateWater()
     {
         if (!_settings.WaterFill)
         {
-            _api.Logger.Notification("[{0}] Lakes and rivers are off for this world: depressions above sea level stay dry.",
+            _api.Logger.Notification("[{0}] Lakes are off for this world: depressions above sea level stay dry.",
                 DiffusionPaths.ModId);
             return null;
         }
@@ -636,20 +620,10 @@ public class TerrainDiffusionModSystem : ModSystem
         {
             _api.Logger.Warning(
                 "[{0}] This world's water was made with water version {1}, and this version of the mod makes version {2}: " +
-                "lakes and rivers may not meet at the edge of the explored ground.",
+                "lakes may not meet at the edge of the explored ground.",
                 DiffusionPaths.ModId, _settings.WaterVersion, WorldValuePins.CurrentWaterVersion);
         }
 
-        // Two river networks would cross each other: with Rivers installed it keeps its own. And none of
-        // ours at all while they are switched off (OwnRivers).
-        bool rivers = OwnRivers.Enabled && !RiversCompat.IsPresent(_api);
-        if (!rivers && _settings.RiverMode != RiverMode.Off)
-        {
-            _api.Logger.Notification(OwnRivers.Enabled
-                ? "[{0}] Rivers is installed, so this mod adds lakes but no rivers of its own."
-                : "[{0}] This mod's own rivers are switched off in this build, so it adds lakes only.",
-                DiffusionPaths.ModId);
-        }
         if (WorldWater.UsesRiverValleys)
         {
             _api.Logger.Notification("[{0}] Lakes are worked out on Rivers' valleys and drain into its rivers.",
@@ -657,7 +631,7 @@ public class TerrainDiffusionModSystem : ModSystem
         }
 
         // Nobody online means nobody needs anything kept.
-        var water = new WorldWater(_provider, _settings, (uint)_api.WorldManager.Seed, rivers,
+        var water = new WorldWater(_provider, _settings, (uint)_api.WorldManager.Seed,
             (x, z) => PlayerProximity.NearestPlayerDistance(_api?.World, x, z), _api.Logger);
         LogWater(water);
         return water;
@@ -667,18 +641,10 @@ public class TerrainDiffusionModSystem : ModSystem
     private void LogWater(WorldWater water)
     {
         ValleyRiverSettings solver = water.Solver;
-        double cellKm2 = _settings.MetersPerBlock * (double)_settings.MetersPerBlock / 1e6;
-        string rivers = water.RiverMode == RiverMode.Off
-            ? "no rivers"
-            : string.Format(CultureInfo.InvariantCulture,
-                "rivers {0}: valley streams from {1:0.#} km² of local drainage, trunk rivers from {2:0} km² " +
-                "following the coarse model's drainage to the sea, width x{3:0.#}",
-                water.RiverMode.ToString().ToLowerInvariant(), solver.StreamCells * cellKm2,
-                WorldWater.TrunkAreaKm2, _settings.RiverWidth);
         _api.Logger.Notification(
-            "[{0}] Lakes and rivers: worked out box by box ({1} blocks a side, reading {2} box(es) out); {3}; " +
-            "{4} m per cell, water version {5}.",
-            DiffusionPaths.ModId, solver.Size, solver.Reach, rivers, _settings.MetersPerBlock, _settings.WaterVersion);
+            "[{0}] Lakes: worked out box by box ({1} blocks a side, reading {2} box(es) out); " +
+            "{3} m per cell, water version {4}.",
+            DiffusionPaths.ModId, solver.Size, solver.Reach, _settings.MetersPerBlock, _settings.WaterVersion);
     }
 
     /// <summary>
@@ -735,36 +701,17 @@ public class TerrainDiffusionModSystem : ModSystem
         }
     }
 
-    /// <summary>The TerrainFeatures-pass surface shaping (bare rock, glacier ice, river beds and banks), stopping the game if it fails.</summary>
+    /// <summary>The TerrainFeatures-pass surface shaping (bare rock, talus, glacier ice), stopping the game if it fails.</summary>
     private void OnSurfacePass(IChunkColumnGenerateRequest request)
     {
         try
         {
             if (_surface is { Enabled: true }) _surface.OnChunkColumnGeneration(request);
-            // After vanilla's block layers, which would bury moving water and boulders in soil.
-            _riverWater?.OnSurfacePass(request);
-            // After the bare-rock scour, which would strip the sand and gravel off a steep bank.
-            _riverBanks?.OnSurfacePass(request);
         }
         catch (Exception e)
         {
             throw DiffusionFailure.Fatal(_api.Logger,
                 $"The surface pass failed for chunk ({request.ChunkX}, {request.ChunkZ}).", e);
-        }
-    }
-
-    /// <summary>The Vegetation-pass bank plants along slow river water, stopping the game if it fails.</summary>
-    private void OnVegetationPass(IChunkColumnGenerateRequest request)
-    {
-        if (_riverBanks == null) return;
-        try
-        {
-            _riverBanks.OnVegetationPass(request);
-        }
-        catch (Exception e)
-        {
-            throw DiffusionFailure.Fatal(_api.Logger,
-                $"The river bank plants failed for chunk ({request.ChunkX}, {request.ChunkZ}).", e);
         }
     }
 
@@ -819,7 +766,6 @@ public class TerrainDiffusionModSystem : ModSystem
             TerrainSamplerCompat.Uninstall();
             StoryTeleportCompat.Uninstall();
             DryShallowsCompat.Uninstall();
-            SlowWaterPlants.Uninstall();
             TreeHeightFrame.Uninstall();
             SurfaceClimateCompat.Uninstall();
             ClimateScale.Uninstall();

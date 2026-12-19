@@ -4,8 +4,8 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 
 /// <summary>
 /// The control adapter's condition image: a port of terrain-diffusion's
-/// <c>data/control_channels.encode_maps</c> for what <see cref="StreamField"/> gives, kept to give the
-/// same floats bit for bit.
+/// <c>data/control_channels.encode_maps</c> for the rivers drawn by the world's river input sources
+/// (<see cref="IRiverControlSource"/>), kept to give the same floats bit for bit.
 ///
 /// Each condition is encoded as its value times its mask, plus the mask, so "drawn as nothing" (mask
 /// 1, value 0: no stream here) is distinct from "not drawn" (mask 0). Channels, in order:

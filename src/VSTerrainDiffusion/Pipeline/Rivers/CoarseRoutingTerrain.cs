@@ -6,8 +6,8 @@ using static VSTerrainDiffusion.Core.IntMath;
 namespace VSTerrainDiffusion.Pipeline.Rivers;
 
 /// <summary>
-/// What <see cref="RiverRouting.CoarseMap"/> routes: the coarse map, made rough enough to drain like
-/// terrain. A port of terrain-diffusion's <c>inference/stream_field.py</c> (<c>CoarseElevation</c>),
+/// The ground Watersheds' streams are routed over (<see cref="WorldGen.RoutingSurface"/>): the coarse map,
+/// made rough enough to drain like terrain. A port of terrain-diffusion's <c>inference/stream_field.py</c> (<c>CoarseElevation</c>),
 /// computed the same way, to rounding.
 ///
 /// <b>Why rough.</b> The coarse map holds, per 7.7 km cell, the mean elevation and its fifth
@@ -27,8 +27,7 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 /// octave, twice that for each next), each interpolated by a cubic B-spline, with amplitudes rising
 /// as wavelength^<see cref="Hurst"/> (fractional Brownian terrain), scaled to unit variance in all.</item>
 /// </list>
-/// The sea is where the interpolated mean is below 0 m, before the noise. Each routing cell's value
-/// is given to all its native pixels, as the lab does.
+/// Each routing cell's value is given to all its native pixels, as the lab does.
 ///
 /// <b>Hurst 0.5</b> (lab, 2026-12-05, seed 7): at 0.8 the fine octaves are too weak, and rivers run
 /// in long straight lines down the coarse slopes; at 0.3 the surface is pitted and rivers zigzag; 0.5
@@ -36,8 +35,7 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 ///
 /// The surface at a pixel depends slightly (by 0.268 per coarse cell, through the splines'
 /// prefilters) on the window asked for, exactly as in the lab, so a window is always read with the
-/// lab's margins: 2 coarse cells, and 1 lattice point before and 3 after. Regions of
-/// <see cref="StreamField"/> keep only pixels at least a halo inside the window they routed.
+/// lab's margins: 2 coarse cells, and 1 lattice point before and 3 after.
 /// </summary>
 public sealed class CoarseRoutingTerrain
 {
@@ -49,6 +47,17 @@ public sealed class CoarseRoutingTerrain
 
     /// <summary>The least noise, metres, so flat cells still drain in networks.</summary>
     public const double MinSigmaMetres = 5.0;
+
+    /// <summary>
+    /// The routing grid's cell, metres: Hydrography90m's 3 arc-seconds (MERIT Hydro's nominal 90 m), the grid
+    /// the river models learned their rivers on.
+    /// </summary>
+    public const double HydroCellM = 90.0;
+
+    /// <summary>Native pixels per routing cell: 3 at 30 m, 1 at 90 m.</summary>
+    /// <param name="nativeM">The world's native pixel size, metres.</param>
+    public static int HydroFactor(double nativeM) =>
+        Math.Max(1, (int)Math.Round(HydroCellM / nativeM, MidpointRounding.ToEven));
 
     /// <summary>Octaves of noise, from 4 routing cells (360 m at 30 m) to 32 times that.</summary>
     public const int Octaves = 6;
@@ -68,7 +77,7 @@ public sealed class CoarseRoutingTerrain
     /// <summary>Tile side of the noise lattice's seeding.</summary>
     private const int LatticeTile = 64;
 
-    /// <summary>These settings, for the tile database's fingerprint (<see cref="RiverRouting.Identity"/>).</summary>
+    /// <summary>These settings, for the tile database's fingerprint (through <see cref="WorldGen.RoutingSurface"/>).</summary>
     public static string Identity => string.Create(CultureInfo.InvariantCulture,
         $"coarse(rough{Roughness:R},H{Hurst:R},sigma{MinSigmaMetres:R},octaves{Octaves},seed+{SeedOffset})");
 
@@ -108,7 +117,7 @@ public sealed class CoarseRoutingTerrain
         _coarse = coarse;
         _weightChannel = weightChannel;
         _seed = seed;
-        _f = StreamRouting.HydroFactor(nativeM);
+        _f = HydroFactor(nativeM);
         _coarseCell = coarseCellPixels;
 
         _amplitudes = new double[Octaves];
@@ -122,11 +131,8 @@ public sealed class CoarseRoutingTerrain
         for (int k = 0; k < Octaves; k++) _amplitudes[k] /= norm;
     }
 
-    /// <summary>
-    /// The surface over native pixels [i0, i1) x [j0, j1): its elevation, metres, and the sea, both
-    /// row-major (<see cref="StreamField.TerrainSource"/>).
-    /// </summary>
-    public StreamField.Terrain Window(int i0, int j0, int i1, int j1)
+    /// <summary>The surface's elevation over native pixels [i0, i1) x [j0, j1), metres, row-major.</summary>
+    public float[] Window(int i0, int j0, int i1, int j1)
     {
         int f = _f, c = _coarseCell;
         int rows = CeilDiv(i1 - i0, f), cols = CeilDiv(j1 - j0, f);
@@ -146,7 +152,6 @@ public sealed class CoarseRoutingTerrain
         // Back on the native grid, each routing cell's value over its f x f pixels.
         int h = i1 - i0, w = j1 - j0;
         var elevation = new float[h * w];
-        var sea = new bool[h * w];
         var cellElevation = new float[rows * cols];
         for (int k = 0; k < cellElevation.Length; k++)
         {
@@ -158,12 +163,10 @@ public sealed class CoarseRoutingTerrain
             int cellRow = y / f * cols;
             for (int x = 0; x < w; x++)
             {
-                int cell = cellRow + x / f;
-                elevation[y * w + x] = cellElevation[cell];
-                sea[y * w + x] = smooth[cell] < 0.0;
+                elevation[y * w + x] = cellElevation[cellRow + x / f];
             }
         }
-        return new StreamField.Terrain(elevation, sea);
+        return elevation;
     }
 
     /// <summary>

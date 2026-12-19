@@ -121,7 +121,7 @@ public sealed partial class WorldPipeline
     /// padded by the smoothing's reach and cropped, so a pixel's value hardly depends on the window
     /// (the edge extrapolation still reaches it, with a weight of about 0.002).
     /// </summary>
-    /// <param name="residualMap">The residual map: the world's, or with river control the draft's.</param>
+    /// <param name="residualMap">The residual map.</param>
     /// <param name="latentMap">The latent map it was decoded from.</param>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>

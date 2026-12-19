@@ -77,108 +77,22 @@ public sealed partial class DiffusionWorldSettings
     public bool DryShallowsFill { get; private set; }
 
     /// <summary>
-    /// Whether the world gets lakes and rivers (see <c>WorldGen.WorldWater</c>). World setting
+    /// Whether the world gets lakes (see <c>WorldGen.WorldWater</c>). World setting
     /// <c>terraindiffusionWaterFill</c>, pinned when a world is created: on for new worlds, off for
-    /// worlds made before lakes. Not part of the tiles, like every water setting below.
+    /// worlds made before lakes. Not part of the tiles, like every water setting below. Worlds from when
+    /// this mod drew rivers of its own still carry their river settings (mode, width, meanders, basins); they
+    /// are read by nothing.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
     public bool WaterFill { get; private set; }
 
     /// <summary>
-    /// Share of the river horizon a river section had to drain to be cut (<c>terraindiffusionRiverTrim</c>,
-    /// percent). Read for worlds that carry it; water version 7 draws every valley stream of the river mode's
-    /// size and does not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverTrim { get; private set; } = 0.3f;
-
-    /// <summary>
-    /// The reference drainage area, km², of the earlier water (<c>terraindiffusionRiverHorizon</c>). Read for
-    /// worlds that carry it; water version 7 fixes where trunk rivers start
-    /// (<see cref="WorldGen.WorldWater.TrunkAreaKm2"/>) and does not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverHorizonKm2 { get; private set; } = 128f;
-
-    /// <summary>
-    /// How far up its main stem each river was traced when rivers were pruned
-    /// (<c>terraindiffusionRiverReach</c>, tenths of a percent). Read for worlds that carry it; water version 7
-    /// does not prune and does not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverReach { get; private set; } = 0.01f;
-
-    /// <summary>
-    /// Share of the flow a tributary had to bring to be kept when rivers were pruned
-    /// (<c>terraindiffusionRiverTributaries</c>, percent). Read for worlds that carry it; water version 7 does
-    /// not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverTributaryShare { get; private set; } = 0.25f;
-
-    /// <summary>Which rivers are cut into the land (<c>terraindiffusionRiverMode</c>).</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public RiverMode RiverMode { get; private set; } = RiverMode.Trunk;
-
-    /// <summary>
-    /// Multiplies every river's physical width and depth (<c>terraindiffusionRiverWidth</c>, in percent).
-    /// At 1 a river is its real width in blocks from water version 4, and its width at the terrain's scale before.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverWidth { get; private set; } = 20f;
-
-    /// <summary>
     /// How many boxes out the water of a box is worked out from (<c>terraindiffusionWaterReach</c>, 1 to 3;
     /// <see cref="TerrainDiffusion.Water.Valleys.ValleyRiverSettings.Reach"/>). 1 reads the box and its four
-    /// neighbours; 2 also theirs, so a box chooses its trunk's exit with the next box's way on in view; 3 one ring
-    /// more, so lakes on the seams along a trunk's way are crossed rather than cut. Each step costs more time and
-    /// terrain per box.
+    /// neighbours; 2 also theirs; 3 one ring more. Each step costs more time and terrain per box.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
     public int WaterReach { get; private set; } = 3;
-
-    /// <summary>
-    /// The deepest a closed basin's lake is filled above its floor, metres (<c>terraindiffusionBasinLakeDepth</c>);
-    /// a trunk leaving the basin is cut through the rest of its rim (<see cref="WorldGen.CoarseOrder"/>).
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float BasinLakeDepthMetres { get; private set; } = 25f;
-
-    /// <summary>
-    /// The deepest a trunk is cut through a closed basin's rim, metres (<c>terraindiffusionBasinCanyonDepth</c>):
-    /// a basin whose rim stands higher above its lake than this fills deeper instead
-    /// (<see cref="WorldGen.CoarseOrder"/>).
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float BasinCanyonDepthMetres { get; private set; } = 100f;
-
-    /// <summary>Path length over straight distance of a river on a wide plain; 1 is straight.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderSinuosity { get; private set; } = 1.9f;
-
-    /// <summary>About the distance between successive bends, metres.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderWavelengthMeters { get; private set; } = 600f;
-
-    /// <summary>Gradient at which the meander strength halves.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderSlope { get; private set; } = 0.015f;
-
-    /// <summary>Local relief, metres, at which the meander strength halves.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderReliefMeters { get; private set; } = 4f;
-
-    /// <summary>Distance, metres, over which relief holds a river in.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderConfinementMeters { get; private set; } = 240f;
-
-    /// <summary>Relief, as a multiple of <see cref="MeanderReliefMeters"/>, above which rivers run straight downhill.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderFreeRelief { get; private set; } = 2f;
-
-    /// <summary>Threads working out the water; 0 is automatic. Never changes the world.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public int WaterThreads { get; private set; }
 
     /// <summary>The water library version this world's water is made with (<c>terraindiffusionWaterVersion</c>).</summary>
     [Newtonsoft.Json.JsonIgnore]
@@ -306,33 +220,8 @@ public sealed partial class DiffusionWorldSettings
             // Pinned when the world was created (WorldValuePins.Pin); a world from
             // before lakes reads off, as it was generated.
             WaterFill = ReadWorldConfig(worldConfig, "terraindiffusionWaterFill", "false").ToBool(false),
-            // Pinned like WaterFill; the defaults equal worldconfig.json's. Integer sliders in fixed units.
-            RiverTrim = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverTrim", "15").ToInt(15), 0, 100) / 100f,
-            RiverHorizonKm2 = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverHorizon", "128").ToInt(128), 8, 1024),
-            RiverReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverReach", "10").ToInt(10), 0, 1000) / 1000f,
-            RiverTributaryShare = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionRiverTributaries", "25").ToInt(25), 0, 100) / 100f,
-            RiverMode = ParseRiverMode(ReadWorldConfig(worldConfig, "terraindiffusionRiverMode", "trunk")),
-            RiverWidth = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionRiverWidth", "2000").ToInt(2000), 100, 4000) / 100f,
+            // Pinned like WaterFill; the default equals worldconfig.json's.
             WaterReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterReach", "3").ToInt(3), 1, 3),
-            BasinLakeDepthMetres = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionBasinLakeDepth", "25").ToInt(25), 0, 200),
-            BasinCanyonDepthMetres = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionBasinCanyonDepth", "100").ToInt(100), 0, 1000),
-            MeanderSinuosity = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderSinuosity", "190").ToInt(190), 100, 300) / 100f,
-            MeanderWavelengthMeters = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderWavelength", "600").ToInt(600), 100, 3000),
-            MeanderSlope = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderSlope", "150").ToInt(150), 10, 1000) / 10000f,
-            MeanderReliefMeters = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderRelief", "40").ToInt(40), 5, 500) / 10f,
-            MeanderConfinementMeters = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderConfinement", "240").ToInt(240), 30, 1500),
-            MeanderFreeRelief = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderFreeRelief", "20").ToInt(20), 5, 100) / 10f,
-            WaterThreads = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterThreads", "0").ToInt(0), 0, 64),
             WaterVersion = ReadWorldConfig(worldConfig, "terraindiffusionWaterVersion", "1").ToInt(1),
             AltitudeCooling = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionAltitudeCooling", "100").ToInt(100) / 100f, 0.1f, 5f),
@@ -454,17 +343,6 @@ public sealed partial class DiffusionWorldSettings
     {
         "off" or "false" or "vanilla" => WorldGen.DiffusionClimateMode.Off,
         _ => WorldGen.DiffusionClimateMode.Full
-    };
-
-    /// <summary>
-    /// A <c>terraindiffusionRiverMode</c> value; anything unrecognised means <see cref="RiverMode.Trunk"/>.
-    /// </summary>
-    private static RiverMode ParseRiverMode(string value) => value switch
-    {
-        "off" => RiverMode.Off,
-        "creek" => RiverMode.Creek,
-        "river" => RiverMode.River,
-        _ => RiverMode.Trunk
     };
 
     /// <summary>Human-readable summary for the log and the /terraindiffusion command.</summary>
