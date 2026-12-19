@@ -155,6 +155,10 @@ public class TerrainDiffusionModSystem : ModSystem
                 "into it.", DiffusionPaths.ModId);
         }
 
+        // Before Watersheds opens its databases in its StartServerSide, so every connection gets a cache
+        // of its own. See WatershedsContention.
+        if (api.Side == EnumAppSide.Server) WatershedsContention.Install(api);
+
         DiffusionConfig.Load(api);
         InferenceThrottle.UtilizationPercent = InferenceSettings.Load((ICoreServerAPI)api).GpuUtilizationPercent;
         WorldValuePins.Pin((ICoreServerAPI)api);
@@ -762,6 +766,7 @@ public class TerrainDiffusionModSystem : ModSystem
         {
             water?.Dispose();
             WatershedsCompat.Uninstall();
+            WatershedsContention.Uninstall();
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
             StoryTeleportCompat.Uninstall();

@@ -57,8 +57,10 @@ public sealed class DiffusionClimateMapLayer : DiffusionMapLayer
     public override int[] GenLayer(int xCoord, int zCoord, int sizeX, int sizeZ)
     {
         // The vanilla layer still supplies the geologic activity byte, which honours the world's
-        // geologicActivity setting and has nothing to do with climate.
-        int[] baseline = _baseline.GenLayer(xCoord, zCoord, sizeX, sizeZ);
+        // geologicActivity setting and has nothing to do with climate. It is locked here, briefly, as
+        // vanilla locks its layers, because callers do not lock this one (DiffusionMapLayer).
+        int[] baseline;
+        lock (_baseline) baseline = _baseline.GenLayer(xCoord, zCoord, sizeX, sizeZ);
         int[] model = base.GenLayer(xCoord, zCoord, sizeX, sizeZ);
 
         for (int i = 0; i < model.Length; i++) model[i] |= baseline[i] & 0xFF;

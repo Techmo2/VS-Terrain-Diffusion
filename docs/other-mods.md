@@ -49,6 +49,20 @@ valleys. Watersheds then routes over a roughened coarse map instead of the finis
 streams' beds are cut into the model's ground at build. Start a new world for this: an existing one
 keeps the streams it already routed. See [River inputs](river-inputs.md#watersheds).
 
+Two changes keep Watersheds from stalling chunk generation (found 2026-12-19, when it stopped for
+minutes with the CPU and GPU idle):
+
+- **Its databases open with private caches.** Watersheds opens its SQLite databases in shared-cache
+  mode, where connections lock whole tables against each other and a conflict costs at least 150 ms
+  (the game's SQLite library sleeps that long before retrying, for up to 30 s). With a dozen threads,
+  its threads spent most of their time asleep. With private caches its WAL databases let readers
+  run beside the writer, and writers wait in SQLite's own busy handler.
+- **This mod's map layers are not locked.** Watersheds locks a map layer while it builds a region's
+  map from it: the chunk thread does this, and so do Fast Map's pages, through Terrain Sampler. This
+  mod's climate, forest and ocean layers read model tiles, so a far-away Fast Map page could hold a
+  layer's lock while a tile was made for it, and the chunk thread waited behind it. These layers are
+  thread safe, so Watersheds no longer locks them; vanilla's layers are locked as before.
+
 ## Terrain API
 
 Any mod can ask the model about the world it is generating: where the sea is and the nearest shore,
