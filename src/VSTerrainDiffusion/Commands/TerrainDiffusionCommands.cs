@@ -174,6 +174,7 @@ public sealed class TerrainDiffusionCommands
             $"Translocator search: {TranslocatorSearchCompat.Describe()}",
             $"Stored terrain only: {StoredTerrainGate.Describe()}",
             $"Tiles dropped for closer work: {provider.PreemptionCount}",
+            $"Tiles that stepped aside while their rivers were drawn: {provider.StepAsideCount}",
             $"Device limit: {InferenceThrottle.Describe()}",
             $"Settings screen: {(ConfigLibCompat.IsPresent(_api) ? "ConfigLib" : "not installed")}",
             $"Debug map: {(debugMap?.IsRunning == true ? debugMap.Url : "off")}",

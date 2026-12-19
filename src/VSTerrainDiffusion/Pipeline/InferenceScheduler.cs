@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace VSTerrainDiffusion.Pipeline;
 
@@ -16,6 +17,12 @@ namespace VSTerrainDiffusion.Pipeline;
 /// when something much closer turns up. Abandoning is safe - a window is only cached once it is
 /// complete - but it is never free, so it takes a wide margin to trigger and a tile that has been
 /// pushed aside a few times is left alone to finish.
+///
+/// <para>A tile can also step aside of its own accord, when it needs work done away from the device before
+/// it can start - the rivers it is steered by, which other mods draw on the CPU, sometimes for seconds
+/// (<see cref="InferenceStepAsideException"/>). The device goes to the next tile meanwhile, and the tile is
+/// queued again, at the same standing, once that work is done. After <see cref="MaxStepAsides"/> it does the
+/// work itself, on the device, so it always finishes.</para>
 /// </summary>
 public sealed class InferenceScheduler : IDisposable
 {
@@ -39,6 +46,13 @@ public sealed class InferenceScheduler : IDisposable
     /// </summary>
     private const long PreemptionCooldownMs = 2000;
 
+    /// <summary>
+    /// How many times a tile may step aside before it does what it waits for itself. Each time, the work
+    /// it waits for is under way and other tiles' work can make it need more (their windows can push its
+    /// own out of the caches), so a few allow for that without letting it wait for ever.
+    /// </summary>
+    private const int MaxStepAsides = 4;
+
     /// <summary>One caller waiting for, or holding, the device.</summary>
     private sealed class Waiter
     {
@@ -47,6 +61,9 @@ public sealed class InferenceScheduler : IDisposable
 
         /// <summary>Times this work has been dropped part way through.</summary>
         public int Preemptions;
+
+        /// <summary>Times this work has stepped aside to wait for work done away from the device.</summary>
+        public int StepAsides;
 
         /// <summary>Set when it is this waiter's turn.</summary>
         public readonly ManualResetEventSlim Ready = new(false);
@@ -73,6 +90,9 @@ public sealed class InferenceScheduler : IDisposable
     /// <summary>Backing field of <see cref="PreemptionCount"/>.</summary>
     private long _preemptionCount;
 
+    /// <summary>Backing field of <see cref="StepAsideCount"/>.</summary>
+    private long _stepAsideCount;
+
     /// <summary>This thread's <see cref="Enter"/> waiter, released by <see cref="Exit"/>.</summary>
     [ThreadStatic] private static Waiter _entered;
 
@@ -85,8 +105,11 @@ public sealed class InferenceScheduler : IDisposable
     /// <summary>How many times a tile has been dropped part way through, for diagnostics.</summary>
     public long PreemptionCount => Interlocked.Read(ref _preemptionCount);
 
+    /// <summary>How many times a tile has given the device back to wait for work done away from it, for diagnostics.</summary>
+    public long StepAsideCount => Interlocked.Read(ref _stepAsideCount);
+
     /// <summary>
-    /// Runs one tile's generation, waiting its turn and starting again if it is pushed aside.
+    /// Runs one tile's generation, waiting its turn and starting again if it is pushed aside or steps aside.
     /// <paramref name="priority"/> is a distance in blocks; smaller runs sooner.
     /// </summary>
     public T Run<T>(long priority, Func<T> work)
@@ -95,10 +118,18 @@ public sealed class InferenceScheduler : IDisposable
         // second acquire here would deadlock the chunk thread, so it runs inline instead.
         if (_held > 0) return work();
 
-        var waiter = new Waiter { Priority = priority };
+        var waiter = new Waiter { Priority = priority, Token = new PreemptionToken(mayStepAside: true) };
+        Task steppedAsideUntil = null;
 
         while (true)
         {
+            if (steppedAsideUntil != null)
+            {
+                // Away from the device: other tiles run meanwhile.
+                WaitQuietly(steppedAsideUntil);
+                steppedAsideUntil = null;
+            }
+
             Enqueue(waiter);
             waiter.Ready.Wait();
 
@@ -117,14 +148,40 @@ public sealed class InferenceScheduler : IDisposable
                 // Come back with a fresh token, and higher standing than last time so this cannot
                 // go round for ever.
                 waiter.Preemptions++;
-                waiter.Token = new PreemptionToken();
+                waiter.Token = new PreemptionToken(waiter.StepAsides < MaxStepAsides);
                 waiter.Ready.Reset();
+            }
+            catch (InferenceStepAsideException stepAside)
+            {
+                Interlocked.Increment(ref _stepAsideCount);
+
+                // Same standing when it comes back; after a few times it does the work itself.
+                waiter.StepAsides++;
+                waiter.Token = new PreemptionToken(waiter.StepAsides < MaxStepAsides);
+                waiter.Ready.Reset();
+                steppedAsideUntil = stepAside.Until;
             }
             finally
             {
                 _held--;
                 Finish(waiter);
             }
+        }
+    }
+
+    /// <summary>
+    /// Waits for the work a tile stepped aside for, whatever its outcome: the next attempt meets a failure
+    /// itself (and does the work on the device if it must).
+    /// </summary>
+    private static void WaitQuietly(Task work)
+    {
+        try
+        {
+            work.Wait();
+        }
+        catch (Exception)
+        {
+            // Seen again by the next attempt, which is where it belongs.
         }
     }
 

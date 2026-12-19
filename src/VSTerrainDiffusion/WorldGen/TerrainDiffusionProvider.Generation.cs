@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Pipeline;
 using VSTerrainDiffusion.Pipeline.Rivers;
@@ -13,21 +14,30 @@ namespace VSTerrainDiffusion.WorldGen;
 public sealed partial class TerrainDiffusionProvider
 {
     /// <summary>
-    /// Generates a tile through the scheduler, at the urgency of its distance to the nearest player.
+    /// Generates a tile through the scheduler, at the urgency of its distance to the nearest player. The
+    /// river windows it is steered by are claimed for it until it is done, across every attempt, so the ones
+    /// drawn while it stepped aside are still there when it runs (<see cref="DrawRiversAhead"/>).
     /// </summary>
     private TerrainTile GenerateTile(int tileX, int tileZ)
-        => _scheduler.Run(UrgencyOf(tileX, tileZ), () => GenerateTileMeasured(tileX, tileZ));
+    {
+        long urgency = UrgencyOf(tileX, tileZ);
+        using RiverInputDrawing.Claim rivers = _riverInputs?.ClaimFor(urgency);
+        return _scheduler.Run(urgency, () => GenerateTileMeasured(tileX, tileZ, rivers));
+    }
 
     /// <summary>
     /// One attempt at a tile. May be abandoned part way through for something closer to a player,
     /// in which case the scheduler calls it again; nothing is published until a window is whole, so
     /// an abandoned attempt leaves only work to redo.
     /// </summary>
-    private TerrainTile GenerateTileMeasured(int tileX, int tileZ)
+    /// <param name="tileX">Tile X.</param>
+    /// <param name="tileZ">Tile Z.</param>
+    /// <param name="rivers">The tile's claim on its river windows, or null when the model reads no rivers.</param>
+    private TerrainTile GenerateTileMeasured(int tileX, int tileZ, RiverInputDrawing.Claim rivers)
     {
         {
             var stopwatch = Stopwatch.StartNew();
-            TerrainTile tile = GenerateTileUnsynchronized(tileX, tileZ);
+            TerrainTile tile = GenerateTileUnsynchronized(tileX, tileZ, rivers);
             stopwatch.Stop();
 
             long elapsed = stopwatch.ElapsedMilliseconds;
@@ -143,7 +153,10 @@ public sealed partial class TerrainDiffusionProvider
     /// Builds one tile: samples the pipeline over it (upsampling at scales above 1), adds slope and slope detail, and converts elevation and climate to the world's blocks and
     /// settings. The caller holds the scheduler.
     /// </summary>
-    private TerrainTile GenerateTileUnsynchronized(int tileX, int tileZ)
+    /// <param name="tileX">Tile X.</param>
+    /// <param name="tileZ">Tile Z.</param>
+    /// <param name="rivers">The tile's claim on its river windows, or null when the model reads no rivers.</param>
+    private TerrainTile GenerateTileUnsynchronized(int tileX, int tileZ, RiverInputDrawing.Claim rivers)
     {
         int size = _tileSize;
         int worldBlockX = tileX * size;
@@ -168,7 +181,7 @@ public sealed partial class TerrainDiffusionProvider
         if (scale <= 1)
         {
             // Native pixels are blocks: the tile with a one-pixel border for the slope kernel
-            NativeWindow native = SampleNative(blockZ - 1, blockX - 1, blockZ + size + 1, blockX + size + 1, withClimate: false);
+            NativeWindow native = SampleNative(blockZ - 1, blockX - 1, blockZ + size + 1, blockX + size + 1, withClimate: false, rivers);
             elevationPadded = native.Amplified;
             elevation = TileRaster.Crop(elevationPadded, size + 2, 1, 1, size, size);
             modelElevation = TileRaster.Crop(native.Elevation, size + 2, 1, 1, size, size);
@@ -187,7 +200,7 @@ public sealed partial class TerrainDiffusionProvider
             int i2p = i2n + 2, j2p = j2n + 2;
             int nh = i2p - i1p, nw = j2p - j1p;
 
-            NativeWindow native = SampleNative(i1p, j1p, i2p, j2p, withClimate: true);
+            NativeWindow native = SampleNative(i1p, j1p, i2p, j2p, withClimate: true, rivers);
 
             int padUp = 2 * scale;
             int cropI = padUp + (blockZ - i1n * scale);
@@ -251,17 +264,26 @@ public sealed partial class TerrainDiffusionProvider
     /// The model's elevation over the native window [i1, i2) x [j1, j2), with the climate if asked for, and the
     /// elevation as <see cref="DetailAmplification"/> shapes it. The amplification reads
     /// <see cref="DetailAmplification.MarginPixels"/> around the window, so with it on, the elevation is fetched
-    /// that much wider and cropped, and the climate is worked out on the model's own ground.
+    /// that much wider and cropped, and the climate is worked out on the model's own ground. The rivers the
+    /// read is steered by are drawn first, with the device given back meanwhile (<see cref="DrawRiversAhead"/>).
     /// </summary>
-    private NativeWindow SampleNative(int i1, int j1, int i2, int j2, bool withClimate)
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    /// <param name="withClimate">Whether to work out the climate too.</param>
+    /// <param name="rivers">The tile's claim on its river windows, or null when the model reads no rivers.</param>
+    private NativeWindow SampleNative(int i1, int j1, int i2, int j2, bool withClimate, RiverInputDrawing.Claim rivers)
     {
         if (_detailAmplification == null)
         {
+            DrawRiversAhead(rivers, i1, j1, i2, j2);
             WorldPipeline.Sample sample = _pipeline.Get(i1, j1, i2, j2, withClimate);
             return new NativeWindow(sample.Elevation, sample.Elevation, sample.Climate);
         }
 
         int margin = _detailAmplification.MarginPixels;
+        DrawRiversAhead(rivers, i1 - margin, j1 - margin, i2 + margin, j2 + margin);
         int height = i2 - i1, width = j2 - j1, wideWidth = width + 2 * margin;
         float[] wide = _pipeline.GetElevation(i1 - margin, j1 - margin, i2 + margin, j2 + margin);
         float[] elevation = TileRaster.Crop(wide, wideWidth, margin, margin, height, width);
@@ -273,5 +295,30 @@ public sealed partial class TerrainDiffusionProvider
         var amplified = new float[elevation.Length];
         for (int i = 0; i < amplified.Length; i++) amplified[i] = elevation[i] + lift[i];
         return new NativeWindow(elevation, amplified, climate);
+    }
+
+    /// <summary>
+    /// Has the river windows a read of native pixels [i1,i2) x [j1,j2) is steered by drawn before the read
+    /// starts, so the device is not held while other mods draw them: claims them for the tile, has those not
+    /// drawn yet drawn ahead, and steps aside until they are, letting other tiles use the device meanwhile.
+    /// The scheduler then runs this attempt again, and finds them drawn. Does nothing when the model reads no
+    /// rivers, when they are all drawn, or when the attempt may not step aside (it has done so a few times
+    /// already, or it runs outside the scheduler's queue) - the windows are then drawn as the read reaches
+    /// them, on this thread.
+    /// </summary>
+    /// <param name="rivers">The tile's claim on its river windows, or null.</param>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    private void DrawRiversAhead(RiverInputDrawing.Claim rivers, int i1, int j1, int i2, int j2)
+    {
+        if (rivers == null || !InferencePreemption.CanStepAside) return;
+
+        IReadOnlyList<(int Row, int Column, int Size)> windows = _pipeline.RiverWindowsToDraw(i1, j1, i2, j2);
+        if (windows.Count == 0) return;
+
+        Task drawn = rivers.Prepare(windows);
+        if (!drawn.IsCompleted) InferencePreemption.StepAsideUntil(drawn);
     }
 }

@@ -173,6 +173,49 @@ public sealed class InfiniteTensor
         else foreach (int[] windowIndex in pending) ComputeSingle(windowIndex);
     }
 
+    /// <summary>
+    /// Finds, without computing anything, the windows a read of <paramref name="pixelRanges"/> would compute
+    /// in the tensors <paramref name="watched"/> names: the same walk as <see cref="EnsureComputedRanges"/>,
+    /// through the windows not cached and the dependency slices they read, reporting instead of computing.
+    /// For work that must be ready before a read starts, found while the read can still be put off.
+    ///
+    /// <para>Dependencies in another store are not followed: they have locks of their own, which this must
+    /// not wait on, and nothing watched lives there. The answer holds until this store's caches next change,
+    /// so the caller holds whatever serialises it (the inference scheduler for the terrain's stages).</para>
+    /// </summary>
+    /// <param name="pixelRanges">The reads, each per dimension [start, end).</param>
+    /// <param name="watched">The ids of the tensors whose windows are wanted.</param>
+    /// <param name="found">Called once per window to be computed in a watched tensor, with its id.</param>
+    internal void CollectUncomputed(IReadOnlyList<int[][]> pixelRanges, IReadOnlySet<string> watched,
+                                    Action<string, int[]> found)
+    {
+        using MemoryTileStore.Access access = _store.Enter();
+        var pendingSet = new HashSet<string>();
+        var pending = new List<int[]>();
+
+        foreach (int[][] range in pixelRanges)
+        {
+            int[] lo = _outputWindow.GetLowestIntersection(range);
+            int[] hi = _outputWindow.GetHighestIntersection(range);
+            IterateWindows(lo, hi, wi =>
+            {
+                if (_store.IsWindowCached(_id, wi)) return;
+                if (pendingSet.Add(string.Join(",", wi))) pending.Add(wi);
+            });
+        }
+
+        if (pending.Count == 0) return;
+        if (watched.Contains(_id)) foreach (int[] windowIndex in pending) found(_id, windowIndex);
+
+        for (int i = 0; i < _deps.Length; i++)
+        {
+            if (_deps[i]._store != _store) continue;
+            var depRanges = new List<int[][]>(pending.Count);
+            foreach (int[] wi in pending) depRanges.Add(_depWindows[i].GetBounds(wi));
+            _deps[i].CollectUncomputed(depRanges, watched, found);
+        }
+    }
+
     /// <summary>Computes one window from its dependencies' slices and caches it.</summary>
     /// <param name="windowIndex">The window.</param>
     private void ComputeSingle(int[] windowIndex)

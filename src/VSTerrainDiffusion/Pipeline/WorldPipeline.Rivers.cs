@@ -56,9 +56,7 @@ public sealed partial class WorldPipeline
 
         for (int b = 0; b < batch; b++)
         {
-            int[] windowIndex = windowIndices[b];
-            int i0 = windowIndex[1] * LatentTileStride * _latentCompression;
-            int j0 = windowIndex[2] * LatentTileStride * _latentCompression;
+            (int i0, int j0, _) = RiverWindowOf(windowIndices[b]);
             scale[b] = _riverStrength;
             if (RiverInputs == null) continue; // the window's image stays all zeros: nothing drawn, nothing said
             RiverInputs.Window(i0, j0, size, streams, levels, cover);
@@ -66,6 +64,16 @@ public sealed partial class WorldPipeline
         }
         return (control, scale);
     }
+
+    /// <summary>
+    /// The river window a latent window is steered by: <see cref="IRiverControlSource.Window"/>'s first native
+    /// row and column, and its side, 64 x <see cref="_latentCompression"/> native pixels.
+    /// </summary>
+    /// <param name="windowIndex">The latent window (channel, I, J).</param>
+    private (int Row, int Column, int Size) RiverWindowOf(int[] windowIndex) =>
+        (windowIndex[1] * LatentTileStride * _latentCompression,
+         windowIndex[2] * LatentTileStride * _latentCompression,
+         LatentTileSize * _latentCompression);
 
     /// <summary>The controlled model's timings and the rivers' progress, for <see cref="ModelTimingSummary"/>; empty when off.</summary>
     private string RiverTimingSummary => !RiverControlOn

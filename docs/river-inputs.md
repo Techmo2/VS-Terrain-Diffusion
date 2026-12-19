@@ -30,8 +30,15 @@ matter. Then:
   which is how it was trained on partly labelled tiles. A source that knows every river in an area can
   say so (`CoverAll`, `CoverBlocks`).
 
-Drawings are cached (24 windows), and a source that throws is dropped from that window and logged
-once. Nothing is drawn while a new world's height calibration may still change what a block is worth.
+Windows are drawn ahead, away from the device. Before a tile runs, it works out which of its windows
+are not drawn yet and steps aside while two drawing threads draw them, most urgent tile first. The
+device serves other tiles meanwhile, and the tile is queued again, at the same place, once they are
+drawn. A tile keeps its windows until it is done; 24 more are kept besides. After stepping aside 4
+times, a tile draws what is left itself. `/tdiff status` counts the windows drawn ahead, the ones
+drawing and waiting, and the tiles that stepped aside. Several windows are drawn at once, each on its
+own canvas, so a source's `Draw` must be thread safe (it already had to be; see below). A source that
+throws is dropped from that window and logged once. Nothing is drawn while a new world's height
+calibration may still change what a block is worth.
 The terrain made before then (spawn search, calibration probes) is dropped and made again with the
 rivers.
 

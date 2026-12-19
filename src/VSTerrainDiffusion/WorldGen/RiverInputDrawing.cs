@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Vintagestory.API.Common;
 using VSTerrainDiffusion.Api;
 using VSTerrainDiffusion.Core;
@@ -13,19 +14,27 @@ namespace VSTerrainDiffusion.WorldGen;
 /// The world's river input sources (<see cref="RiverInputs"/>) drawn for the model, one latent window at
 /// a time: what the pipeline's river-reading base model is steered along (<see cref="IRiverControlSource"/>).
 ///
-/// <para><b>A window's drawing.</b> One <see cref="RiverCanvas"/> is laid over the window and its margin,
+/// <para><b>A window's drawing.</b> A <see cref="RiverCanvas"/> is laid over the window and its margin,
 /// each source draws on it in turn (in id order, so the drawing does not depend on load order), and each
 /// source's corridor is spread as it finishes. The canvas then measures the rivers' widths and gives the
 /// window's orders, levels and cover.</para>
 ///
-/// <para><b>Kept.</b> Both latent steps read the same windows, and neighbouring tiles share windows, so
-/// the last <see cref="CachedWindows"/> drawings are kept. Drawing is serialised: the pipeline asks
-/// for one window at a time anyway, and one canvas is reused for all of them.</para>
+/// <para><b>Drawn ahead, off the device.</b> Drawing runs other mods' code on the CPU - Watersheds routes
+/// its streams for it, which can take seconds - and the device would sit idle if a tile drew while holding
+/// it. So a tile claims its windows first (<see cref="Claim"/>, <see cref="Claim.Prepare"/>) and steps
+/// aside while <see cref="DrawingWorkers"/> threads of this class draw them, most urgent tile first; the
+/// device serves other tiles meanwhile. Several windows are drawn at once, each on an easel of its own
+/// (the river input API lets sources draw separate canvases at once). A window the model asks for that was
+/// not drawn ahead is drawn on the asking thread, as before, or waited for if a worker has it.</para>
+///
+/// <para><b>Kept.</b> Both latent steps read the same windows, and neighbouring tiles share windows. A
+/// window a tile has claimed is kept until the tile is done; besides those, the last
+/// <see cref="CachedWindows"/> drawings are kept.</para>
 ///
 /// <para><b>A source that fails</b> is dropped from that window, which is drawn again without it, and the
 /// failure is logged once per source: the terrain there is made without its rivers rather than not made
-/// at all. Such a drawing is not kept, so the window is drawn in full again once the failure passes. A
-/// cancellation (the server stopping) is passed on, so a half-drawn window is never used.</para>
+/// at all. Such a drawing is used once and not kept, so the window is drawn in full again once the failure
+/// passes. A cancellation (the server stopping) is passed on, so a half-drawn window is never used.</para>
 ///
 /// <para><b>Closed until the heights are settled.</b> A source may work in block heights
 /// (<see cref="RiverCanvas.ElevationOfBlockY"/>), and Watersheds keeps the network it routes, so nothing
@@ -33,10 +42,16 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <see cref="Open"/>, every window says nothing and is not kept. Whatever the model made in that time
 /// (the spawn search's tiles, the calibration's probes) is then dropped by the provider.</para>
 /// </summary>
-internal sealed class RiverInputDrawing : IRiverControlSource
+internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 {
-    /// <summary>Drawings kept: a little over the 4 x 4 windows two neighbouring tiles read, for both steps.</summary>
+    /// <summary>Unclaimed drawings kept: a little over the 4 x 4 windows two neighbouring tiles read.</summary>
     private const int CachedWindows = 24;
+
+    /// <summary>
+    /// Threads drawing ahead. Each drawing may use threads of its own (Watersheds' draws a chunk per core
+    /// on half the cores), so two keep the CPU busy without crowding out the game.
+    /// </summary>
+    private const int DrawingWorkers = 2;
 
     /// <summary>The sources, fixed for the world.</summary>
     private readonly RiverInputSet _sources;
@@ -47,38 +62,32 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <summary>The server log.</summary>
     private readonly ILogger _logger;
 
-    /// <summary>Serialises drawing and guards the cache.</summary>
+    /// <summary>Guards every field below it, and is what the workers wait on.</summary>
     private readonly object _gate = new();
 
-    /// <summary>The kept drawings by window, most recently used last.</summary>
-    private readonly Dictionary<(int Row, int Column, int Size), LinkedListNode<Drawing>> _cache = new();
+    /// <summary>Every window known: waiting, being drawn, or drawn and kept.</summary>
+    private readonly Dictionary<(int Row, int Column, int Size), Entry> _entries = new();
 
-    /// <summary>The kept drawings in use order.</summary>
-    private readonly LinkedList<Drawing> _recency = new();
-
-    /// <summary>Sources whose failure has been logged.</summary>
-    private readonly HashSet<string> _failuresLogged = new();
-
-    /// <summary>The canvas, built for the first window size asked for.</summary>
-    private RiverCanvas _canvas;
+    /// <summary>The drawn windows no tile has claimed, least recently used first: the ones to forget.</summary>
+    private readonly LinkedList<Entry> _unclaimed = new();
 
     /// <summary>
-    /// <see cref="DiffusionWorldSettings.ElevationOfBlockY"/> per whole block height, NaN until worked out.
-    /// Cleared before every drawing, so a height mapping settled after the first one is still followed.
+    /// The windows waiting to be drawn ahead, most urgent first. A window made more urgent is queued again,
+    /// and the copy left behind is skipped when it comes up.
     /// </summary>
-    private float[] _elevationOfBlock = Array.Empty<float>();
+    private readonly PriorityQueue<Entry, long> _queue = new();
 
-    /// <summary>Windows drawn (not counting kept ones served again).</summary>
-    private long _windowsDrawn;
+    /// <summary>Easels not in use.</summary>
+    private readonly Stack<Easel> _easels = new();
 
-    /// <summary>Of those, the ones in which some source spoke.</summary>
-    private long _windowsWithRivers;
+    /// <summary>Sources whose failure has been logged; its own lock, as drawing threads log.</summary>
+    private readonly HashSet<string> _failuresLogged = new();
 
-    /// <summary>Of those, the ones some source failed on, drawn without it.</summary>
-    private long _windowsIncomplete;
+    /// <summary>The drawing threads, started with the first window drawn ahead.</summary>
+    private Thread[] _workers;
 
-    /// <summary>Wall time spent drawing, milliseconds.</summary>
-    private long _drawMilliseconds;
+    /// <summary>Whether the world has closed: no more drawing.</summary>
+    private bool _disposed;
 
     /// <summary>Whether drawing has begun: the world's height mapping is settled (see the class remarks).</summary>
     private bool _open;
@@ -86,12 +95,101 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <summary>Whether a window was asked for, and given nothing, before <see cref="Open"/>.</summary>
     private bool _askedWhileClosed;
 
+    /// <summary>Windows drawn (not counting kept ones served again).</summary>
+    private long _windowsDrawn;
+
+    /// <summary>Of those, the ones drawn ahead by the workers rather than on a tile's thread.</summary>
+    private long _windowsDrawnAhead;
+
+    /// <summary>Of those, the ones in which some source spoke.</summary>
+    private long _windowsWithRivers;
+
+    /// <summary>Of those, the ones some source failed on, drawn without it.</summary>
+    private long _windowsIncomplete;
+
+    /// <summary>Wall time spent drawing, milliseconds, summed over the windows.</summary>
+    private long _drawMilliseconds;
+
+    /// <summary>Where a window's drawing is.</summary>
+    internal enum EntryState
+    {
+        /// <summary>Waiting for a worker, or for the tile that asks for it first.</summary>
+        Waiting,
+
+        /// <summary>Being drawn.</summary>
+        Drawing,
+
+        /// <summary>Drawn: <see cref="Entry.Drawing"/> is set, or the drawing failed.</summary>
+        Done,
+    }
+
     /// <summary>One window's drawing, as the model reads it.</summary>
-    /// <param name="Key">The window.</param>
     /// <param name="Orders">Its orders.</param>
     /// <param name="Levels">Its levels, metres, NaN for none.</param>
     /// <param name="Cover">Its cover.</param>
-    private sealed record Drawing((int Row, int Column, int Size) Key, byte[] Orders, float[] Levels, byte[] Cover);
+    internal sealed record Drawing(byte[] Orders, float[] Levels, byte[] Cover);
+
+    /// <summary>A window this class knows of, and where its drawing is. Guarded by <see cref="_gate"/>.</summary>
+    internal sealed class Entry
+    {
+        /// <summary>A window not drawn yet.</summary>
+        /// <param name="key">The window.</param>
+        public Entry((int Row, int Column, int Size) key) => Key = key;
+
+        /// <summary>The window: first row, first column, side, in native pixels.</summary>
+        public readonly (int Row, int Column, int Size) Key;
+
+        /// <summary>Where its drawing is.</summary>
+        public EntryState State = EntryState.Waiting;
+
+        /// <summary>The most urgent claim's urgency (distance in blocks); smaller is drawn sooner.</summary>
+        public long Urgency = long.MaxValue;
+
+        /// <summary>How many claims hold it. A claimed window is not forgotten.</summary>
+        public int Claims;
+
+        /// <summary>The drawing, once done.</summary>
+        public Drawing Drawing;
+
+        /// <summary>Its place among <see cref="_unclaimed"/>, while it is there.</summary>
+        public LinkedListNode<Entry> UnclaimedNode;
+
+        /// <summary>Completes when the drawing is done, or fails with what stopped it.</summary>
+        public readonly TaskCompletionSource Drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// The river windows one tile is steered by: drawn ahead for it (<see cref="Prepare"/>), and kept for it
+    /// until it is disposed, when the tile is done. One per tile, across all its attempts.
+    /// </summary>
+    internal sealed class Claim : IDisposable
+    {
+        /// <summary>The drawing it claims windows of.</summary>
+        private readonly RiverInputDrawing _owner;
+
+        /// <summary>The windows it holds. Guarded by the owner's lock.</summary>
+        internal readonly HashSet<Entry> Held = new();
+
+        /// <summary>A claim for a tile of <paramref name="urgency"/>.</summary>
+        internal Claim(RiverInputDrawing owner, long urgency)
+        {
+            _owner = owner;
+            Urgency = urgency;
+        }
+
+        /// <summary>The tile's urgency, a distance in blocks: smaller is drawn sooner.</summary>
+        public long Urgency { get; }
+
+        /// <summary>
+        /// Claims <paramref name="windows"/> and has those not drawn yet drawn ahead.
+        /// </summary>
+        /// <param name="windows">The windows (first row, first column, side).</param>
+        /// <returns>Completes when every one is drawn; already complete when they are.</returns>
+        public Task Prepare(IReadOnlyCollection<(int Row, int Column, int Size)> windows) => _owner.Prepare(this, windows);
+
+        /// <summary>Lets the windows go: they are kept or forgotten as any other.</summary>
+        public void Dispose() => _owner.Release(this);
+    }
 
     /// <summary>Draws a world's sources in its grid.</summary>
     /// <param name="sources">The world's sources.</param>
@@ -121,9 +219,16 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         }
     }
 
+    /// <summary>A claim for one tile's windows; see <see cref="Claim"/>.</summary>
+    /// <param name="urgency">The tile's urgency, a distance in blocks: smaller is drawn sooner.</param>
+    public Claim ClaimFor(long urgency) => new(this, urgency);
+
     /// <inheritdoc/>
     public void Window(int i0, int j0, int size, byte[] orders, float[] levels, byte[] cover)
     {
+        Entry entry;
+        bool drawHere = false;
+
         lock (_gate)
         {
             if (!_open)
@@ -136,25 +241,31 @@ internal sealed class RiverInputDrawing : IRiverControlSource
                 return;
             }
 
-            var key = (i0, j0, size);
-            Drawing drawing;
-            if (_cache.TryGetValue(key, out LinkedListNode<Drawing> node))
+            entry = EntryFor((i0, j0, size));
+            switch (entry.State)
             {
-                _recency.Remove(node);
-                _recency.AddLast(node);
-                drawing = node.Value;
+                case EntryState.Done:
+                    Touch(entry);
+                    break;
+                case EntryState.Waiting:
+                    // Not drawn ahead: drawn here, as the workers would.
+                    entry.State = EntryState.Drawing;
+                    drawHere = true;
+                    break;
+                case EntryState.Drawing:
+                    break; // a worker has it; waited for below
             }
-            else
-            {
-                drawing = Draw(key, out bool complete);
-                // A window some source failed on is drawn again next time, in case the failure passes.
-                if (complete) Keep(drawing);
-            }
-
-            Array.Copy(drawing.Orders, orders, orders.Length);
-            Array.Copy(drawing.Cover, cover, cover.Length);
-            if (levels != null) Array.Copy(drawing.Levels, levels, levels.Length);
         }
+
+        if (drawHere) DrawEntry(entry, ahead: false);
+
+        // Passes on what stopped the drawing - a cancellation, as the server stops.
+        entry.Drawn.Task.GetAwaiter().GetResult();
+
+        Drawing drawing = entry.Drawing;
+        Array.Copy(drawing.Orders, orders, orders.Length);
+        Array.Copy(drawing.Cover, cover, cover.Length);
+        if (levels != null) Array.Copy(drawing.Levels, levels, levels.Length);
     }
 
     /// <inheritdoc/>
@@ -162,22 +273,265 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     {
         get
         {
+            int waiting = 0, drawing = 0;
+            lock (_gate)
+            {
+                foreach (Entry entry in _entries.Values)
+                {
+                    if (entry.State == EntryState.Waiting) waiting++;
+                    else if (entry.State == EntryState.Drawing) drawing++;
+                }
+            }
+
             long drawn = Interlocked.Read(ref _windowsDrawn);
             long incomplete = Interlocked.Read(ref _windowsIncomplete);
-            return $"river inputs {_sources}: {drawn} windows drawn ({Interlocked.Read(ref _windowsWithRivers)} with rivers" +
+            return $"river inputs {_sources}: {drawn} windows drawn ({Interlocked.Read(ref _windowsDrawnAhead)} ahead of " +
+                   $"their tiles, {Interlocked.Read(ref _windowsWithRivers)} with rivers" +
                    (incomplete == 0 ? "" : $", {incomplete} drawn without a source that failed on them") + "), " +
-                   $"{(drawn == 0 ? 0 : Interlocked.Read(ref _drawMilliseconds) / drawn)} ms each";
+                   $"{(drawn == 0 ? 0 : Interlocked.Read(ref _drawMilliseconds) / drawn)} ms each, " +
+                   $"{drawing} drawing now, {waiting} waiting";
         }
     }
 
     /// <inheritdoc/>
     public void Reset()
     {
+        lock (_gate) ForgetAll();
+    }
+
+    /// <summary>
+    /// Stops drawing for good, as the world closes: forgets every window, and fails those still to be drawn,
+    /// so nothing waits on them. Drawings under way finish and are dropped.
+    /// </summary>
+    public void Dispose()
+    {
         lock (_gate)
         {
-            _cache.Clear();
-            _recency.Clear();
+            _disposed = true;
+            ForgetAll();
+            Monitor.PulseAll(_gate);
         }
+    }
+
+    // ---------------------------------------------------------------- claims and the queue
+
+    /// <summary>
+    /// Claims <paramref name="windows"/> for <paramref name="claim"/>, queueing those not drawn yet at its
+    /// urgency (or raising theirs to it), and starts the workers if they have not started.
+    /// </summary>
+    private Task Prepare(Claim claim, IReadOnlyCollection<(int Row, int Column, int Size)> windows)
+    {
+        var pending = new List<Task>();
+        lock (_gate)
+        {
+            // Closed, nothing is drawn, so there is nothing to wait for: the windows say nothing.
+            if (_disposed || !_open) return Task.CompletedTask;
+
+            bool queued = false;
+            foreach ((int Row, int Column, int Size) key in windows)
+            {
+                Entry entry = EntryFor(key);
+                if (claim.Held.Add(entry)) Hold(entry);
+                if (entry.State == EntryState.Done) continue;
+
+                if (entry.State == EntryState.Waiting && claim.Urgency < entry.Urgency)
+                {
+                    entry.Urgency = claim.Urgency;
+                    _queue.Enqueue(entry, entry.Urgency);
+                    queued = true;
+                }
+                pending.Add(entry.Drawn.Task);
+            }
+
+            if (queued)
+            {
+                StartWorkers();
+                Monitor.PulseAll(_gate);
+            }
+        }
+        return pending.Count == 0 ? Task.CompletedTask : Task.WhenAll(pending);
+    }
+
+    /// <summary>Lets go of every window <paramref name="claim"/> holds.</summary>
+    private void Release(Claim claim)
+    {
+        lock (_gate)
+        {
+            foreach (Entry entry in claim.Held) LetGo(entry);
+            claim.Held.Clear();
+        }
+    }
+
+    /// <summary>The window's entry, made (waiting) if it has none.</summary>
+    private Entry EntryFor((int Row, int Column, int Size) key)
+    {
+        if (_entries.TryGetValue(key, out Entry entry)) return entry;
+        entry = new Entry(key);
+        _entries.Add(key, entry);
+        return entry;
+    }
+
+    /// <summary>Whether <paramref name="entry"/> is still this window's entry, not one forgotten since.</summary>
+    private bool IsCurrent(Entry entry) => _entries.TryGetValue(entry.Key, out Entry current) && current == entry;
+
+    /// <summary>A claim takes the entry: it is not forgotten while held.</summary>
+    private void Hold(Entry entry)
+    {
+        entry.Claims++;
+        if (entry.UnclaimedNode != null)
+        {
+            _unclaimed.Remove(entry.UnclaimedNode);
+            entry.UnclaimedNode = null;
+        }
+    }
+
+    /// <summary>
+    /// A claim lets go of the entry. Unclaimed, a drawing joins the ones kept; a window still waiting is
+    /// wanted by no one, so it is dropped from the queue rather than drawn.
+    /// </summary>
+    private void LetGo(Entry entry)
+    {
+        if (--entry.Claims > 0 || !IsCurrent(entry)) return;
+
+        switch (entry.State)
+        {
+            case EntryState.Done:
+                Remember(entry);
+                break;
+            case EntryState.Waiting:
+                _entries.Remove(entry.Key);
+                entry.Drawn.TrySetCanceled();
+                break;
+            case EntryState.Drawing:
+                break; // joins the kept ones when it finishes
+        }
+    }
+
+    /// <summary>Keeps an unclaimed drawing, forgetting the least recently used past <see cref="CachedWindows"/>.</summary>
+    private void Remember(Entry entry)
+    {
+        entry.UnclaimedNode = _unclaimed.AddLast(entry);
+        while (_unclaimed.Count > CachedWindows)
+        {
+            Entry oldest = _unclaimed.First!.Value;
+            _unclaimed.RemoveFirst();
+            oldest.UnclaimedNode = null;
+            _entries.Remove(oldest.Key);
+        }
+    }
+
+    /// <summary>Marks a kept drawing as just used.</summary>
+    private void Touch(Entry entry)
+    {
+        if (entry.UnclaimedNode == null) return;
+        _unclaimed.Remove(entry.UnclaimedNode);
+        _unclaimed.AddLast(entry.UnclaimedNode);
+    }
+
+    /// <summary>Forgets every window, failing those still waiting so nothing waits on them.</summary>
+    private void ForgetAll()
+    {
+        foreach (Entry entry in _entries.Values)
+        {
+            if (entry.State == EntryState.Waiting) entry.Drawn.TrySetCanceled();
+        }
+        _entries.Clear();
+        _unclaimed.Clear();
+        _queue.Clear();
+    }
+
+    // ---------------------------------------------------------------- the workers
+
+    /// <summary>Starts the drawing threads, once.</summary>
+    private void StartWorkers()
+    {
+        if (_workers != null || _disposed) return;
+
+        _workers = new Thread[DrawingWorkers];
+        for (int i = 0; i < _workers.Length; i++)
+        {
+            _workers[i] = new Thread(DrawAhead) { IsBackground = true, Name = $"tdiff rivers {i + 1}" };
+            _workers[i].Start();
+        }
+    }
+
+    /// <summary>A worker: draws the most urgent waiting window, until the world closes.</summary>
+    private void DrawAhead()
+    {
+        while (true)
+        {
+            Entry entry;
+            lock (_gate)
+            {
+                while (true)
+                {
+                    if (_disposed) return;
+                    if (TryTakeWaiting(out entry)) break;
+                    Monitor.Wait(_gate);
+                }
+                entry.State = EntryState.Drawing;
+            }
+            DrawEntry(entry, ahead: true);
+        }
+    }
+
+    /// <summary>
+    /// The most urgent window still waiting, skipping copies left behind by a raised urgency and windows
+    /// taken by a tile or forgotten since they were queued.
+    /// </summary>
+    private bool TryTakeWaiting(out Entry entry)
+    {
+        while (_queue.TryDequeue(out entry, out long urgency))
+        {
+            if (entry.State == EntryState.Waiting && urgency == entry.Urgency && IsCurrent(entry)) return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- drawing
+
+    /// <summary>
+    /// Draws one window (its entry already marked as being drawn) and completes it: kept when every source
+    /// drew and no tile holds it, used once and forgotten when one failed, failed when the drawing threw.
+    /// Never throws; whoever waits on the entry meets the failure.
+    /// </summary>
+    /// <param name="entry">The window.</param>
+    /// <param name="ahead">Whether a worker draws it, ahead of its tile, for the counts.</param>
+    private void DrawEntry(Entry entry, bool ahead)
+    {
+        Drawing drawing = null;
+        bool complete = false;
+        Exception failure = null;
+        Easel easel = RentEasel(entry.Key.Size);
+        try
+        {
+            drawing = Draw(entry.Key, easel, out complete);
+        }
+        catch (Exception e)
+        {
+            failure = e;
+        }
+        finally
+        {
+            ReturnEasel(easel);
+        }
+
+        if (ahead && failure == null) Interlocked.Increment(ref _windowsDrawnAhead);
+
+        lock (_gate)
+        {
+            entry.Drawing = drawing;
+            entry.State = EntryState.Done;
+            if (IsCurrent(entry))
+            {
+                // A drawing some source failed on is drawn again next time, in case the failure passes.
+                if (failure != null || !complete) _entries.Remove(entry.Key);
+                else if (entry.Claims == 0) Remember(entry);
+            }
+        }
+
+        if (failure != null) entry.Drawn.TrySetException(failure);
+        else entry.Drawn.TrySetResult();
     }
 
     /// <summary>
@@ -186,21 +540,21 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// is kept.
     /// </summary>
     /// <param name="key">The window.</param>
+    /// <param name="easel">The canvas to draw it on, this drawing's alone.</param>
     /// <param name="complete">Whether every source drew.</param>
-    private Drawing Draw((int Row, int Column, int Size) key, out bool complete)
+    private Drawing Draw((int Row, int Column, int Size) key, Easel easel, out bool complete)
     {
         var timer = Stopwatch.StartNew();
-        RiverCanvas canvas = CanvasFor(key.Size);
-        Array.Fill(_elevationOfBlock, float.NaN);
+        easel.BeginDrawing();
 
         var dropped = new List<IRiverInputSource>();
-        while (!TryDrawSources(canvas, key, dropped)) { }
+        while (!TryDrawSources(easel.Canvas, key, dropped)) { }
         complete = dropped.Count == 0;
         if (!complete) Interlocked.Increment(ref _windowsIncomplete);
 
         int pixels = key.Size * key.Size;
-        var drawing = new Drawing(key, new byte[pixels], new float[pixels], new byte[pixels]);
-        if (canvas.Finish(drawing.Orders, drawing.Levels, drawing.Cover)) Interlocked.Increment(ref _windowsWithRivers);
+        var drawing = new Drawing(new byte[pixels], new float[pixels], new byte[pixels]);
+        if (easel.Canvas.Finish(drawing.Orders, drawing.Levels, drawing.Cover)) Interlocked.Increment(ref _windowsWithRivers);
 
         Interlocked.Increment(ref _windowsDrawn);
         Interlocked.Add(ref _drawMilliseconds, timer.ElapsedMilliseconds);
@@ -237,60 +591,90 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         return true;
     }
 
-    /// <summary>The canvas, built on first use for windows of <paramref name="size"/> pixels.</summary>
-    private RiverCanvas CanvasFor(int size)
+    /// <summary>An easel for windows of <paramref name="size"/> pixels: one not in use, or a new one.</summary>
+    private Easel RentEasel(int size)
     {
-        if (_canvas != null && _canvas.WindowSize == size) return _canvas;
-
-        _elevationOfBlock = new float[Math.Max(1, _settings.MapSizeY + 2)];
-        _canvas = new RiverCanvas(size, _settings.Scale, _settings.OriginBlockX, _settings.OriginBlockZ,
-                                  _settings.MetersPerBlock, _settings.SeaLevel, ElevationOfBlockY);
-        return _canvas;
-    }
-
-    /// <summary>
-    /// A block height in the model's metres, interpolated between whole blocks
-    /// (<see cref="DiffusionWorldSettings.ElevationOfBlockY"/>, worked out once per height per drawing).
-    /// Safe from a source's own threads: two of them working out the same height write the same value.
-    /// </summary>
-    private float ElevationOfBlockY(float blockY)
-    {
-        if (!float.IsFinite(blockY)) return float.NaN;
-        int below = (int)MathF.Floor(blockY);
-        float fraction = blockY - below;
-        float low = ElevationOfWholeBlock(below);
-        return fraction == 0f ? low : low + fraction * (ElevationOfWholeBlock(below + 1) - low);
-    }
-
-    /// <summary>One whole block height in metres, from the per-drawing table when it is in the world.</summary>
-    private float ElevationOfWholeBlock(int blockY)
-    {
-        float[] table = _elevationOfBlock;
-        if ((uint)blockY >= (uint)table.Length) return _settings.ElevationOfBlockY(blockY);
-        float known = table[blockY];
-        if (!float.IsNaN(known)) return known;
-        return table[blockY] = _settings.ElevationOfBlockY(blockY);
-    }
-
-    /// <summary>Keeps a drawing, forgetting the least recently used past <see cref="CachedWindows"/>.</summary>
-    private void Keep(Drawing drawing)
-    {
-        _cache[drawing.Key] = _recency.AddLast(drawing);
-        while (_recency.Count > CachedWindows)
+        lock (_gate)
         {
-            LinkedListNode<Drawing> oldest = _recency.First;
-            _recency.RemoveFirst();
-            _cache.Remove(oldest!.Value.Key);
+            while (_easels.TryPop(out Easel easel))
+            {
+                if (easel.Canvas.WindowSize == size) return easel;
+            }
         }
+        return new Easel(size, _settings);
+    }
+
+    /// <summary>Puts an easel back for the next drawing.</summary>
+    private void ReturnEasel(Easel easel)
+    {
+        lock (_gate) _easels.Push(easel);
     }
 
     /// <summary>Logs a source's failure, once per source.</summary>
     private void LogFailure(IRiverInputSource source, Exception e)
     {
-        if (!_failuresLogged.Add(source.Id)) return;
+        lock (_failuresLogged)
+        {
+            if (!_failuresLogged.Add(source.Id)) return;
+        }
         _logger.Error(
             "[{0}] River input source \"{1}\" failed while drawing; the terrain there is made without its " +
             "rivers. Later failures of this source are not logged; /tdiff status counts them. {2}",
             DiffusionPaths.ModId, source.Id, e);
+    }
+
+    /// <summary>
+    /// What one drawing is done on: a canvas, and the block heights it has converted to metres. One drawing
+    /// at a time each; there are as many as drawings run at once.
+    /// </summary>
+    private sealed class Easel
+    {
+        /// <summary>The world's height mapping.</summary>
+        private readonly DiffusionWorldSettings _settings;
+
+        /// <summary>
+        /// <see cref="DiffusionWorldSettings.ElevationOfBlockY"/> per whole block height, NaN until worked out.
+        /// Cleared before every drawing, so a height mapping settled after the first one is still followed.
+        /// </summary>
+        private readonly float[] _elevationOfBlock;
+
+        /// <summary>A canvas for windows of <paramref name="size"/> pixels in the world's grid.</summary>
+        public Easel(int size, DiffusionWorldSettings settings)
+        {
+            _settings = settings;
+            _elevationOfBlock = new float[Math.Max(1, settings.MapSizeY + 2)];
+            Canvas = new RiverCanvas(size, settings.Scale, settings.OriginBlockX, settings.OriginBlockZ,
+                                     settings.MetersPerBlock, settings.SeaLevel, ElevationOfBlockY);
+        }
+
+        /// <summary>The canvas.</summary>
+        public RiverCanvas Canvas { get; }
+
+        /// <summary>Readies the easel for a new drawing.</summary>
+        public void BeginDrawing() => Array.Fill(_elevationOfBlock, float.NaN);
+
+        /// <summary>
+        /// A block height in the model's metres, interpolated between whole blocks
+        /// (<see cref="DiffusionWorldSettings.ElevationOfBlockY"/>, worked out once per height per drawing).
+        /// Safe from a source's own threads: two of them working out the same height write the same value.
+        /// </summary>
+        private float ElevationOfBlockY(float blockY)
+        {
+            if (!float.IsFinite(blockY)) return float.NaN;
+            int below = (int)MathF.Floor(blockY);
+            float fraction = blockY - below;
+            float low = ElevationOfWholeBlock(below);
+            return fraction == 0f ? low : low + fraction * (ElevationOfWholeBlock(below + 1) - low);
+        }
+
+        /// <summary>One whole block height in metres, from the per-drawing table when it is in the world.</summary>
+        private float ElevationOfWholeBlock(int blockY)
+        {
+            float[] table = _elevationOfBlock;
+            if ((uint)blockY >= (uint)table.Length) return _settings.ElevationOfBlockY(blockY);
+            float known = table[blockY];
+            if (!float.IsNaN(known)) return known;
+            return table[blockY] = _settings.ElevationOfBlockY(blockY);
+        }
     }
 }

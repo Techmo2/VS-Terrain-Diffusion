@@ -72,6 +72,9 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <summary>How many tiles have been dropped part way through for something closer.</summary>
     public long PreemptionCount => _scheduler.PreemptionCount;
 
+    /// <summary>How many times a tile gave the device back while the rivers it is steered by were drawn.</summary>
+    public long StepAsideCount => _scheduler.StepAsideCount;
+
     /// <summary>
     /// How urgent a tile is for the scheduler: its centre's distance to the nearest player, or the lowest
     /// priority for a peek or pregeneration. Lower runs first.
@@ -325,6 +328,7 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         // After the scheduler, so nothing more is generated; this writes out what is still queued.
         _store?.Dispose();
         _store = null;
-        _riverInputs?.Reset();
+        // After the scheduler, so no tile asks for more; fails what is still waiting, so no tile waits on it.
+        _riverInputs?.Dispose();
     }
 }

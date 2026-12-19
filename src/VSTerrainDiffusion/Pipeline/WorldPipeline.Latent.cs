@@ -24,6 +24,15 @@ public sealed partial class WorldPipeline
         return new TensorWindow(new[] { mapChannels, 4, 4 }, new[] { mapChannels, 1, 1 }, new[] { 0, -1, -1 });
     }
 
+    /// <summary>The first latent step's tensor: from noise.</summary>
+    private const string InitialLatentId = "init_latent_map";
+
+    /// <summary>The second latent step's tensor, which the decoder reads.</summary>
+    private const string SteppedLatentId = "step_latent_map_0";
+
+    /// <summary>The tensors whose windows are steered along the rivers, so need them drawn first.</summary>
+    private static readonly IReadOnlySet<string> SteeredLatentIds = new HashSet<string> { InitialLatentId, SteppedLatentId };
+
     /// <summary>The first step's noise angle: from pure noise.</summary>
     private static float InitialT => (float)Math.Atan(EdmScheduler.SigmaMax / SigmaData);
 
@@ -41,13 +50,13 @@ public sealed partial class WorldPipeline
 
         float initialT = InitialT;
         InfiniteTensor initialLatent = _tileStore.GetOrCreateBatched(
-            "init_latent_map", new int?[] { 6, null, null },
+            InitialLatentId, new int?[] { 6, null, null },
             (windowIndices, args) => LatentBatch(windowIndices, null, args[0], initialT, 5819, weights, steered),
             outWindow, new[] { _coarse }, new[] { coarseWindow }, _latentBatchSize);
 
         float intermediateT = _renoiseT;
         return _tileStore.GetOrCreateBatched(
-            "step_latent_map_0", new int?[] { 6, null, null },
+            SteppedLatentId, new int?[] { 6, null, null },
             (windowIndices, args) => LatentBatch(windowIndices, args[0], args[1], intermediateT, 5820, weights, steered),
             outWindow, new[] { initialLatent, _coarse }, new[] { outWindow, coarseWindow }, _latentBatchSize);
     }
@@ -119,7 +128,8 @@ public sealed partial class WorldPipeline
         float[] predictionBatch;
         if (steered)
         {
-            // The rivers first: drawing a new region may ask other mods for their rivers, which takes a while.
+            // The rivers first. A tile asks for its windows to be drawn before it takes the device
+            // (RiverWindowsToDraw), so they are normally waiting; one that is not is drawn here.
             (float[] control, float[] scale) = RiverControlBatch(windowIndices);
             InferencePreemption.ThrowIfPreempted();
             int c = s * _latentCompression;
