@@ -52,6 +52,30 @@ namespace VSTerrainDiffusion.WorldGen;
 /// then runs unchanged on terrain it believes it made, and this mod's own terrain handler stays out
 /// of the world entirely.
 ///
+/// <para><b>When Watersheds' streams are drawn into the model</b> (the world's base model reads rivers,
+/// and <see cref="WatershedsRiverSource"/> is one of its river input sources), the model's terrain waits
+/// on Watersheds' streams, so Watersheds can no longer route over that terrain. The answers then split by
+/// what is asking:</para>
+/// <list type="bullet">
+/// <item><b>Building the stream network</b> - the sampler, and the pre-Watersheds and post-erosion heights,
+/// which Watersheds asks only while routing and laying out streams - is answered from the
+/// <see cref="RoutingSurface"/>, the roughened coarse map that exists before any terrain does.</item>
+/// <item><b>Building a chunk</b> - the carved height and the column's solidity - is answered from the
+/// model, lowered to the stream's own carved surface (the routing surface less the carve) as far as the
+/// stream's influence reaches: fully in its bed, fading out across its valley, and never raised. The
+/// model was told the bed's level, so this mostly trims what it did not quite reach; it is what keeps
+/// Watersheds' water, reckoned on the routing surface, sitting in a bed that is really there.</item>
+/// </list>
+///
+/// <para><b>Rivers' valleys.</b> With Rivers installed, Watersheds takes it in. It cuts Rivers' channels
+/// itself, between fixed heights around sea level, where Rivers keeps its water, and it brings its own
+/// terrain down into Rivers' valleys in all five of the answers above, by blending each column's landforms
+/// towards Rivers' sea-level river landform the nearer the river is. This mod gives those answers instead,
+/// so it brings the ground down itself, with Rivers' own valley curve (<see cref="RiversCompat.ValleyHeightAt"/>,
+/// the same one this mod uses without Watersheds): the model's ground for building a chunk, and the routing
+/// surface (or the model's ground) for building the network, so Watersheds' tributaries come down into the
+/// valley too. Without it, a channel through high ground is a sheer trench down to sea level.</para>
+///
 /// This reaches into a closed mod's private methods, so it is written to fail loudly and safely: if
 /// any of them cannot be found the caller is told, and the sane thing to do then is to leave the
 /// world to Watersheds rather than generate a broken one.
@@ -78,6 +102,12 @@ public static class WatershedsCompat
 
     /// <summary>The world's terrain, which answers every height query.</summary>
     private static TerrainDiffusionProvider _provider;
+
+    /// <summary>
+    /// The surface Watersheds' network is routed over while its streams are drawn into the model, or null
+    /// when it routes over the model's terrain itself (see the class remarks).
+    /// </summary>
+    private static RoutingSurface _routing;
 
     /// <summary>Highest Y a column's ground may reach: two below the world ceiling.</summary>
     private static int _maxTerrainY;
@@ -109,6 +139,9 @@ public static class WatershedsCompat
     /// </summary>
     private static int _streamDisplacementArgIndex;
 
+    /// <summary>Position of <c>streamInfluence</c> in the same argument list.</summary>
+    private static int _streamInfluenceArgIndex;
+
     /// <summary>
     /// Which chunk column Watersheds is generating. Its per-column work runs on
     /// <see cref="System.Threading.Tasks.Parallel"/> workers that know only their index within the
@@ -138,17 +171,44 @@ public static class WatershedsCompat
     /// <summary>Whether the patches are currently in place.</summary>
     public static bool Installed { get; private set; }
 
+    /// <summary>Whether Watersheds' network is routed over the <see cref="RoutingSurface"/> rather than the model's terrain.</summary>
+    public static bool RoutesOnCoarseMap => _routing != null;
+
+    /// <summary>The installed Watersheds' config as it is running, as JSON, or null when it cannot be read.</summary>
+    public static string ConfigJson()
+    {
+        try
+        {
+            Type access = AccessTools.TypeByName("Watersheds.Config.WatershedsConfigAccess");
+            object config = access == null ? null : AccessTools.Property(access, "InstanceOrNull")?.GetValue(null);
+            return config == null ? null : Newtonsoft.Json.JsonConvert.SerializeObject(config);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Points Watersheds at the diffusion heightmap. Returns false with a reason when its terrain
     /// generator is not shaped the way this expects, which happens when it updates; nothing is
     /// patched in that case.
     /// </summary>
-    public static bool TryInstall(ICoreServerAPI api, TerrainDiffusionProvider provider, out string failure)
+    /// <param name="api">The server.</param>
+    /// <param name="provider">The world's terrain.</param>
+    /// <param name="routing">
+    /// The surface to route Watersheds' network over while its streams are drawn into the model, or null to
+    /// route it over the model's terrain (see the class remarks).
+    /// </param>
+    /// <param name="failure">Why it could not be installed.</param>
+    internal static bool TryInstall(ICoreServerAPI api, TerrainDiffusionProvider provider, RoutingSurface routing,
+                                  out string failure)
     {
         Uninstall();
 
         _api = api;
         _provider = provider;
+        _routing = routing;
         _maxTerrainY = api.WorldManager.MapSizeY - 2;
 
         GlobalConfig globalConfig = GlobalConfig.GetInstance(api);
@@ -178,7 +238,10 @@ public static class WatershedsCompat
         }
 
         if (!ResolveColumnBuffer(genTerra) || !ResolveCoordinateAccessors(postStream)
-            || !ResolveStreamDisplacementArgument(postStream)
+            || !TryFindArgument(postStream, "heightDisplacementFromStream", typeof(float), out _streamDisplacementArgIndex)
+            || !TryFindArgument(postStream, "streamInfluence", typeof(float), out _streamInfluenceArgIndex)
+            // Bound by name in BeforeSample, so it has to be there to be bound.
+            || !TryFindArgument(sample, "ignoreRivers", typeof(bool), out _)
             || !TakesSameCoordinate(postStream, preWatersheds, postErosion))
         {
             failure = "its terrain generator does not carry heights and columns the way this mod writes them";
@@ -230,6 +293,7 @@ public static class WatershedsCompat
         }
 
         _harmony = null;
+        _routing = null;
         Installed = false;
     }
 
@@ -244,6 +308,54 @@ public static class WatershedsCompat
     }
 
     /// <summary>
+    /// The model's ground at a column brought down into Rivers' valley, where one runs: the ground Watersheds'
+    /// own terrain would have had before any stream cut it, since Watersheds shapes Rivers' valleys into all
+    /// its terrain (see the class remarks).
+    /// </summary>
+    private static int GroundAt(int worldX, int worldZ) => IntoRiversValley(SurfaceAt(worldX, worldZ), worldX, worldZ);
+
+    /// <summary>
+    /// The height Watersheds' stream network is built against: the routing surface while its streams are
+    /// drawn into the model, else the model's own ground (see the class remarks); either brought down into
+    /// Rivers' valleys unless Watersheds asks without them.
+    /// </summary>
+    /// <param name="worldX">Column X.</param>
+    /// <param name="worldZ">Column Z.</param>
+    /// <param name="riverValleys">
+    /// False when Watersheds asks for the ground without Rivers' valleys, as its erosion slopes do.
+    /// </param>
+    private static int NetworkHeightAt(int worldX, int worldZ, bool riverValleys = true)
+    {
+        if (_routing == null) return riverValleys ? GroundAt(worldX, worldZ) : SurfaceAt(worldX, worldZ);
+
+        int ground = riverValleys ? NetworkGroundY(_routing, worldX, worldZ) : _routing.BlockYAt(worldX, worldZ);
+        return GameMath.Clamp(ground, 1, _maxTerrainY);
+    }
+
+    /// <summary>
+    /// The routing surface at a column, brought down into Rivers' valley where one runs: the ground Watersheds'
+    /// network is laid out against while its streams are drawn into the model. Shared with
+    /// <see cref="WatershedsRiverSource"/>, which draws a stream's bed at this less its carve, so the level the
+    /// model is told and the bed Watersheds lays are the same number.
+    /// </summary>
+    /// <param name="routing">The routing surface.</param>
+    /// <param name="worldX">Column X.</param>
+    /// <param name="worldZ">Column Z.</param>
+    internal static int NetworkGroundY(RoutingSurface routing, int worldX, int worldZ) =>
+        IntoRiversValley(routing.BlockYAt(worldX, worldZ), worldX, worldZ);
+
+    /// <summary>
+    /// A ground height brought down into Rivers' valley at a column, as Watersheds' column builder and height
+    /// sampler bring their own terrain down (<see cref="RiversCompat.ValleyHeightAt"/>). Unchanged without
+    /// Rivers, outside its valleys, and at or below sea level.
+    /// </summary>
+    /// <param name="y">The ground, blocks.</param>
+    /// <param name="worldX">Column X.</param>
+    /// <param name="worldZ">Column Z.</param>
+    private static int IntoRiversValley(int y, int worldX, int worldZ) =>
+        RiversCompat.CanShapeValleys ? RiversCompat.ValleyHeightAt(y, worldX, worldZ, _provider.Settings.SeaLevel) : y;
+
+    /// <summary>
     /// The model's ground height with a stream cut into it.
     ///
     /// The displacement is in blocks and is subtracted: Watersheds adds it to the height distortion
@@ -251,11 +363,29 @@ public static class WatershedsCompat
     /// <c>y + distortion</c>, so a positive distortion is ground pushed <em>down</em>. Vanilla uses
     /// the same convention - its geological upheaval term is never positive, because upheaval
     /// raises mountains.
+    ///
+    /// While the network is routed over the routing surface, the carve was worked out against that
+    /// surface, not the model's ground, and the model has already made the valley it was told of. So
+    /// instead of cutting the carve into the model's ground a second time, the ground is lowered to the
+    /// stream's carved surface (routing surface less carve) by the stream's influence: all the way in its
+    /// bed, fading to nothing at its valley's edge. Ground already lower stays as it is.
+    ///
+    /// Both the ground and the routing surface are first brought down into Rivers' valleys, where Watersheds'
+    /// own terrain would have had them (<see cref="GroundAt"/>, <see cref="NetworkGroundY"/>).
     /// </summary>
-    private static int CarvedSurfaceAt(int worldX, int worldZ, float streamDisplacement)
+    /// <param name="worldX">Column X.</param>
+    /// <param name="worldZ">Column Z.</param>
+    /// <param name="streamDisplacement">Watersheds' carve here, blocks.</param>
+    /// <param name="streamInfluence">How strongly its strongest stream shapes the column, 0 to 1.</param>
+    private static int CarvedSurfaceAt(int worldX, int worldZ, float streamDisplacement, float streamInfluence)
     {
-        int carved = SurfaceAt(worldX, worldZ) - (int)MathF.Round(streamDisplacement);
-        return GameMath.Clamp(carved, 1, _maxTerrainY);
+        int ground = GroundAt(worldX, worldZ);
+        if (_routing == null)
+            return GameMath.Clamp(ground - (int)MathF.Round(streamDisplacement), 1, _maxTerrainY);
+
+        float streamSurface = NetworkGroundY(_routing, worldX, worldZ) - streamDisplacement;
+        float lowered = ground - Math.Clamp(streamInfluence, 0f, 1f) * Math.Max(0f, ground - streamSurface);
+        return GameMath.Clamp((int)MathF.Round(lowered), 1, _maxTerrainY);
     }
 
     /// <summary>Records which chunk column the per-column work below belongs to.</summary>
@@ -272,6 +402,7 @@ public static class WatershedsCompat
     private static bool BeforeColumn(
         object __instance,
         int chunkIndex2d,
+        float streamInfluence,
         float heightDisplacementFromStream)
     {
         ChunkRef chunk = CurrentChunk.Value
@@ -287,7 +418,7 @@ public static class WatershedsCompat
 
         TerrainTile tile = _provider.GetTileAt(worldX, worldZ, ref _tile);
         int index = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
-        int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream);
+        int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream, streamInfluence);
 
         var results = (Array)_columnResultsField.GetValue(__instance);
         object result = results.GetValue(chunkIndex2d);
@@ -308,23 +439,27 @@ public static class WatershedsCompat
     /// <summary>
     /// Answers the height question the whole watershed analysis is built on. Every slope, flow
     /// direction, drainage basin and erosion estimate in Watersheds comes through here, so this is
-    /// what puts its rivers in the model's valleys rather than in its own noise's.
+    /// what puts its rivers in the model's valleys rather than in its own noise's - or, while its
+    /// streams are drawn into the model, on the routing surface the model then follows. Rivers' valleys are
+    /// in it unless Watersheds asks without them (<paramref name="ignoreRivers"/>), as its own sampler does.
     /// </summary>
-    private static bool BeforeSample(int worldX, int worldZ, ref int __result)
+    private static bool BeforeSample(int worldX, int worldZ, bool ignoreRivers, ref int __result)
     {
-        __result = SurfaceAt(worldX, worldZ);
+        __result = NetworkHeightAt(worldX, worldZ, riverValleys: !ignoreRivers);
         return false;
     }
 
     /// <summary>
     /// Answers the uncut ground height at a column. Watersheds lays a stream's longitudinal profile
     /// out against this, so if it came from another landscape the bed would be cut to follow that
-    /// one's gradient down a hillside shaped by ours.
+    /// one's gradient down a hillside shaped by ours. Watersheds asks it only while building its
+    /// network, so while its streams are drawn into the model it is the routing surface's, like the
+    /// sampler's.
     /// </summary>
     private static bool BeforeGroundHeight(object[] __args, ref int __result)
     {
         (int worldX, int worldZ) = Coordinate(__args);
-        __result = SurfaceAt(worldX, worldZ);
+        __result = NetworkHeightAt(worldX, worldZ);
         return false;
     }
 
@@ -337,7 +472,8 @@ public static class WatershedsCompat
     {
         (int worldX, int worldZ) = Coordinate(__args);
         var displacement = (float)__args[_streamDisplacementArgIndex];
-        __result = CarvedSurfaceAt(worldX, worldZ, displacement);
+        var influence = (float)__args[_streamInfluenceArgIndex];
+        __result = CarvedSurfaceAt(worldX, worldZ, displacement, influence);
         return false;
     }
 
@@ -425,22 +561,20 @@ public static class WatershedsCompat
         return true;
     }
 
-    /// <summary>
-    /// Finds <c>heightDisplacementFromStream</c> in the stream height query's arguments; false when it is
-    /// gone.
-    /// </summary>
-    private static bool ResolveStreamDisplacementArgument(MethodInfo heightQuery)
+    /// <summary>Finds an argument of a Watersheds method by name and type; false when it is gone.</summary>
+    /// <param name="method">The method, e.g. <c>CalculateColumnHeightWithStreamEffects</c>.</param>
+    /// <param name="name">The argument's name.</param>
+    /// <param name="type">The argument's type.</param>
+    /// <param name="index">Its position.</param>
+    private static bool TryFindArgument(MethodInfo method, string name, Type type, out int index)
     {
-        ParameterInfo[] parameters = heightQuery.GetParameters();
-        for (int i = 0; i < parameters.Length; i++)
+        ParameterInfo[] parameters = method.GetParameters();
+        for (index = 0; index < parameters.Length; index++)
         {
-            if (parameters[i].Name == "heightDisplacementFromStream" && parameters[i].ParameterType == typeof(float))
-            {
-                _streamDisplacementArgIndex = i;
-                return true;
-            }
+            if (parameters[index].Name == name && parameters[index].ParameterType == type) return true;
         }
 
+        index = -1;
         return false;
     }
 

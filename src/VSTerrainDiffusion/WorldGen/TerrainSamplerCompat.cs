@@ -15,13 +15,27 @@ namespace VSTerrainDiffusion.WorldGen;
 /// Watersheds. Its climate, rainfall and vegetation already come out right, because it reads them
 /// from the world's map layers, which this mod replaces.
 ///
-/// So only the height is taken over, at the two places the sampler computes one:
-/// <c>TerrainSamplerGenTerra.GetBlockColumnHeight</c>, and <c>SampleColumn</c> when it has not been
-/// handed a height already. 1.2.0 - the version ChunkLOD requires, and draws its placeholder LODs
-/// from - has only the first, and keeps <c>WorldMapCoordinate</c> in another namespace, so the
-/// coordinate type is taken from the method rather than named, and <c>SampleColumn</c> is optional. The answer is <see cref="TerrainDiffusionProvider.SampleSurfaceY"/>,
-/// from the terrain tile or, with <c>terrainSamplerHeight: "coarse"</c>, from the coarse model.
-/// With Watersheds installed the sampler asks it first, and this mod answers that already.
+/// So only the height is taken over, wherever the sampler can get one:
+/// <list type="bullet">
+/// <item><b>Its public entry points</b>, <c>TerrainSamplerMod.GetBlockColumnHeight</c> and
+/// <c>SampleColumn</c>, which other mods call (Fast Map's Pregen layer draws undiscovered terrain from
+/// <c>SampleColumn</c>). With Watersheds installed the sampler hands both to Watersheds rather than its
+/// own generator, and Watersheds answers them from its own landform noise - the terrain it would have
+/// made, not the model's - so the height is answered here before either generator is reached:
+/// <c>GetBlockColumnHeight</c> outright, <c>SampleColumn</c> by replacing the height in whatever sample
+/// the sampler made, whose climate and vegetation come from the world's map layers.</item>
+/// <item><b>Its own generator</b>, <c>TerrainSamplerGenTerra.GetBlockColumnHeight</c>, and its
+/// <c>SampleColumn</c> when it has not been handed a height already, for anything that calls the
+/// generator directly; and so that a sample made without Watersheds reads its climate at the model's
+/// height.</item>
+/// </list>
+/// 1.2.0 - the version ChunkLOD requires, and draws its placeholder LODs from - has only the generator's
+/// <c>GetBlockColumnHeight</c> and the mod's, and keeps <c>WorldMapCoordinate</c> in another namespace,
+/// so the coordinate type is taken from the method rather than named, and everything else is optional.
+/// The answer is <see cref="TerrainDiffusionProvider.SampleSurfaceY"/> in the mode
+/// <c>terrainSamplerHeight</c> sets: the terrain tile from memory, else the tile database, else the
+/// model ("full"); the coarse model alone ("coarse"); or the tile only where it is already in memory or
+/// the tile database ("stored").
 ///
 /// A full answer builds the model's terrain tile around the position, which is a model run for any
 /// ground not generated yet, and the caller waits for it.
@@ -46,6 +60,9 @@ public static class TerrainSamplerCompat
     /// <summary>The coordinate type's Z property.</summary>
     private static PropertyInfo _z;
 
+    /// <summary>The <c>Height</c> of the sampler's column sample, which <see cref="AfterSampleColumn"/> replaces.</summary>
+    private static PropertyInfo _sampleHeight;
+
     /// <summary>Whether the sampler's heights are coming from the model.</summary>
     public static bool Installed => _harmony != null && _provider != null;
 
@@ -65,23 +82,28 @@ public static class TerrainSamplerCompat
         try
         {
             Type genTerra = AccessTools.TypeByName("AlgernonsTerrainSampler.TerrainSamplerGenTerra");
-            MethodInfo height = genTerra == null ? null : Array.Find(
-                genTerra.GetMethods(BindingFlags.Instance | BindingFlags.Public),
-                m => m.Name == "GetBlockColumnHeight" && m.GetParameters() is { Length: 1 } p &&
-                     p[0].ParameterType.Name == "WorldMapCoordinate");
+            Type samplerMod = AccessTools.TypeByName("AlgernonsTerrainSampler.TerrainSamplerMod");
+            MethodInfo height = CoordinateMethod(genTerra, "GetBlockColumnHeight");
             Type coordinate = height?.GetParameters()[0].ParameterType;
             MethodInfo sample = coordinate == null
                 ? null
                 : AccessTools.Method(genTerra, "SampleColumn", new[] { coordinate, typeof(int?) });
+            MethodInfo modHeight = CoordinateMethod(samplerMod, "GetBlockColumnHeight");
+            MethodInfo modSample = CoordinateMethod(samplerMod, "SampleColumn");
             _x = coordinate == null ? null : AccessTools.Property(coordinate, "X");
             _z = coordinate == null ? null : AccessTools.Property(coordinate, "Z");
+            _sampleHeight = modSample == null ? null : AccessTools.Property(modSample.ReturnType, "Height");
             if (height == null || _x == null || _z == null)
                 throw new MissingMethodException("TerrainSamplerGenTerra.GetBlockColumnHeight(WorldMapCoordinate)");
 
             _harmony = new Harmony(HarmonyId);
-            _harmony.Patch(height, prefix: new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(BeforeGetBlockColumnHeight)));
+            var answerHeight = new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(BeforeGetBlockColumnHeight));
+            _harmony.Patch(height, prefix: answerHeight);
             if (sample != null)
                 _harmony.Patch(sample, prefix: new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(BeforeSampleColumn)));
+            if (modHeight != null) _harmony.Patch(modHeight, prefix: answerHeight);
+            if (modSample != null && _sampleHeight is { CanWrite: true } && _sampleHeight.PropertyType == typeof(int))
+                _harmony.Patch(modSample, postfix: new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(AfterSampleColumn)));
 
             api.Logger.Notification(
                 "[{0}] Algernon's Terrain Sampler {1} is installed; its heights now come from the model ({2}).",
@@ -107,6 +129,16 @@ public static class TerrainSamplerCompat
     }
 
     /// <summary>
+    /// A public instance method of <paramref name="type"/> taking a single <c>WorldMapCoordinate</c>, whichever
+    /// namespace that type is in, or null.
+    /// </summary>
+    /// <param name="type">The sampler's type, or null when it was not found.</param>
+    /// <param name="name">The method's name.</param>
+    private static MethodInfo CoordinateMethod(Type type, string name) => type == null ? null : Array.Find(
+        type.GetMethods(BindingFlags.Instance | BindingFlags.Public),
+        m => m.Name == name && m.GetParameters() is { Length: 1 } p && p[0].ParameterType.Name == "WorldMapCoordinate");
+
+    /// <summary>
     /// The surface Y the model gives a <c>WorldMapCoordinate</c>, in the configured sampler mode.
     /// </summary>
     private static int Height(object coordinate) =>
@@ -118,7 +150,10 @@ public static class TerrainSamplerCompat
                 _ => SurfaceSampleMode.Full
             });
 
-    /// <summary>Harmony prefix: the whole answer, so the sampler's vanilla noise never runs.</summary>
+    /// <summary>
+    /// Harmony prefix of both <c>GetBlockColumnHeight</c>s: the whole answer, so neither the sampler's vanilla
+    /// noise nor Watersheds' is ever asked.
+    /// </summary>
     private static bool BeforeGetBlockColumnHeight(object[] __args, ref int __result)
     {
         if (_provider == null) return true;
@@ -135,5 +170,16 @@ public static class TerrainSamplerCompat
     {
         if (_provider == null || __args[1] != null) return;
         __args[1] = (int?)Height(__args[0]);
+    }
+
+    /// <summary>
+    /// Harmony postfix of the sampler's public <c>SampleColumn</c>: puts the model's height in the sample,
+    /// whichever generator made the rest of it. The sample is a readonly struct; Harmony hands it over
+    /// boxed, so its init-only <c>Height</c> is set on the box, which Harmony unboxes into the result.
+    /// </summary>
+    private static void AfterSampleColumn(object[] __args, ref object __result)
+    {
+        if (_provider == null || __result == null) return;
+        _sampleHeight.SetValue(__result, Height(__args[0]));
     }
 }

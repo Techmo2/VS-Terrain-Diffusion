@@ -34,7 +34,7 @@ world's terrain to the network. Drag to pan, scroll to zoom, hover for every lay
 
 | Group               | Layers |
 | ------------------- | ------ |
-| Coarse model input  | Requested elevation, temperature, precipitation, their seasonality and river basin conditioning |
+| Coarse model input  | Requested elevation, temperature, precipitation and their seasonality |
 | Coarse model output | Elevation, temperature, precipitation and their seasonality |
 | Full resolution     | Elevation, slope, temperature, precipitation, seasonality, Köppen class, diurnal range, rainfall byte, forest and shrub cover |
 | Vanilla             | Surface height as built, ocean map, forest map, shrub map |

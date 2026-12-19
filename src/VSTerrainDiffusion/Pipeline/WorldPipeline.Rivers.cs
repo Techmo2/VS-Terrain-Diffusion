@@ -6,9 +6,18 @@ using VSTerrainDiffusion.Tensors;
 namespace VSTerrainDiffusion.Pipeline;
 
 /// <summary>
-/// River control (<see cref="RiverControlConfig"/>): the latent steps steered along rivers routed on
-/// the world itself, as terrain-diffusion's conditioning lab does in its routed modes
-/// (<c>inference/stream_field.py</c>). The world's <see cref="RiverRouting"/> says what is routed.
+/// River control: the latent steps of a base model that reads rivers
+/// (<see cref="BaseModelSpec.CarvesRivers"/>) steered along the world's rivers. Where those come from:
+/// <list type="bullet">
+/// <item><b>Other mods</b> (the default): the drawing of the world's river input sources
+/// (<see cref="Api.RiverInputs"/>: Rivers' network, Watersheds' streams, any mod's own), handed in as
+/// <see cref="RiverInputs"/>. Both steps are steered from the start, so no model runs twice, and
+/// nothing is routed here.</item>
+/// <item><b>This mod's own routing</b>, only while <see cref="OwnRivers.Enabled"/>: rivers routed on the
+/// world itself, as terrain-diffusion's conditioning lab does in its routed modes
+/// (<c>inference/stream_field.py</c>), with the world's <see cref="RiverRouting"/> saying what is
+/// routed. The rest of this summary is about that path.</item>
+/// </list>
 ///
 /// On the draft (<see cref="RiverRouting.Draft"/>, the lab's "draft" mode; <c>world_pipeline.py</c>,
 /// <c>_separate_draft</c>), the stages are:
@@ -53,8 +62,15 @@ public sealed partial class WorldPipeline
     /// <summary>The rivers. Null when river control is off.</summary>
     private readonly StreamField _streams;
 
-    /// <summary>Whether the latent steps are steered along the draft's rivers.</summary>
+    /// <summary>Whether the latent steps are steered along rivers (the world's base model reads them).</summary>
     internal bool RiverControlOn => _controlledModel != null;
+
+    /// <summary>
+    /// The world's river input sources' drawing, which steers the latent steps when this mod's own
+    /// routing is off (<see cref="OwnRivers"/>); null for none, which draws nothing (every window's
+    /// control image empty: the model is told nothing and makes the terrain it would unsteered).
+    /// </summary>
+    public IRiverControlSource RiverInputs { private get; init; }
 
     /// <summary>The rivers the latent steps are steered along, or null when river control is off.</summary>
     public StreamField Streams => _streams;
@@ -69,8 +85,10 @@ public sealed partial class WorldPipeline
     public float[] RoutedElevation(int i1, int j1, int i2, int j2) => _streams?.RoutedElevation(i1, j1, i2, j2);
 
     /// <summary>
-    /// Builds the rivers and what they are routed on, when river control is on and its model is
-    /// loaded: on the draft, its stages too. Called by the constructor once the coarse map exists.
+    /// Builds the rivers and what they are routed on, when river control is on, its model is loaded
+    /// and this mod routes the rivers itself (<see cref="OwnRivers"/>): on the draft, its stages too.
+    /// Called by the constructor once the coarse map exists. Rivers drawn by other mods need nothing
+    /// built here (<see cref="RiverInputs"/>).
     /// </summary>
     /// <param name="draftLatents">The draft's latents.</param>
     /// <param name="draftResidual">The draft's residual.</param>
@@ -79,7 +97,7 @@ public sealed partial class WorldPipeline
     private void BuildRiverStages(out InfiniteTensor draftLatents, out InfiniteTensor draftResidual,
                                   out DraftTerrain draft, out StreamField streams)
     {
-        if (!RiverControlOn)
+        if (!RiverControlOn || !OwnRivers.Enabled)
         {
             draftLatents = draftResidual = null;
             draft = null;
@@ -118,7 +136,8 @@ public sealed partial class WorldPipeline
     /// <summary>
     /// The control images of a batch of latent windows and the strength each is steered at: the rivers
     /// under each window's 64 latent pixels, which are 64 x <see cref="_latentCompression"/> native
-    /// pixels from its first.
+    /// pixels from its first. From this mod's own routing while it is on (<see cref="OwnRivers"/>), else
+    /// from the world's river input sources.
     /// </summary>
     /// <param name="windowIndices">The windows (channel, I, J).</param>
     /// <returns>[batch, <see cref="ControlImage.Channels"/>, size, size] and [batch].</returns>
@@ -129,16 +148,27 @@ public sealed partial class WorldPipeline
         var control = new float[batch * image];
         var scale = new float[batch];
         var streams = new byte[size * size];
-        float[] levels = _streams.Levels ? new float[size * size] : null;
+        bool levelsWanted = _streams?.Levels ?? true;
+        float[] levels = levelsWanted ? new float[size * size] : null;
+        byte[] cover = _streams == null ? new byte[size * size] : null;
 
         for (int b = 0; b < batch; b++)
         {
             int[] windowIndex = windowIndices[b];
             int i0 = windowIndex[1] * LatentTileStride * _latentCompression;
             int j0 = windowIndex[2] * LatentTileStride * _latentCompression;
-            _streams.Window(i0, j0, size, streams, levels);
-            ControlImage.Encode(streams, levels, size, control, b * image);
             scale[b] = _riverStrength;
+            if (_streams != null)
+            {
+                _streams.Window(i0, j0, size, streams, levels);
+                ControlImage.Encode(streams, levels, null, size, control, b * image);
+            }
+            else if (RiverInputs != null)
+            {
+                RiverInputs.Window(i0, j0, size, streams, levels, cover);
+                ControlImage.Encode(streams, levels, cover, size, control, b * image);
+            }
+            // With neither, the window's image stays all zeros: nothing drawn, nothing said.
         }
         return (control, scale);
     }
@@ -147,12 +177,13 @@ public sealed partial class WorldPipeline
     private string RiverTimingSummary => !RiverControlOn
         ? ""
         : $", river control [{_controlledModel.Backend}] {_controlledModel.RunCount} calls/{_controlledModel.RunItems} items/" +
-          $"{_controlledModel.RunMilliseconds} ms, {_streams.Status}";
+          $"{_controlledModel.RunMilliseconds} ms, {_streams?.Status ?? RiverInputs?.Status ?? "no river inputs"}";
 
-    /// <summary>Forgets the draft and its rivers (the world or its seed changed).</summary>
+    /// <summary>Forgets the draft and its rivers, or the drawings (the world or its seed changed).</summary>
     private void ResetRivers()
     {
         _draft?.Reset();
         _streams?.Reset();
+        RiverInputs?.Reset();
     }
 }

@@ -108,27 +108,11 @@ public sealed partial class SyntheticMapFactory
     /// <summary>Where the sea goes, or null when the noise decides.</summary>
     private readonly ILandmaskSource _landmask;
 
-    /// <summary>Where rivers lower the land, or null.</summary>
-    private readonly IRiverBasinSource _riverBasins;
-
-    /// <summary>
-    /// How far a fully-river cell's land rank is pulled down towards sea level.
-    ///
-    /// Measured, not guessed (tools/RiverBasinResponse, 48x48 coarse cells, a 3-cell corridor, at
-    /// the shipped landmaskNoiseLevel of 0.1): 0.5 takes a corridor from 466 m to 251 m against
-    /// ~500 m either side - a 45% drop, with every cell still land. 1.0 takes it to 28 m, a 94%
-    /// drop, but a fifth of the corridor ends up under water, which turns rivers into inlets.
-    /// Binding the conditioning tighter than 0.1 is worth about five more points and costs more
-    /// drowned cells, so the coastline setting is left alone.
-    /// </summary>
-    private readonly float _riverBasinDepth;
-
     /// <summary>How completely the landmask overrides the noise, 0 to 1.</summary>
     private readonly float _landmaskStrength;
 
     /// <summary>
-    /// Extra basin depth per pixel from structure sites, already multiplied out (0 to 1), or null.
-    /// The deeper of this and the river basin applies.
+    /// Basin depth per pixel from structure sites, already multiplied out (0 to 1), or null.
     /// </summary>
     private readonly Func<int, int, int, int, float[]> _siteBasins;
 
@@ -154,12 +138,9 @@ public sealed partial class SyntheticMapFactory
     /// <param name="landmaskStrength">How completely the landmask overrides the noise, 0 to 1.</param>
     /// <param name="climate">The world's global temperature and precipitation settings.</param>
     /// <param name="latitude">Bands the climate channels north to south, or null to leave them flat.</param>
-    /// <param name="riverBasins">Lowers the land where a river network runs, or null for none.</param>
-    /// <param name="riverBasinDepth">How far a fully-river cell is pulled towards sea level, 0 to 1.</param>
     /// <param name="siteBasins">Per-pixel basin depth from structure sites over (x1, y1, x2, y2), or null.</param>
     public SyntheticMapFactory(ulong worldSeed, ILandmaskSource landmask = null, float landmaskStrength = 1f,
                                ClimateShift climate = default, ILatitudeSource latitude = null,
-                               IRiverBasinSource riverBasins = null, float riverBasinDepth = 0f,
                                Func<int, int, int, int, float[]> siteBasins = null)
     {
         _siteBasins = siteBasins;
@@ -172,8 +153,6 @@ public sealed partial class SyntheticMapFactory
 
         _landmask = landmaskStrength > 0f ? landmask : null;
         _landmaskStrength = Math.Clamp(landmaskStrength, 0f, 1f);
-        _riverBasinDepth = Math.Clamp(riverBasinDepth, 0f, 1f);
-        _riverBasins = _riverBasinDepth > 0f ? riverBasins : null;
         _seaPosition = FindSeaPosition(_dataQuantiles[0]);
         _latitude = latitude != null && !latitude.IsNeutral ? latitude : null;
 
@@ -281,15 +260,7 @@ public sealed partial class SyntheticMapFactory
                 $"the {w}x{h} coarse window at ({x1}, {y1}), where {plane} were needed.");
         }
 
-        float[] basins = _riverBasins?.BasinStrength(x1, y1, x2, y2);
-        if (basins != null && basins.Length != plane)
-        {
-            throw DiffusionFailure.Fatal(
-                $"The river basin map returned {basins.Length} values for the {w}x{h} coarse window " +
-                $"at ({x1}, {y1}), where {plane} were needed.");
-        }
-
-        float[] depths = BasinDepths(basins, x1, y1, x2, y2, plane);
+        float[] depths = BasinDepths(x1, y1, x2, y2, plane);
 
         // Rows run along Z, which is the axis latitude is measured on, so a band is one climate per
         // row. Resolved up front because the two banded channels want the same rows.
@@ -336,8 +307,8 @@ public sealed partial class SyntheticMapFactory
                     }
                     else if (ch == 0 && depths != null)
                     {
-                        // No landmask, so the model picks its own coastline - but a river still
-                        // wants low ground under it.
+                        // No landmask, so the model picks its own coastline - but a structure
+                        // site's basin still wants low ground under it.
                         channel[k] = SampleTable(dq,
                             ApplyBasin(TablePosition(noise, nq), depths[k], dq.Length));
                     }
@@ -364,31 +335,19 @@ public sealed partial class SyntheticMapFactory
         return Combine(raw, plane);
     }
 
-    /// <summary>
-    /// How far each pixel's land rank is pulled towards sea level: the deeper of the river basin
-    /// and any structure site.
-    /// </summary>
-    /// <param name="basins">River basin strength per pixel, 0 to 1, or null.</param>
+    /// <summary>How far each pixel's land rank is pulled towards sea level by structure sites.</summary>
     /// <param name="x1">The window's first column.</param>
     /// <param name="y1">The window's first row.</param>
     /// <param name="x2">The column past the window.</param>
     /// <param name="y2">The row past the window.</param>
     /// <param name="plane">Pixels in the window.</param>
     /// <returns>Depths 0 to 1 per pixel, or null when nothing lowers this window.</returns>
-    private float[] BasinDepths(float[] basins, int x1, int y1, int x2, int y2, int plane)
+    private float[] BasinDepths(int x1, int y1, int x2, int y2, int plane)
     {
-        float[] depths = null;
-        if (basins != null)
-        {
-            depths = new float[plane];
-            for (int k = 0; k < plane; k++) depths[k] = Math.Clamp(basins[k], 0f, 1f) * _riverBasinDepth;
-        }
         float[] sites = _siteBasins?.Invoke(x1, y1, x2, y2);
-        if (sites != null)
-        {
-            depths ??= new float[plane];
-            for (int k = 0; k < plane; k++) depths[k] = Math.Max(depths[k], Math.Clamp(sites[k], 0f, 1f));
-        }
+        if (sites == null) return null;
+        var depths = new float[plane];
+        for (int k = 0; k < plane; k++) depths[k] = Math.Clamp(sites[k], 0f, 1f);
         return depths;
     }
 
@@ -466,16 +425,13 @@ public sealed partial class SyntheticMapFactory
     }
 
     /// <summary>
-    /// Lowers a land rank towards sea level where a river system runs.
+    /// Lowers a land rank towards sea level where a structure site asks for low ground
+    /// (<see cref="CoarseConditioningSite.BasinDepth"/>).
     ///
-    /// Only ever pulls downwards, and only within the land half: a valley is low ground, not sea,
-    /// and a river that came out under water would be no river at all. Ordering inside the land
-    /// half is preserved, so a mountainous region with a river through it still reads as higher
-    /// than a plain with one - it is the whole cell that settles, not the landscape that flattens.
-    ///
-    /// This is the only thing the model can be told about a river. One coarse pixel is 512 blocks
-    /// at the default scale, so what arrives is "somewhere in this half kilometre there is a river
-    /// system", and what comes back is ground low enough to have carried one.
+    /// Only ever pulls downwards, and only within the land half: a basin is low ground, not sea.
+    /// Ordering inside the land half is preserved, so a mountainous region with a basin in it still
+    /// reads as higher than a plain with one - it is the whole cell that settles, not the landscape
+    /// that flattens.
     /// </summary>
     private float ApplyBasin(float position, float basin, int tableLength)
     {

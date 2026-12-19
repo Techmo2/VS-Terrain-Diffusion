@@ -35,7 +35,7 @@ ROCm, OpenVINO and TensorRT RTX are opt-in. See [Performance](docs/performance.m
 | Climate map              | Model temperature and rainfall, real lapse rate, latitude bands |
 | Forest and shrub maps    | Model moisture and growing season                             |
 | Seasons                  | Each place's own seasonality, including rain                  |
-| Lakes and rivers         | A drainage graph solved on the model's heights                |
+| Lakes                    | Basins filled to their spill points on the model's heights    |
 | Surface                  | Bare rock on steep slopes, glacier ice where summers freeze   |
 | Spawn                    | Land in the world's starting climate                          |
 
@@ -47,8 +47,10 @@ Upheaval rate settings have no effect, because the generator that read them is r
 | Page                                        | Covers                                                       |
 | ------------------------------------------- | ------------------------------------------------------------ |
 | [World settings](docs/world-settings.md)    | The Terrain Diffusion tab, and how vanilla's settings apply  |
-| [How it works](docs/how-it-works.md)        | Scale, climate, seasons, lakes and rivers                    |
+| [How it works](docs/how-it-works.md)        | Scale, climate, seasons, lakes                               |
 | [Other mods](docs/other-mods.md)            | Rivers, Terrain Sampler, Watersheds and the climate API      |
+| [River inputs](docs/river-inputs.md)        | Rivers drawn for the river base models; the API for other mods |
+| [Terrain API](docs/terrain-api.md)          | Asking the model: sea, coarse map, routing ground, terrain   |
 | [Performance](docs/performance.md)          | Devices, precisions, stutter, memory                         |
 | [Servers](docs/servers.md)                  | Tile database, and pregenerating on another machine          |
 | [Commands](docs/commands.md)                | `/tdiff` and the debug map                                   |
@@ -65,6 +67,14 @@ Both take an optional configuration (default `Release`) and write
 `dist/vsterraindiffusion_<version>.zip`. They need the .NET 10 SDK and a Vintage Story install, found
 at `/opt/vintagestory`, `~/Vintagestory` or `%APPDATA%\Vintagestory`. Set `VINTAGE_STORY` to use
 another.
+
+```bash
+./install.sh          # Linux: build, then install into the game
+```
+
+builds the same way, removes every copy of the mod from `~/.config/VintagestoryData/Mods` (any version,
+any file name: it goes by the id in `modinfo.json`), and copies the new zip in. Set `VINTAGE_STORY_DATA`
+if the game's data folder is elsewhere. A running game keeps its build until restarted.
 
 `doxygen` from the repository root builds the code documentation into `docs/api/html`.
 

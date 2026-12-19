@@ -31,31 +31,6 @@ public sealed partial class DebugMapServer
         }
     }
 
-    /// <summary>
-    /// What the model was told about rivers at a position, on the same 0 to 1 scale the
-    /// conditioning uses. Zero where this world has no river network.
-    /// </summary>
-    private float BasinAt(int blockX, int blockZ)
-    {
-        if (_riverBasins == null) return 0f;
-
-        try
-        {
-            int blocksPerCell = 32 * WorldPipelineModelConfig.Instance.LatentCompression
-                                * Math.Max(1, _settings.Scale);
-            int j = (int)Math.Floor((blockX - (double)_settings.OriginBlockX) / blocksPerCell);
-            int i = (int)Math.Floor((blockZ - (double)_settings.OriginBlockZ) / blocksPerCell);
-
-            // x then y, the same order the landmask and the synthetic map use.
-            float[] strength = _riverBasins.BasinStrength(j, i, j + 1, i + 1);
-            return strength is { Length: > 0 } ? strength[0] : 0f;
-        }
-        catch (Exception)
-        {
-            return 0f;
-        }
-    }
-
     /// <summary>The map pixel under a block of a tile, from <see cref="DiffusionForestMapLayer.CoverWithin"/>.</summary>
     private static float MapPixel(int[] map, DiffusionForestMapLayer layer, int blockX, int blockZ, int tileSize)
     {
@@ -118,9 +93,8 @@ public sealed partial class DebugMapServer
         // below this to lose.
         int centreX = tile.BlockX + size / 2, centreZ = tile.BlockZ + size / 2;
         TerrainDiffusionProvider.CoarseProbe? probe = _provider.ProbeCoarseAt(centreX, centreZ);
-        float basin = BasinAt(centreX, centreZ);
 
-        // Seven input layers then five coarse outputs, all flat across the tile, in the order of
+        // Six input layers then five coarse outputs, all flat across the tile, in the order of
         // CoarseLayerIds.
         var coarseValues = new float[CoarseLayerIds.Length];
         if (probe != null)
@@ -128,12 +102,7 @@ public sealed partial class DebugMapServer
             TerrainDiffusionProvider.CoarseProbe p = probe.Value;
             for (int c = 0; c < 5; c++) coarseValues[c] = p.Conditioning[c];
             coarseValues[5] = p.SeaFraction < 0f ? 0f : p.SeaFraction;
-            coarseValues[6] = basin;
-            for (int c = 0; c < 5; c++) coarseValues[7 + c] = p.Output[c];
-        }
-        else
-        {
-            coarseValues[6] = basin;
+            for (int c = 0; c < 5; c++) coarseValues[6 + c] = p.Output[c];
         }
 
         // The map pixels over this tile at each stage - the model's cover, vanilla's map and the two

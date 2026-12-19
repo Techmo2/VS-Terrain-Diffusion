@@ -37,6 +37,18 @@ public static partial class RiversCompat
     /// <summary>Whether the per-chunk river samples can be asked for.</summary>
     private static bool _available;
 
+    /// <summary>
+    /// Whether the river network can be read (<see cref="ResolveNetwork"/>): its instance, regions,
+    /// segments and samples. Needs nothing installed, so it holds alongside Watersheds too.
+    /// </summary>
+    private static bool _networkResolved;
+
+    /// <summary>
+    /// Whether the shape of Rivers' valleys has been read (<see cref="ResolveValleys"/>): their width,
+    /// strength and noise. Like the network, needs nothing installed.
+    /// </summary>
+    private static bool _valleysResolved;
+
     /// <summary><c>RiversApi.GetRiverSamplesForChunkAndSetChunkRiverData</c>.</summary>
     private static MethodInfo _samplesForChunk;
 
@@ -66,7 +78,7 @@ public static partial class RiversCompat
 
     /// <summary>
     /// Rivers' <c>maxValleyWidth</c>: blocks from a river within which the ground is pulled down. Read once
-    /// at install; Rivers loads its config before any world generates and never reloads it.
+    /// by <see cref="ResolveValleys"/>; Rivers loads its config before any world generates and never reloads it.
     /// </summary>
     private static double _maxValleyWidth;
 
@@ -153,39 +165,19 @@ public static partial class RiversCompat
 
         try
         {
+            // The network itself, for drawing it for the model and for keeping lakes off its channels.
+            // Optional: without it the channels are still cut, just into terrain that did not expect them.
+            ResolveNetwork(api);
             _samplesForChunk = AccessTools.Method(riversApi, "GetRiverSamplesForChunkAndSetChunkRiverData");
-            _riverDistance = FieldReader(sampleType, "riverDistance");
-            _bankFactor = FieldReader(sampleType, "bankFactor");
+            _riverDistance ??= FieldReader(sampleType, "riverDistance");
+            _bankFactor ??= FieldReader(sampleType, "bankFactor");
 
             object config = AccessTools.Property(configType, "Loaded")?.GetValue(null);
             if (_samplesForChunk == null || _riverDistance == null || _bankFactor == null || config == null) return;
 
             ScaleOceanThresholdForWorldHeight(api, configType, config);
             PatchRiverMouths(api, config);
-
-            _maxValleyWidth = Read<double>(config, "maxValleyWidth");
-            _valleyStrengthMin = Read<float>(config, "valleyStrengthMin");
-            _valleyStrengthMax = Read<float>(config, "valleyStrengthMax");
-            _noiseExpansion = Read<float>(config, "noiseExpansion");
-            _heightBoost = Read<int>(config, "heightBoost");
-            _topFactor = Read<float>(config, "topFactor");
-
-            // Rivers widens its valleys with a noise field of its own. Borrowing the same instance
-            // keeps the valleys identical to the ones its own generator would have cut.
-            object noise = AccessTools.Field(riversApi, "valleyNoise")?.GetValue(null);
-            MethodInfo getNoise = noise == null
-                ? null
-                : AccessTools.Method(noise.GetType(), "GetNoise", new[] { typeof(double), typeof(double) });
-            if (getNoise == null || getNoise.ReturnType != typeof(float)) return;
-            _valleyNoise = (System.Func<double, double, float>)Delegate.CreateDelegate(
-                typeof(System.Func<double, double, float>), noise, getNoise);
-
-            // The network itself, for conditioning the model on where the rivers will be. Optional:
-            // without it the channels are still cut, just into terrain that did not expect them.
-            _instance = AccessTools.Property(riversApi, "Instance")?.GetValue(null);
-            _getRiverRegion = AccessTools.Method(riversApi, "GetRiverRegion");
-            _getSegments = AccessTools.Method(riversApi, "GetSegmentsInRangeOfChunk");
-            _sampleRiver = SampleReader(AccessTools.Method(riversApi, "SampleRiver"), sampleType);
+            if (!ResolveValleys(api)) return;
 
             _available = true;
             Installed = true;
@@ -200,6 +192,103 @@ public static partial class RiversCompat
                 DiffusionPaths.ModId, e.Message);
         }
     }
+
+    /// <summary>
+    /// Resolves the parts of Rivers that say where its rivers run - its instance, a chunk's region and
+    /// segments, and a column's sample - without changing anything Rivers does. Enough to draw the network
+    /// for the model (<see cref="RiversRiverSource"/>) and to keep lakes off its channels; nothing is cut.
+    /// Called by <see cref="TryInstall"/>, and on its own when Watersheds generates the world, because
+    /// Watersheds then arranges the carving with Rivers itself. Safe to call more than once.
+    /// </summary>
+    /// <param name="api">The server, for the warning when the network cannot be read.</param>
+    /// <returns>Whether the network can be read (<see cref="CanSampleNetwork"/>).</returns>
+    public static bool ResolveNetwork(ICoreServerAPI api)
+    {
+        if (_networkResolved) return true;
+
+        Type riversApi = ResolveType();
+        Type sampleType = AccessTools.TypeByName("Rivers.RiverSample");
+        if (riversApi == null || sampleType == null) return false;
+
+        try
+        {
+            _riverDistance = FieldReader(sampleType, "riverDistance");
+            _bankFactor = FieldReader(sampleType, "bankFactor");
+            _instance = AccessTools.Property(riversApi, "Instance")?.GetValue(null);
+            _getRiverRegion = AccessTools.Method(riversApi, "GetRiverRegion");
+            _getSegments = AccessTools.Method(riversApi, "GetSegmentsInRangeOfChunk");
+            _sampleRiver = SampleReader(AccessTools.Method(riversApi, "SampleRiver"), sampleType);
+        }
+        catch (Exception e)
+        {
+            api.Logger.Warning("[{0}] Rivers' river network could not be read: {1}", DiffusionPaths.ModId, e.Message);
+            return false;
+        }
+
+        _networkResolved = _riverDistance != null && _bankFactor != null && _instance != null
+                           && _getRiverRegion != null && _getSegments != null && _sampleRiver != null;
+        return _networkResolved;
+    }
+
+    /// <summary>
+    /// Reads how Rivers shapes its valleys - how far they reach, how strongly they pull the ground down,
+    /// the noise that varies that - and where it centres its channels, so <see cref="ValleyHeight"/> can
+    /// bring the model's ground down into them as Rivers' own terrain generator would. Changes nothing in
+    /// Rivers. Called by <see cref="TryInstall"/>, and on its own when Watersheds generates the world:
+    /// Watersheds shapes Rivers' valleys in its column builder and height sampler, which this mod answers
+    /// in its place (<see cref="WatershedsCompat"/>). Safe to call more than once.
+    /// </summary>
+    /// <param name="api">The server, for the warning when the valleys cannot be read.</param>
+    /// <returns>Whether valleys can be shaped (<see cref="CanShapeValleys"/>).</returns>
+    public static bool ResolveValleys(ICoreServerAPI api)
+    {
+        if (_valleysResolved) return true;
+
+        Type riversApi = ResolveType();
+        object config = LoadedConfig();
+        if (riversApi == null || config == null) return false;
+
+        try
+        {
+            // Rivers varies its valleys with a noise field of its own. Borrowing the same instance keeps
+            // them identical to the ones its own generator, or Watersheds', would have shaped.
+            object noise = AccessTools.Field(riversApi, "valleyNoise")?.GetValue(null);
+            MethodInfo getNoise = noise == null
+                ? null
+                : AccessTools.Method(noise.GetType(), "GetNoise", new[] { typeof(double), typeof(double) });
+            if (getNoise == null || getNoise.ReturnType != typeof(float))
+            {
+                api.Logger.Warning("[{0}] Rivers' valley noise could not be found, so its valleys are not shaped.",
+                    DiffusionPaths.ModId);
+                return false;
+            }
+
+            _valleyNoise = (System.Func<double, double, float>)Delegate.CreateDelegate(
+                typeof(System.Func<double, double, float>), noise, getNoise);
+            _maxValleyWidth = Read<double>(config, "maxValleyWidth");
+            _valleyStrengthMin = Read<float>(config, "valleyStrengthMin");
+            _valleyStrengthMax = Read<float>(config, "valleyStrengthMax");
+            _noiseExpansion = Read<float>(config, "noiseExpansion");
+            _heightBoost = Read<int>(config, "heightBoost");
+            _topFactor = Read<float>(config, "topFactor");
+        }
+        catch (Exception e)
+        {
+            api.Logger.Warning("[{0}] Rivers' valley settings could not be read, so its valleys are not shaped: {1}",
+                DiffusionPaths.ModId, e.Message);
+            return false;
+        }
+
+        _valleysResolved = true;
+        return true;
+    }
+
+    /// <summary>
+    /// The installed Rivers' mod version, for a river input source's identity; "unknown" when it cannot be read.
+    /// </summary>
+    /// <param name="api">The server.</param>
+    public static string ModVersion(ICoreAPI api) =>
+        api?.ModLoader?.GetMod("rivers")?.Info?.Version ?? "unknown";
 
     /// <summary>
     /// Undoes the world-height scaling in Rivers' test for where the sea begins, so rivers reach it.
@@ -345,6 +434,11 @@ public static partial class RiversCompat
         _instance = null;
         _resolved = false;
         _available = false;
+        _networkResolved = false;
+        _valleysResolved = false;
+        ForgetCachedContexts();
+        _getRiverRegion = null;
+        _getSegments = null;
         Installed = false;
         _samplesForChunk = null;
         _riverDistance = null;

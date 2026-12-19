@@ -48,11 +48,11 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>The generated climate published to other mods; see <see cref="Climate"/>.</summary>
     private Api.TerrainClimate _climate;
 
+    /// <summary>What other mods can ask this world's model; see <see cref="World"/>.</summary>
+    private Api.DiffusionWorld _world;
+
     /// <summary>Story structures' climates and landforms the model is asked for (experimental), or null.</summary>
     private List<CoarseConditioningSite> _conditioningSites;
-
-    /// <summary>What the model was told about rivers, kept so the debug map can show it; null without Rivers.</summary>
-    private IRiverBasinSource _riverBasins;
 
     /// <summary>The chunk column generator that writes the terrain.</summary>
     private GenDiffusionTerra _generator;
@@ -95,6 +95,13 @@ public class TerrainDiffusionModSystem : ModSystem
     /// null until this world's generator is ready or on a world the mod is not generating.
     /// </summary>
     public Api.TerrainClimate Climate => _climate;
+
+    /// <summary>
+    /// What other mods can ask this world's model (see <see cref="Api.DiffusionWorld"/>), the same as
+    /// <see cref="Api.TerrainDiffusion.World"/>: server side, and null until this world's generator is
+    /// ready or on a world the mod is not generating.
+    /// </summary>
+    public Api.DiffusionWorld World => _world;
 
     /// <summary>The world's resolved settings, or null before the world generator initialises.</summary>
     internal DiffusionWorldSettings Settings => _settings;
@@ -226,6 +233,9 @@ public class TerrainDiffusionModSystem : ModSystem
             return;
         }
 
+        // On /wgen regen, an edit to the bare-rock angles in the file applies to the chunks it redoes.
+        DiffusionConfig.RereadSurfaceSettings(_api);
+
         // Blocks until the assets are on disk, downloading them if the directory was emptied or
         // never populated. The metre-to-block mapping hangs off the native resolution it brings.
         PipelineModels models = LoadModels();
@@ -238,14 +248,30 @@ public class TerrainDiffusionModSystem : ModSystem
         _conditioningSites = DiffusionConfig.Instance.WorldGen.StructureConditioning
             ? StoryStructureConditioning.Read(_api, _settings, _api.Logger)
             : null;
-        _provider = new TerrainDiffusionProvider(
+
+        // The rivers other mods draw for a base model that reads them. The Watersheds source routes over
+        // the provider's routing surface, which it asks for only once drawing begins, by when it exists.
+        TerrainDiffusionProvider provider = null;
+        Api.RiverInputSet riverInputs = RiverInputSetup.ForWorld(_api, () => provider.RoutingSurface);
+        _provider = provider = new TerrainDiffusionProvider(
             WorldSeed(), models, _settings, _api.Logger, landmask,
-            _riverBasins, _settings.RiverBasinDepth, StoredTileSize(), _conditioningSites);
-        _climate = new Api.TerrainClimate(_provider);
+            StoredTileSize(), _conditioningSites, riverInputs);
+        _world = new Api.DiffusionWorld(_provider, _api.Logger,
+            action => _api.Event.EnqueueMainThreadTask(action, "terraindiffusion-request"));
+        _climate = _world.Climate;
+
+        // Before anything generates: drawing Watersheds' streams sets its network building going, whose
+        // height questions must already be answered here.
+        _terrainHandler.HandOverToWatersheds(_provider,
+            riverInputs?.Has(WatershedsRiverSource.SourceId) == true ? _provider.RoutingSurface : null);
 
         // Before anything builds a Rivers region, which the spawn search below is the first to do.
         if (RiversCompat.Installed) RiversCompat.UseModelSea(_provider.IsCoarseSea);
         TerrainSamplerCompat.Install(_api, _provider);
+
+        // Other mods may ask the model from here on: the sea and the routing ground at once, the terrain
+        // itself once the heights are settled below.
+        Api.TerrainDiffusion.Start(_world, _api.Logger);
 
         TerrainDiffusionProvider.SpawnCandidate? spawn = SearchAndCalibrate(landmask);
 
@@ -263,7 +289,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _riverWater = _water != null ? new RiverWaterPass(_api) : null;
         _riverBanks = _water != null && _water.RiverMode != RiverMode.Off ? new RiverBanks(_api, () => _worldgenBlocks) : null;
 
-        _terrainHandler.Install(OnTerrainPass, _provider);
+        _terrainHandler.Install(OnTerrainPass);
         _forestLayer = _shrubLayer = null;
         (_forestLayer, _shrubLayer) = MapLayerInstaller.Install(_api, _provider, _settings);
 
@@ -275,6 +301,9 @@ public class TerrainDiffusionModSystem : ModSystem
 
         _api.Logger.Notification("[{0}] Active: {1}", DiffusionPaths.ModId, _settings.Describe());
         WarnAboutWorldHeight();
+
+        // Everything the terrain is made with is in place: other mods may ask for it from here on.
+        _world.MarkReady();
         _pregeneration.Resume(_provider);
     }
 
@@ -299,6 +328,9 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>Stops and drops what a previous initialisation built: the pregen job, the water and the terrain.</summary>
     private void ReleaseWorldState()
     {
+        Api.TerrainDiffusion.End();
+        _world = null;
+        Api.RiverInputs.EndWorld();
         _pregeneration.Stop(forget: false);
         _water?.Dispose();
         _water = null;
@@ -306,29 +338,31 @@ public class TerrainDiffusionModSystem : ModSystem
     }
 
     /// <summary>
-    /// Hooks into Rivers, when it is generating this world's rivers, and decides whether the model
-    /// shapes valleys for them. Before the provider, because the first coarse window is built during
-    /// the spawn search and a window generated without the rivers would be cached and then seam
-    /// against every one after it.
+    /// Connects to Rivers, before the river inputs are chosen (they draw Rivers' network only if it can be
+    /// read) and so before the provider. The model learns of Rivers' rivers only through those inputs, with
+    /// a base model that reads rivers.
+    ///
+    /// <para>Without Watersheds, this mod generates Rivers' rivers: it hooks in to cut their valleys and
+    /// channels into the model's terrain (<see cref="RiversCompat.TryInstall"/>). With Watersheds, Watersheds
+    /// absorbs Rivers and cuts the channels itself, so Rivers is only read: its network
+    /// (<see cref="RiversCompat.ResolveNetwork"/>), which the model is told of, and the shape of its valleys
+    /// (<see cref="RiversCompat.ResolveValleys"/>), which <see cref="WatershedsCompat"/> brings the model's
+    /// ground down into as Watersheds' own terrain would have been. Rivers keeps its water at sea level, so
+    /// without both, Watersheds cuts each channel straight down through whatever ground stands there.</para>
     /// </summary>
     private void SetUpRivers()
     {
-        bool rivers = !WatershedsCompat.IsPresent(_api) && RiversCompat.IsPresent(_api);
-        if (rivers) RiversCompat.TryInstall(_api);
+        if (!OwnRivers.Enabled) _api.Logger.Notification("[{0}] " + OwnRivers.OffNotice, DiffusionPaths.ModId);
+        if (!RiversCompat.IsPresent(_api)) return;
 
-        // At a valley depth of 0 the basins would weigh nothing, and building them costs Rivers a
-        // whole region for every 32 km a coarse window covers - minutes at high scales.
-        _riverBasins = rivers && RiversCompat.CanSampleNetwork && _settings.RiverBasinDepth > 0f
-            ? new RiverBasinMap(_settings, _api.Logger)
-            : null;
-        if (RiversCompat.Installed)
+        if (WatershedsCompat.IsPresent(_api))
         {
-            string shaping = _riverBasins != null
-                ? "The model shapes valleys for the rivers, {1:0}% deep (terraindiffusionRiverValleyDepth)."
-                : _settings.RiverBasinDepth > 0f
-                    ? "This Rivers version does not expose its river network, so the model is not shaped around the rivers."
-                    : "The model is not shaped around the rivers (terraindiffusionRiverValleyDepth {1:0}%).";
-            _api.Logger.Notification("[{0}] " + shaping, DiffusionPaths.ModId, _settings.RiverBasinDepth * 100f);
+            RiversCompat.ResolveNetwork(_api);
+            RiversCompat.ResolveValleys(_api);
+        }
+        else
+        {
+            RiversCompat.TryInstall(_api);
         }
     }
 
@@ -361,6 +395,8 @@ public class TerrainDiffusionModSystem : ModSystem
         // Must happen before anything asks for a tile: it decides the metre-to-block mapping every
         // surface height is computed from.
         HeightCalibration.Apply(_api, _provider, _settings, spawn);
+        // Other mods' rivers are drawn from here on, and what was made without them goes.
+        _provider.HeightsSettled();
         if (calibrates) AttachTileStore(landmask);
         return spawn;
     }
@@ -452,7 +488,7 @@ public class TerrainDiffusionModSystem : ModSystem
         int port = DiffusionConfig.Instance.DebugMapPort;
         if (port == 0) return;
 
-        var server = new DebugMapServer(_api.Logger, _provider, _settings, _riverBasins,
+        var server = new DebugMapServer(_api.Logger, _provider, _settings,
             () => PlayerProximity.Markers(_api?.World), () => (_forestLayer, _shrubLayer), BuiltSurface);
         if (server.Start(DiffusionConfig.Instance.DebugMapBindAddress, port))
         {
@@ -586,6 +622,15 @@ public class TerrainDiffusionModSystem : ModSystem
             return null;
         }
 
+        // Lakes are kept off Rivers' rivers by knowing where they run (RiverValleyGround). Without its
+        // network they would be worked out blind and could land on one, so there are none.
+        if (RiversCompat.IsPresent(_api) && !WorldWater.UsesRiverValleys)
+        {
+            _api.Logger.Notification("[{0}] Lakes are off: Rivers is installed but its river network cannot be read, " +
+                "so lakes could not be kept off its rivers.", DiffusionPaths.ModId);
+            return null;
+        }
+
         // Only the current version's water is made: a world made with any other meets it at a seam.
         if (_settings.WaterVersion != WorldValuePins.CurrentWaterVersion)
         {
@@ -595,11 +640,14 @@ public class TerrainDiffusionModSystem : ModSystem
                 DiffusionPaths.ModId, _settings.WaterVersion, WorldValuePins.CurrentWaterVersion);
         }
 
-        // Two river networks would cross each other: with Rivers installed it keeps its own.
-        bool rivers = !RiversCompat.IsPresent(_api);
+        // Two river networks would cross each other: with Rivers installed it keeps its own. And none of
+        // ours at all while they are switched off (OwnRivers).
+        bool rivers = OwnRivers.Enabled && !RiversCompat.IsPresent(_api);
         if (!rivers && _settings.RiverMode != RiverMode.Off)
         {
-            _api.Logger.Notification("[{0}] Rivers is installed, so this mod adds lakes but no rivers of its own.",
+            _api.Logger.Notification(OwnRivers.Enabled
+                ? "[{0}] Rivers is installed, so this mod adds lakes but no rivers of its own."
+                : "[{0}] This mod's own rivers are switched off in this build, so it adds lakes only.",
                 DiffusionPaths.ModId);
         }
         if (WorldWater.UsesRiverValleys)
@@ -751,6 +799,10 @@ public class TerrainDiffusionModSystem : ModSystem
     public override void Dispose()
     {
         OnShutdown();
+        // The sources and handlers were registered by this server's mods; a world still drawing holds its
+        // own set of sources. Ending the world first means nothing more is asked of it.
+        Api.TerrainDiffusion.Clear();
+        Api.RiverInputs.Clear();
         _api?.ObjectCache.Remove(ContinuityHeightSourceKey);
 
         TerrainDiffusionProvider provider = _provider;
@@ -758,6 +810,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _provider = null;
         _water = null;
         _climate = null;
+        _world = null;
         void Release()
         {
             water?.Dispose();

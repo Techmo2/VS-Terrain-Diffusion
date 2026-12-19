@@ -64,13 +64,16 @@ public sealed class InferenceSettings
     /// <summary>Download the ONNX Runtime and OpenVINO native libraries automatically.</summary>
     public bool DownloadRuntime { get; private init; } = true;
 
-    /// <summary>"fp32", "fp16" or "int8". FP16 needs a GPU provider; INT8 is for CPU and OpenVINO.</summary>
+    /// <summary>
+    /// "fp32", "fp16" or "int8", or a quantization study graph (<see cref="InferenceCompatibility.QuantizedPrecisions"/>).
+    /// FP16 and the study graphs need a GPU provider; INT8 is for CPU and OpenVINO.
+    /// </summary>
     public string DecoderPrecision { get; private init; } = "fp32";
 
     /// <summary>
     /// Which base (latent) model draws the terrain, and at which precision: a
     /// <see cref="Pipeline.BaseModelSpec"/> code. The base model is most of the work in a tile. New
-    /// worlds default to <see cref="Pipeline.BaseModelSpec.RiversFp16"/> in <c>worldconfig.json</c>; a
+    /// worlds default to <see cref="Pipeline.BaseModelSpec.NewWorldDefault"/> in <c>worldconfig.json</c>; a
     /// world made before the setting existed keeps the original model at its old base precision
     /// (<see cref="PinBaseModel"/>), which is the default here.
     /// </summary>

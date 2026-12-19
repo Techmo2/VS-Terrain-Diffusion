@@ -196,13 +196,18 @@ public sealed partial class TerrainDiffusionProvider
         float[] elevationPadded;
         float[] climate;
 
+        // The model's own ground, which its temperature is for: the detail amplification, the valleys and the
+        // slope detail move it
+        float[] modelElevation;
+
         if (scale <= 1)
         {
-            WorldPipeline.Sample padded = _pipeline.Get(blockZ - 1, blockX - 1, blockZ + size + 1, blockX + size + 1, false);
-            WorldPipeline.Sample sample = _pipeline.Get(blockZ, blockX, blockZ + size, blockX + size, true);
-            elevation = sample.Elevation;
-            elevationPadded = padded.Elevation;
-            climate = sample.Climate;
+            // Native pixels are blocks: the tile with a one-pixel border for the slope kernel
+            NativeWindow native = SampleNative(blockZ - 1, blockX - 1, blockZ + size + 1, blockX + size + 1, withClimate: false);
+            elevationPadded = native.Amplified;
+            elevation = TileRaster.Crop(elevationPadded, size + 2, 1, 1, size, size);
+            modelElevation = TileRaster.Crop(native.Elevation, size + 2, 1, 1, size, size);
+            climate = _pipeline.GetClimate(blockZ, blockX, blockZ + size, blockX + size, modelElevation);
         }
         else
         {
@@ -217,22 +222,24 @@ public sealed partial class TerrainDiffusionProvider
             int i2p = i2n + 2, j2p = j2n + 2;
             int nh = i2p - i1p, nw = j2p - j1p;
 
-            WorldPipeline.Sample sample = _pipeline.Get(i1p, j1p, i2p, j2p, true);
-
-            float[][] elevationNative = Raster.To2D(sample.Elevation, nh, nw);
-            float[][] elevationUp = LaplacianUtils.BilinearResize(elevationNative, nh * scale, nw * scale);
+            NativeWindow native = SampleNative(i1p, j1p, i2p, j2p, withClimate: true);
 
             int padUp = 2 * scale;
             int cropI = padUp + (blockZ - i1n * scale);
             int cropJ = padUp + (blockX - j1n * scale);
 
+            float[][] elevationUp = LaplacianUtils.BilinearResize(Raster.To2D(native.Amplified, nh, nw), nh * scale, nw * scale);
             elevation = TileRaster.CropFlat(elevationUp, cropI, cropJ, size, size, nh * scale, nw * scale);
             elevationPadded = TileRaster.CropFlat(elevationUp, cropI - 1, cropJ - 1, size + 2, size + 2, nh * scale, nw * scale);
-            climate = TileRaster.UpsampleClimate(sample.Climate, nh, nw, cropI, cropJ, size, size, nh * scale, nw * scale);
+            climate = TileRaster.UpsampleClimate(native.Climate, nh, nw, cropI, cropJ, size, size, nh * scale, nw * scale);
+
+            // Unamplified, the model's ground is the same upsampling of the same pixels
+            modelElevation = ReferenceEquals(native.Amplified, native.Elevation)
+                ? (float[])elevation.Clone()
+                : TileRaster.CropFlat(LaplacianUtils.BilinearResize(Raster.To2D(native.Elevation, nh, nw), nh * scale, nw * scale),
+                    cropI, cropJ, size, size, nh * scale, nw * scale);
         }
 
-        // The model's own ground, which its temperature is for: the valleys and the slope detail move it
-        float[] modelElevation = climate == null ? null : (float[])elevation.Clone();
         if (_valleys != null) ShapeValleys(elevation, elevationPadded, blockX, blockZ, size, scale);
 
         float[] slope = TileRaster.SobelSlope(elevationPadded, size, size, pixelSizeMeters);
@@ -255,7 +262,8 @@ public sealed partial class TerrainDiffusionProvider
             // consistent climate. Rows run along Z, which is the axis latitude is measured on.
             //
             // The model's temperature is for its own ground, sea-level baseline plus the local lapse
-            // rate times elevation; the slope detail moved the ground since, so it moves with it.
+            // rate times elevation; the detail amplification and the slope detail moved the ground since,
+            // so it moves with it.
             int columnZ = tile.BlockZ + index / size;
             float temperature = climate[index]
                 + climate[4 * plane + index] * (Math.Max(0f, meters) - Math.Max(0f, modelElevation[index]));
@@ -267,5 +275,40 @@ public sealed partial class TerrainDiffusionProvider
         }
 
         return tile;
+    }
+    /// <summary>A window of the model's native pixels, as <see cref="SampleNative"/> reads it.</summary>
+    /// <param name="Elevation">The model's elevation, metres, row-major.</param>
+    /// <param name="Amplified">
+    /// The same with the detail amplification's lift added; the very same array where nothing is amplified.
+    /// </param>
+    /// <param name="Climate">The model's climate for the window, or null when not asked for.</param>
+    private readonly record struct NativeWindow(float[] Elevation, float[] Amplified, float[] Climate);
+
+    /// <summary>
+    /// The model's elevation over the native window [i1, i2) x [j1, j2), with the climate if asked for, and the
+    /// elevation as <see cref="DetailAmplification"/> shapes it. The amplification reads
+    /// <see cref="DetailAmplification.MarginPixels"/> around the window, so with it on, the elevation is fetched
+    /// that much wider and cropped, and the climate is worked out on the model's own ground.
+    /// </summary>
+    private NativeWindow SampleNative(int i1, int j1, int i2, int j2, bool withClimate)
+    {
+        if (_detailAmplification == null)
+        {
+            WorldPipeline.Sample sample = _pipeline.Get(i1, j1, i2, j2, withClimate);
+            return new NativeWindow(sample.Elevation, sample.Elevation, sample.Climate);
+        }
+
+        int margin = _detailAmplification.MarginPixels;
+        int height = i2 - i1, width = j2 - j1, wideWidth = width + 2 * margin;
+        float[] wide = _pipeline.GetElevation(i1 - margin, j1 - margin, i2 + margin, j2 + margin);
+        float[] elevation = TileRaster.Crop(wide, wideWidth, margin, margin, height, width);
+        float[] climate = withClimate ? _pipeline.GetClimate(i1, j1, i2, j2, elevation) : null;
+
+        float[] lift = _detailAmplification.Lift(wide, height + 2 * margin, wideWidth);
+        if (lift == null) return new NativeWindow(elevation, elevation, climate);
+
+        var amplified = new float[elevation.Length];
+        for (int i = 0; i < amplified.Length; i++) amplified[i] = elevation[i] + lift[i];
+        return new NativeWindow(elevation, amplified, climate);
     }
 }

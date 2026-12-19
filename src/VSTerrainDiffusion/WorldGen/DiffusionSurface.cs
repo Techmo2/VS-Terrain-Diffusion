@@ -7,8 +7,8 @@ using static VSTerrainDiffusion.Core.IntMath;
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// Corrects the two places where Vintage Story's surface layers disagree with the landscape the
-/// model produced, after <c>GenBlockLayers</c> has had its say.
+/// Corrects the places where Vintage Story's surface layers disagree with the landscape the model
+/// produced, after <c>GenBlockLayers</c> has had its say.
 ///
 /// Vanilla decides the top block from temperature, rainfall and altitude, and has no notion of how
 /// steep the ground is: a vertical cliff face gets the same eight blocks of soil as the meadow
@@ -16,7 +16,8 @@ namespace VSTerrainDiffusion.WorldGen;
 /// of permanent ice, only of snow that falls and melts. Both are things the model can answer -
 /// slope from its heightmap, and whether the warmest month ever climbs above freezing from its
 /// temperature seasonality - so those two cases are fixed up here and everything else is left to
-/// vanilla.
+/// vanilla. Where bare rock faces stand, the debris they shed is laid at their feet too: gravel,
+/// loose stones and boulders on the talus below (<see cref="TalusMap"/>, <see cref="TalusDressing"/>).
 /// </summary>
 public sealed class DiffusionSurface
 {
@@ -31,6 +32,9 @@ public sealed class DiffusionSurface
 
     /// <summary>The glacier ice block, or 0 when the game has none.</summary>
     private readonly int _glacierIceId;
+
+    /// <summary>Lays the gravel, stones and boulders on talus.</summary>
+    private readonly TalusDressing _talus;
 
     /// <summary>Blocks of glacier ice capping ground that never thaws.</summary>
     private const int GlacierDepth = 3;
@@ -53,14 +57,15 @@ public sealed class DiffusionSurface
         _provider = provider;
         _config = DiffusionConfig.Instance.WorldGen;
         _glacierIceId = api.World.GetBlock(new AssetLocation("glacierice"))?.BlockId ?? 0;
+        _talus = new TalusDressing(api);
     }
 
-    /// <summary>Whether either fix is on, and so whether the pass is worth registering.</summary>
+    /// <summary>Whether any fix is on, and so whether the pass is worth running (talus needs bare rock).</summary>
     public bool Enabled => _config.BareSlopeRock || (_config.GlacierIce && _glacierIceId != 0);
 
     /// <summary>
-    /// Caps permanently frozen ground with glacier ice and strips soil off ground too steep to hold it,
-    /// column by column. Runs after vanilla's block layers.
+    /// Caps permanently frozen ground with glacier ice, strips soil off ground too steep to hold it and
+    /// lays talus below it, column by column. Runs after vanilla's block layers.
     /// </summary>
     /// <param name="request">The chunk column.</param>
     public void OnChunkColumnGeneration(IChunkColumnGenerateRequest request)
@@ -80,6 +85,17 @@ public sealed class DiffusionSurface
         Heights built = RiversCompat.Installed ? new Heights(_api, request.ChunkX, request.ChunkZ, mapChunk) : null;
         DiffusionWorldSettings settings = _provider.Settings;
         float blockSlopeToReal = settings.MetersPerBlockVertical / settings.MetersPerBlock;
+
+        // Read once, so the whole column of chunks follows one rule even if the settings change mid-way.
+        bool bareSlopeRock = _config.BareSlopeRock;
+        BareSlopeRule bareSlope = _config.BareSlopeRule;
+        TalusRule talusRule = _config.TalusRule;
+
+        // Talus is mapped from the model's terrain around the chunk, wide enough to see every face that
+        // can shed onto it; null when none can, which is most chunks.
+        TalusMap talus = bareSlopeRock && _config.TalusGravel
+            ? TalusMap.Build(_provider, request.ChunkX, request.ChunkZ, talusRule, bareSlope)
+            : null;
 
         for (int lz = 0; lz < 32; lz++)
         {
@@ -110,11 +126,17 @@ public sealed class DiffusionSurface
                 if (built != null && tile.SurfaceY[index] - built.At(lx, lz) >= CarvedBlocks)
                     slope = Math.Max(slope, built.SlopeAt(lx, lz) * blockSlopeToReal);
 
-                if (_config.BareSlopeRock && slope >= climate.BareSlopeThreshold)
+                int rockId = mapChunk.TopRockIdMap?[flat] ?? 0;
+                if (rockId == 0) continue;
+
+                if (bareSlopeRock && slope >= bareSlope.ThresholdFor(climate))
                 {
-                    int rockId = mapChunk.TopRockIdMap?[flat] ?? 0;
-                    if (rockId != 0 && ScourToRock(chunks, lx, lz, surfaceY, rockId))
-                        ClearPlantAbove(chunks, lx, lz, surfaceY);
+                    if (ScourToRock(chunks, lx, lz, surfaceY, rockId)) ClearPlantAbove(chunks, lx, lz, surfaceY);
+                }
+                else if (talus != null)
+                {
+                    _talus.Dress(chunks, mapChunk, talus, talusRule.StoneDensity,
+                        request.ChunkX, request.ChunkZ, lx, lz, surfaceY, rockId);
                 }
             }
         }

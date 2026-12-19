@@ -14,7 +14,8 @@ namespace VSTerrainDiffusion.Core;
 /// on its own and edits <c>ModConfig/vsterraindiffusion.json</c> in place - the same file this mod
 /// reads at startup, keys and nesting untouched - so with ConfigLib absent nothing changes and with
 /// it present the file simply gains a GUI. All this class does is listen on the event bus so the
-/// handful of settings that can take effect without a restart do.
+/// handful of settings that can take effect without a restart do: the Terrain Sampler's height source,
+/// the stored-terrain limits, verbose logging and the bare-rock settings.
 ///
 /// Because ConfigLib owns the file once it is installed, nothing here writes
 /// <see cref="DiffusionConfig.Instance"/> back to disk, and nothing here applies a world-shaping
@@ -126,6 +127,62 @@ public static class ConfigLibCompat
                 DiffusionConfig.Instance.WorldGen.ChunksStoredTerrainOnly = storedOnly;
                 logger?.Notification("[{0}] Chunks {1}.", DiffusionPaths.ModId,
                     storedOnly ? "now generate from stored terrain only" : "generate anywhere again");
+                return;
+            }
+
+            case "WorldGen/" + nameof(WorldGenConfig.BareSlopeRock):
+            case "WorldGen/" + nameof(WorldGenConfig.BareSlopeDryDegrees):
+            case "WorldGen/" + nameof(WorldGenConfig.BareSlopeHumidDegrees):
+            {
+                // Only how the surface is dressed: chunks generated from here on use the new values.
+                WorldGenConfig worldGen = DiffusionConfig.Instance.WorldGen;
+                BareSlopeRule rule = worldGen.BareSlopeRule;
+                string setting = code["WorldGen/".Length..];
+                if (setting == nameof(WorldGenConfig.BareSlopeRock))
+                    worldGen.BareSlopeRock = tree.GetAsBool("value", worldGen.BareSlopeRock);
+                else if (setting == nameof(WorldGenConfig.BareSlopeDryDegrees))
+                    worldGen.UseBareSlopeRule(new BareSlopeRule((float)tree.GetDecimal("value", rule.DryDegrees), rule.HumidDegrees));
+                else
+                    worldGen.UseBareSlopeRule(new BareSlopeRule(rule.DryDegrees, (float)tree.GetDecimal("value", rule.HumidDegrees)));
+
+                logger?.Notification("[{0}] Bare rock on steep slopes: {1}, for chunks generated from now on " +
+                                     "(/wgen regenk redoes the chunks around you).", DiffusionPaths.ModId,
+                    worldGen.BareSlopeRock ? worldGen.BareSlopeRule.ToString() : "off");
+                return;
+            }
+
+            case "WorldGen/" + nameof(WorldGenConfig.TalusGravel):
+            case "WorldGen/" + nameof(WorldGenConfig.TalusReposeDegrees):
+            case "WorldGen/" + nameof(WorldGenConfig.TalusRunoutDegrees):
+            case "WorldGen/" + nameof(WorldGenConfig.TalusLengthMeters):
+            case "WorldGen/" + nameof(WorldGenConfig.TalusStoneDensity):
+            {
+                // Only how the surface is dressed: chunks generated from here on use the new values.
+                WorldGenConfig worldGen = DiffusionConfig.Instance.WorldGen;
+                TalusRule rule = worldGen.TalusRule;
+                float Value(float current) => (float)tree.GetDecimal("value", current);
+                switch (code["WorldGen/".Length..])
+                {
+                    case nameof(WorldGenConfig.TalusGravel):
+                        worldGen.TalusGravel = tree.GetAsBool("value", worldGen.TalusGravel);
+                        break;
+                    case nameof(WorldGenConfig.TalusReposeDegrees):
+                        worldGen.UseTalusRule(new TalusRule(Value(rule.ReposeDegrees), rule.RunoutDegrees, rule.LengthMeters, rule.StoneDensity));
+                        break;
+                    case nameof(WorldGenConfig.TalusRunoutDegrees):
+                        worldGen.UseTalusRule(new TalusRule(rule.ReposeDegrees, Value(rule.RunoutDegrees), rule.LengthMeters, rule.StoneDensity));
+                        break;
+                    case nameof(WorldGenConfig.TalusLengthMeters):
+                        worldGen.UseTalusRule(new TalusRule(rule.ReposeDegrees, rule.RunoutDegrees, Value(rule.LengthMeters), rule.StoneDensity));
+                        break;
+                    default:
+                        worldGen.UseTalusRule(new TalusRule(rule.ReposeDegrees, rule.RunoutDegrees, rule.LengthMeters, Value(rule.StoneDensity)));
+                        break;
+                }
+
+                logger?.Notification("[{0}] Talus below bare rock: {1}, for chunks generated from now on " +
+                                     "(/wgen regenk redoes the chunks around you).", DiffusionPaths.ModId,
+                    worldGen.TalusGravel ? worldGen.TalusRule.ToString() : "off");
                 return;
             }
 

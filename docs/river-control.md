@@ -1,5 +1,12 @@
 # River control (experimental)
 
+> **Switched off in this build (2026-12-16).** The mod's own rivers - the routing and valley shaping
+> below, and the water solver's rivers (`RiverMode`) - are off in code (`Core/OwnRivers.cs`), and no
+> setting turns them back on. The river base models (`rivers-fp16`, `riveraware-fp16`) still run: they
+> now read the rivers other mods draw for them, sneeze's Rivers and Algernon's Watersheds built in, any
+> other mod through an API. See [River inputs](river-inputs.md). New worlds default to `original-fp16`,
+> and the mod adds lakes only.
+
 River control steers the base model along rivers so that their valleys come out crisp and fall all the
 way to the sea. It uses a control adapter trained on real rivers: terrain-diffusion's 30 m adapter,
 run 4b of the conditioning lab, 2026-12-08. The adapter is told three things about each river:
@@ -55,11 +62,13 @@ default routing, the draft, this is the lab's "draft" mode:
      `A(√(1 + (s/B)²) − 1)` at `s` metres out: parabolic at the foot, as a glacial trough's cross-section
      is (exponents of 1.5 to 2.5 fit real ones), steepening towards 35°, the threshold angle mountain
      hillslopes stand at, over a footslope `B` of one river width (60 to 240 m), and never above a
-     second one steepening towards 60° (the rock walls of glacial troughs), so every wall rises from
-     its floor. Further out, the land is let down by the cut the floor needed at its edge, tapering
-     away smoothly over at least two footslopes, and further for deep cuts, so the model's own relief
-     is kept, only lowered. A valley cut through a plateau gets a foot, straight sides and a rounded
-     shoulder;
+     second one steepening towards 45°, so every wall rises from its floor. Further out, the land is
+     let down by the cut the floor needed at its edge, tapering away smoothly over at least two
+     footslopes, and further for deep cuts so the taper adds no more than 15° to the land's own slope
+     (up to 1 km out), so the model's own relief is kept, only lowered. A valley cut through a plateau
+     gets a foot, straight sides and a rounded shoulder. (Until 2026-12-14 the bound was 60° and the
+     taper could add 35°: where the game's wide channels cut their floors far into the model's valley
+     sides, that read as walls. The remarks of `RiverValleys.cs` give the measurements.);
    - **along a river**: each river is shaped as a whole along its course. A point beside a reach takes that
      reach's floor, so a river's lower reaches never cut into its steeper upper ones; further from the river
      the floor, width and cuts are averaged along a stretch of the river that widens with the distance, so the
@@ -98,20 +107,32 @@ rounding, and its rivers and levels identical).
    | File | Size | SHA-256 |
    |---|---|---|
    | `base_model.rivers.fp16.onnx` | 717282435 bytes | `7114bf0825120645667cb589c2327d1482dc867152eceb0e27f869e193619261` |
+   | `base_model.riveraware.fp16.onnx` (experimental) | 508203697 bytes | `07a3619bd0ae8364e7aea7147587f6152dd59b84e2e7351fce8bd5c1595040c1` |
 
    It is terrain-diffusion's `onnx/export_controlled.py` export of the released 30 m base and the
    adapter: `controlled.fp16.64.base_351d1b1a77cf32e1.adapter_d21a5a728efe3ed6.onnx`. If the file is
    missing or its hash differs, the mod tries to download it, fails, and does not start.
 
+   The second file is only needed for the `riveraware-fp16` base model (2026-12-15): the released
+   base taught to read the rivers itself, with no adapter (terrain-diffusion's RIVER_AWARE_STACK.md,
+   stage 1, run 3: the base frozen, a river convolution beside its first layer and a level anchor
+   after it; the epoch-20 EMA, exported by `onnx/export_river_aware.py`). It takes the same inputs as
+   the rivers model and is run the same way, at the base's own cost plus ~0.4 %. In validation it
+   held river levels about twice as closely as the adapter (45 % of river pixels within 2 m, MAE
+   6 m, against 22 % and 13 m) with less fine detail beside the rivers. Its fp16 graph matches the
+   fp32 model to 0.02 m on the rivers (`util_scripts/experiments/verify_river_aware_graph.py`).
+
 2. **Choose it for the world.** It is the world setting **Base model** (`terraindiffusionBaseModel`)
-   in the Terrain Diffusion tab, and `rivers-fp16` is the default for new worlds. The other choices,
-   `original-fp32` and `original-fp16`, are the released base model without the adapter. A world made
+   in the Terrain Diffusion tab, and `rivers-fp16` is the default for new worlds. `riveraware-fp16`
+   carves the rivers too (above). The other choices, `original-fp32` and `original-fp16`, are the
+   released base model without the adapter. A world made
    before the setting existed keeps the original model at its old base precision. The river model
    is FP16, so like `original-fp16` it needs a GPU provider: a world set to it on a machine without
    one does not load.
 
 3. **Choose its routing and strength.** Two more world settings in the same tab, read only by
-   `rivers-fp16` worlds:
+   `rivers-fp16` and `riveraware-fp16` worlds (for `riveraware-fp16` the strength scales the river
+   inputs and the level anchor's pull, and 0 is the released base exactly):
    - **River routing** (`terraindiffusionRiverControlRouting`): `draft` (Draft terrain, the default)
      or `coarse` (Coarse map), as described above;
    - **River adapter strength** (`terraindiffusionRiverControlStrength`): 0 to 2 in steps of 0.05,

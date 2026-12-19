@@ -169,7 +169,7 @@ public sealed class DiffusionForestMapLayer : DiffusionMapLayer
         float density = _shrubs ? climate.ShrubDensity : climate.ForestDensity;
 
         // Nothing takes root on ground too steep to hold soil, whatever the climate says.
-        if (tile.Slope[index] >= climate.BareSlopeThreshold) return 0;
+        if (tile.Slope[index] >= DiffusionConfig.Instance.WorldGen.BareSlopeRule.ThresholdFor(climate)) return 0;
 
         density *= _multiplier;
         density += VariationAmplitude * _variation.GetNoise(blockX, blockZ) * density;

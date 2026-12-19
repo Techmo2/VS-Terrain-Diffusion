@@ -44,8 +44,8 @@ public static class TileFingerprint
     };
 
     /// <summary>
-    /// Mod config fields that never reach a tile: the translocator search, the spawn search, and
-    /// whether chunks wait for stored terrain.
+    /// Mod config fields that never reach a tile: the translocator search, the spawn search, whether
+    /// chunks wait for stored terrain, and the talus dressing.
     /// </summary>
     private static readonly string[] TileNeutralWorldGenFields =
     {
@@ -54,7 +54,10 @@ public static class TileFingerprint
         nameof(WorldGenConfig.ChunksStoredTerrainOnly),
         nameof(WorldGenConfig.StartingClimateSearch),
         nameof(WorldGenConfig.StartingClimateSearchRadiusBlocks), nameof(WorldGenConfig.StartingClimateNorthSouthCost),
-        nameof(WorldGenConfig.SpawnMaxBlocksAboveSea)
+        nameof(WorldGenConfig.SpawnMaxBlocksAboveSea),
+        nameof(WorldGenConfig.TalusGravel), nameof(WorldGenConfig.TalusReposeDegrees),
+        nameof(WorldGenConfig.TalusRunoutDegrees), nameof(WorldGenConfig.TalusLengthMeters),
+        nameof(WorldGenConfig.TalusStoneDensity)
     };
 
     /// <summary>Builds the fingerprint of the world being loaded.</summary>

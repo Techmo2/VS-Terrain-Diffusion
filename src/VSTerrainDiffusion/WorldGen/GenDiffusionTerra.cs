@@ -215,11 +215,13 @@ public sealed partial class GenDiffusionTerra
                     }
                 }
 
+                bool inChannel = false;
                 if (riverColumn != null)
                 {
                     RiversCompat.Sample sample = RiversCompat.At(riverSamples, index2d);
                     riverColumn[index2d] = sample;
                     y = RiversCompat.ValleyHeight(y, sample, worldX, worldZ, _seaLevel);
+                    inChannel = sample.Distance <= 0.0;
 
                     if (sample.Distance <= 0.0)
                     {
@@ -238,6 +240,11 @@ public sealed partial class GenDiffusionTerra
                 int lake = lakeTop?[index2d] ?? 0;
                 if (tapered[index2d]) lake = Math.Min(lake, y);
                 isLake[index2d] = lake >= _seaLevel && lake > y;
+                if (isLake[index2d] && inChannel)
+                {
+                    isLake[index2d] = false;
+                    LakeKeptOffRiver(worldX, worldZ);
+                }
                 waterTop[index2d] = isLake[index2d] ? lake : _seaLevel - 1;
                 if (waterTop[index2d] > plan.MaxWaterTop) plan.MaxWaterTop = waterTop[index2d];
 
@@ -246,6 +253,24 @@ public sealed partial class GenDiffusionTerra
             }
         }
         return plan;
+    }
+
+    /// <summary>Columns of a Rivers channel the lakes asked to cover, and were refused (<see cref="LakeKeptOffRiver"/>).</summary>
+    private long _lakeColumnsKeptOffRivers;
+
+    /// <summary>
+    /// Refuses a lake a column of a Rivers channel, the last of the guards that keep lakes off rivers. Lakes
+    /// are worked out on ground where every channel is sea (<see cref="RiverValleyGround"/>), so this should
+    /// never happen; when it does, the lake solver and the channels disagree, and the first is logged.
+    /// </summary>
+    /// <param name="worldX">The column's X.</param>
+    /// <param name="worldZ">The column's Z.</param>
+    private void LakeKeptOffRiver(int worldX, int worldZ)
+    {
+        if (System.Threading.Interlocked.Increment(ref _lakeColumnsKeptOffRivers) != 1) return;
+        _api.Logger.Warning("[{0}] A lake reached into a river's channel at ({1}, {2}); the channel keeps no lake " +
+            "water. Lakes and Rivers' channels disagree there; further columns are not logged.",
+            Core.DiffusionPaths.ModId, worldX, worldZ);
     }
 
     /// <summary>

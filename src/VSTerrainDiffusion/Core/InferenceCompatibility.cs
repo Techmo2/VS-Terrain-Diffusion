@@ -23,7 +23,16 @@ public sealed class InferenceCompatibility
         { "auto", "cpu", "openvino", "cuda", "tensorrt-rtx", "rocm", "directml", "coreml" };
 
     /// <summary>Every decoder precision the world settings understand.</summary>
-    public static readonly string[] AllDecoderPrecisions = { "fp32", "fp16", "int8" };
+    public static readonly string[] AllDecoderPrecisions = { "fp32", "fp16", "int8", "fp8", "int8-w8a8", "int8w", "modelopt-3m" };
+
+    /// <summary>
+    /// The quantization study's graphs (terrain-diffusion <c>onnx/quantization/</c>, 2026-12-16), for testing:
+    /// Q/DQ ONNX graphs, decoders and base models, that only a GPU provider runs at speed. "fp8" is uniform FP8
+    /// (E4M3, weights and activations); "int8-w8a8" uniform INT8 weights and activations; "int8w" INT8 weights
+    /// only; "modelopt-Nm" ModelOpt AutoQuantize's mixed plan for an RMS target of N metres.
+    /// </summary>
+    public static readonly string[] QuantizedPrecisions =
+        { "fp8", "int8-w8a8", "int8w", "modelopt-3m", "modelopt-5m", "modelopt-10m" };
 
     /// <summary>The providers that run on a GPU, and so the only ones FP16 models are worth running on.</summary>
     private static readonly string[] GpuDevices = { "cuda", "tensorrt-rtx", "rocm", "directml", "coreml" };
@@ -202,6 +211,8 @@ public sealed class InferenceCompatibility
         "fp16" => _halfPrecisionProblem,
         // The INT8 decoder runs on ONNX Runtime's CPU provider, which every supported machine has.
         "int8" => _deviceProblems.TryGetValue("cpu", out string cpu) ? cpu : null,
+        // Q/DQ graphs: TensorRT RTX fuses them into low-precision kernels; elsewhere they are dequantized.
+        _ when Array.IndexOf(QuantizedPrecisions, precision) >= 0 => _halfPrecisionProblem,
         _ => "it is not a known precision"
     };
 

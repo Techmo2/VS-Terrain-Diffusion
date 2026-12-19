@@ -101,17 +101,19 @@ public static partial class RiversCompat
     /// <remarks>
     /// Rivers samples a chunk against the segments its region keeps near it. With none, every column
     /// keeps <c>RiverSample</c>'s default distance of 5000 blocks, far outside any valley, so such a
-    /// chunk is answered with false and no column is sampled. Safe from any thread: Rivers builds its
-    /// regions behind a thread-safe cache.
+    /// chunk is answered with <see cref="ChunkRivers.None"/> and no column is sampled. A chunk the
+    /// network cannot answer for is <see cref="ChunkRivers.Unknown"/>, never None: a river may run
+    /// through it, and lakes must not be worked out as if none did. Safe from any thread: Rivers builds
+    /// its regions behind a thread-safe cache.
     /// </remarks>
     /// <param name="chunkX">The chunk's X, in chunks.</param>
     /// <param name="chunkZ">The chunk's Z, in chunks.</param>
-    /// <param name="into">Receives 1024 samples, indexed z * 32 + x; meaningless when false.</param>
-    /// <returns>True when a river is near enough to sample; false when none is or the network cannot say.</returns>
-    public static bool TrySampleChunk(int chunkX, int chunkZ, Sample[] into)
+    /// <param name="into">Receives 1024 samples, indexed z * 32 + x; meaningful only when Sampled.</param>
+    /// <returns>What the network says about the chunk.</returns>
+    public static ChunkRivers SampleChunk(int chunkX, int chunkZ, Sample[] into)
     {
-        if (ChunkContext(chunkX, chunkZ) is not object[] { Length: 2 } parts) return false;
-        if (parts[1] is Array { Length: 0 }) return false;
+        if (ChunkContext(chunkX, chunkZ) is not object[] { Length: 2 } parts) return ChunkRivers.Unknown;
+        if (parts[1] is Array { Length: 0 }) return ChunkRivers.None;
 
         int x0 = chunkX * ChunkBlocks, z0 = chunkZ * ChunkBlocks;
         try
@@ -119,20 +121,32 @@ public static partial class RiversCompat
             for (int z = 0; z < ChunkBlocks; z++)
             for (int x = 0; x < ChunkBlocks; x++)
                 into[z * ChunkBlocks + x] = _sampleRiver(x0 + x, z0 + z, parts[1], parts[0]);
-            return true;
+            return ChunkRivers.Sampled;
         }
         catch (Exception)
         {
-            return false;
+            return ChunkRivers.Unknown;
         }
+    }
+
+    /// <summary>What Rivers' network says about one chunk's ground (<see cref="SampleChunk"/>).</summary>
+    public enum ChunkRivers
+    {
+        /// <summary>No river comes near the chunk.</summary>
+        None,
+
+        /// <summary>A river is near and every column was sampled.</summary>
+        Sampled,
+
+        /// <summary>The network could not say: its region would not build, or a sample failed.</summary>
+        Unknown
     }
 
     /// <summary>Blocks per chunk edge.</summary>
     private const int ChunkBlocks = 32;
 
     /// <summary>Whether the river network can be asked about ground no chunk has been made for.</summary>
-    public static bool CanSampleNetwork =>
-        _available && _instance != null && _getRiverRegion != null && _getSegments != null && _sampleRiver != null;
+    public static bool CanSampleNetwork => _networkResolved;
 
     /// <summary>
     /// The river network around one chunk: the region it belongs to and the segments near it.
@@ -158,24 +172,66 @@ public static partial class RiversCompat
     }
 
     /// <summary>
-    /// Blocks from a world position to the nearest river in <paramref name="context"/>, or -1 when
-    /// it cannot say.
-    ///
-    /// This asks about ground that has not been generated, which Rivers is happy to answer because
-    /// it routes from the ocean map rather than from terrain - there is no circularity in letting
-    /// the rivers decide where the valleys go.
+    /// Whether any of Rivers' segments come near the chunk a <see cref="ChunkContext"/> belongs to. Without
+    /// one, every column of the chunk is far from any river (<see cref="SampleChunk"/>'s remarks).
     /// </summary>
-    public static double DistanceToRiver(object context, int worldX, int worldZ)
-    {
-        if (context is not object[] { Length: 2 } parts) return -1.0;
+    /// <param name="context">A chunk's context.</param>
+    public static bool HasSegments(object context) => context is object[] { Length: 2 } parts && parts[1] is Array { Length: > 0 };
 
-        try
+    // ---------------------------------------------------------------- per-thread context cache
+
+    /// <summary>
+    /// The last chunk context one thread asked for. Columns are asked about in runs - a chunk's columns,
+    /// a stream's banks, a sampler's neighbourhood - so one remembered chunk per thread answers nearly
+    /// every lookup without the R-tree search behind <see cref="ChunkContext"/>.
+    /// </summary>
+    private sealed class CachedContext
+    {
+        /// <summary>The <see cref="_contextGeneration"/> this was resolved in; any other is stale.</summary>
+        public int Generation = -1;
+
+        /// <summary>The chunk's X.</summary>
+        public int ChunkX;
+
+        /// <summary>The chunk's Z.</summary>
+        public int ChunkZ;
+
+        /// <summary>Its context, or null where the network could not say.</summary>
+        public object Context;
+    }
+
+    /// <summary>This thread's remembered context.</summary>
+    [ThreadStatic]
+    private static CachedContext _cachedContext;
+
+    /// <summary>
+    /// Bumped whenever the network is forgotten (<see cref="Uninstall"/>), so a context a thread remembers
+    /// from another world is never used: the threads that remember them outlive worlds.
+    /// </summary>
+    private static int _contextGeneration;
+
+    /// <summary>Makes every thread's remembered context stale.</summary>
+    private static void ForgetCachedContexts() => System.Threading.Interlocked.Increment(ref _contextGeneration);
+
+    /// <summary>
+    /// <see cref="ChunkContext"/>, remembering the last chunk asked for on this thread. A context that could
+    /// not be resolved is remembered too (as null), so a region that will not build is not retried for
+    /// every column of it.
+    /// </summary>
+    /// <param name="chunkX">The chunk's X, in chunks.</param>
+    /// <param name="chunkZ">The chunk's Z, in chunks.</param>
+    private static object CachedChunkContext(int chunkX, int chunkZ)
+    {
+        CachedContext cached = _cachedContext ??= new CachedContext();
+        int generation = System.Threading.Volatile.Read(ref _contextGeneration);
+        if (cached.Generation != generation || cached.ChunkX != chunkX || cached.ChunkZ != chunkZ)
         {
-            return _sampleRiver(worldX, worldZ, parts[1], parts[0]).Distance;
+            cached.Context = ChunkContext(chunkX, chunkZ);
+            cached.ChunkX = chunkX;
+            cached.ChunkZ = chunkZ;
+            cached.Generation = generation;
         }
-        catch (Exception)
-        {
-            return -1.0;
-        }
+
+        return cached.Context;
     }
 }

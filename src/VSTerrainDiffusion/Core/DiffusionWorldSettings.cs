@@ -28,8 +28,8 @@ public sealed partial class DiffusionWorldSettings
     /// <summary>How much of the climate the model drives; see <see cref="WorldGen.DiffusionClimateMode"/>.</summary>
     public WorldGen.DiffusionClimateMode ClimateMode { get; private set; }
 
-    /// <summary>1..16; the model's 30 m pixels are subdivided this many times.</summary>
-    public int Scale { get; private set; } = 2;
+    /// <summary>1..16; the model's 30 m pixels are subdivided this many times. 3 (10 m a block) by default.</summary>
+    public int Scale { get; private set; } = 3;
 
     /// <summary>
     /// The player-facing height multiplier. In auto mode this multiplies the calibrated height, so
@@ -194,16 +194,6 @@ public sealed partial class DiffusionWorldSettings
     /// <summary>Scales shrub cover the same way. World setting <c>terraindiffusionShrubDensity</c>, in percent.</summary>
     public float ShrubDensity { get; private set; } = 1f;
 
-    /// <summary>
-    /// How far the land is lowered where sneeze's Rivers runs a river, 0 to 1, so the model draws a
-    /// valley for it rather than a ridge to be cut through. Nothing without that mod. Measured against
-    /// ~505 m either side of a corridor: 0.3 brings it to 334 m, 0.5 to 251 m, 1.0 to 28 m but
-    /// drowns a fifth of it. World setting <c>terraindiffusionRiverValleyDepth</c>, in percent: 20 for
-    /// new worlds (worldconfig.json); a world from before the setting existed reads 30, what it was
-    /// generated with.
-    /// </summary>
-    public float RiverBasinDepth { get; private set; } = 0.3f;
-
     /// <summary>Pooling of the coarse model's output; see <see cref="Pipeline.CoarsePooling"/>.</summary>
     public Pipeline.CoarsePooling CoarsePooling { get; private set; } = Pipeline.CoarsePooling.None;
 
@@ -214,7 +204,7 @@ public sealed partial class DiffusionWorldSettings
     /// Blocks across one pixel of the coarse model's conditioning. A coarse cell of the world is 256
     /// model pixels, <c>256 * Scale</c> blocks; pooling packs that many conditioning pixels into it
     /// in each direction. Whatever feeds the conditioning from a world map - the ocean map, latitude,
-    /// river basins - samples at this spacing.
+    /// structure sites - samples at this spacing.
     /// </summary>
     public int BlocksPerConditioningPixel =>
         32 * Pipeline.WorldPipelineModelConfig.Instance.LatentCompression * Scale / CoarsePooling.Factor;
@@ -254,6 +244,12 @@ public sealed partial class DiffusionWorldSettings
     /// <summary>Multiplies the Perlin roughness added to sloped ground.</summary>
     public float SlopeDetailStrength { get; private set; } = 1f;
 
+    /// <summary>
+    /// Slope Dependent Detail Amplification of the model's fine detail on flat ground
+    /// (<see cref="WorldGen.DetailAmplification"/>), from the config.
+    /// </summary>
+    public DetailAmplificationSettings DetailAmplification { get; private set; } = DetailAmplificationSettings.Off;
+
     /// <summary>The config's world generation section, as it was when this world was read.</summary>
     private WorldGenConfig _shaping = new();
 
@@ -276,7 +272,7 @@ public sealed partial class DiffusionWorldSettings
 
         int scale = shaping.ScaleOverride != 0
             ? shaping.ScaleOverride
-            : GameMathClamp(ReadWorldConfig(worldConfig, "terraindiffusionScale", "2").ToInt(2), 1, 16);
+            : GameMathClamp(ReadWorldConfig(worldConfig, "terraindiffusionScale", "3").ToInt(3), 1, 16);
 
         float exaggeration = shaping.VerticalExaggerationOverride != 0f
             ? shaping.VerticalExaggerationOverride
@@ -344,12 +340,11 @@ public sealed partial class DiffusionWorldSettings
                 ReadWorldConfig(worldConfig, "terraindiffusionForestDensity", "100").ToInt(100) / 100f, 0f, 4f),
             ShrubDensity = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionShrubDensity", "100").ToInt(100) / 100f, 0f, 4f),
-            RiverBasinDepth = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionRiverValleyDepth", "30").ToInt(30) / 100f, 0f, 1f),
             CoarsePooling = Pipeline.CoarsePooling.Of(
                 ReadWorldConfig(worldConfig, "terraindiffusionCoarsePooling", "1").ToInt(1),
                 ReadWorldConfig(worldConfig, "terraindiffusionCoarsePoolMode", "average") == "extreme"),
             SlopeDetailStrength = shaping.SlopeDetailStrength,
+            DetailAmplification = DetailAmplificationSettings.From(shaping),
             MapSizeY = api.WorldManager.MapSizeY,
             MapSizeX = api.WorldManager.MapSizeX,
             MapSizeZ = api.WorldManager.MapSizeZ,
@@ -417,6 +412,7 @@ public sealed partial class DiffusionWorldSettings
             Scale = scale,
             VerticalExaggeration = 1f,
             SlopeDetailStrength = DiffusionConfig.Instance.WorldGen.SlopeDetailStrength,
+            DetailAmplification = DetailAmplificationSettings.From(DiffusionConfig.Instance.WorldGen),
             MapSizeY = mapSizeY,
             SeaLevel = seaLevel,
             Latitude = latitude ?? LatitudeBands.None,
@@ -480,6 +476,6 @@ public sealed partial class DiffusionWorldSettings
                $"sea level {SeaLevel}, world height {MapSizeY}, headroom {HeadroomBlocks} blocks " +
                $"(linear up to {LinearRangeMeters:0} m), climate {ClimateMode.ToString().ToLowerInvariant()}" +
                (Climate.IsNeutral ? "" : $" ({Climate})") +
-               $", latitude bands {Latitude.Status}";
+               $", latitude bands {Latitude.Status}, {DetailAmplification.Describe()}";
     }
 }

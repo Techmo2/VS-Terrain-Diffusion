@@ -42,7 +42,7 @@ public sealed partial class TerrainTileStore : IDisposable
     /// emptied on the next load. Left alone, an update keeps them, so a world pregenerated on one
     /// version is still served after the mod is updated.
     /// </summary>
-    public const int TerrainVersion = 1;
+    public const int TerrainVersion = 3;
 
     /// <summary>Tiles written per transaction, at most.</summary>
     private const int WriteBatch = 16;

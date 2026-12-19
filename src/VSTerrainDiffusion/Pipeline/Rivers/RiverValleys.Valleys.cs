@@ -69,8 +69,9 @@ public sealed partial class RiverValleys
         /// <summary>Metres per native pixel.</summary>
         private readonly double _metres;
 
-        /// <summary>tan of <see cref="WallDegrees"/>, <see cref="SteepestWallDegrees"/> and <see cref="BankDegrees"/>.</summary>
-        private readonly double _tanWall, _tanSteepest, _tanBank;
+        /// <summary>tan of <see cref="WallDegrees"/>, <see cref="SteepestWallDegrees"/>, <see cref="TaperDegrees"/> and
+        /// <see cref="BankDegrees"/>.</summary>
+        private readonly double _tanWall, _tanSteepest, _tanTaper, _tanBank;
 
         /// <summary>How far beyond a floor its envelope bounds fills, native pixels.</summary>
         private readonly double _envelopeReach;
@@ -105,6 +106,7 @@ public sealed partial class RiverValleys
             _metres = valleys._metresPerPixel;
             _tanWall = Math.Tan(WallDegrees * Math.PI / 180.0);
             _tanSteepest = Math.Tan(SteepestWallDegrees * Math.PI / 180.0);
+            _tanTaper = Math.Tan(TaperDegrees * Math.PI / 180.0);
             _tanBank = Math.Tan(BankDegrees * Math.PI / 180.0);
             _envelopeReach = EnvelopeReachMetres / _metres;
             _blend = BlendMetres / _metres;
@@ -576,9 +578,9 @@ public sealed partial class RiverValleys
         /// <summary>
         /// How far beyond the floor the land is let down from a cut this deep at the edge, metres: over at least
         /// <see cref="LoweringFootslopes"/> footslopes, and over enough that the smoothstep's steepest (1.5 times the
-        /// cut over the distance) adds no more than the walls' slope.
+        /// cut over the distance) adds no more than <see cref="TaperDegrees"/> to the land's own slope.
         /// </summary>
         private double LoweringReach(double edgeCut, double footslope) =>
-            Math.Min(MaxLoweringMetres, Math.Max(LoweringFootslopes * footslope, 1.5 * edgeCut / _tanWall));
+            Math.Min(MaxLoweringMetres, Math.Max(LoweringFootslopes * footslope, 1.5 * edgeCut / _tanTaper));
     }
 }

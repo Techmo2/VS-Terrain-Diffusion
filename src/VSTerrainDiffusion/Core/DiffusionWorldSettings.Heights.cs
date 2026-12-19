@@ -271,22 +271,7 @@ public sealed partial class DiffusionWorldSettings
     /// </summary>
     public int ElevationToBlockY(float meters)
     {
-        if (meters >= 0f)
-        {
-            float linear = LandBlocks(meters);
-            float y;
-            if (linear <= _kneeBlocks)
-            {
-                y = linear;
-            }
-            else
-            {
-                float span = Math.Max(1f, HeadroomBlocks - _kneeBlocks);
-                float u = (linear - _kneeBlocks) / span;
-                y = _kneeBlocks + span * (u / (1f + u));
-            }
-            return WaterSurfaceY + (int)y;
-        }
+        if (meters >= 0f) return WaterSurfaceY + (int)LandHeightBlocks(meters);
 
         // At least one block, because anything below the waterline has to hold water, and a block
         // is the least the world can express. The shore rows mirror the land's, so the shallows
@@ -296,10 +281,98 @@ public sealed partial class DiffusionWorldSettings
     }
 
     /// <summary>
+    /// Height of land above the waterline in blocks, before it is cut to a whole block: linear up to the
+    /// knee, then bent towards the ceiling by <c>u / (1 + u)</c> (see <see cref="ElevationToBlockY"/>).
+    /// </summary>
+    /// <param name="meters">Elevation, metres, at or above sea level.</param>
+    private float LandHeightBlocks(float meters)
+    {
+        float linear = LandBlocks(meters);
+        if (linear <= _kneeBlocks) return linear;
+
+        float span = Math.Max(1f, HeadroomBlocks - _kneeBlocks);
+        float u = (linear - _kneeBlocks) / span;
+        return _kneeBlocks + span * (u / (1f + u));
+    }
+
+    /// <summary>
+    /// The model's own unit of height for an elevation: the signed square root of metres, which the model
+    /// generates and squares on the way out (see <see cref="ShoreDetail"/>).
+    /// </summary>
+    /// <param name="meters">Elevation, metres.</param>
+    public static float ModelUnits(float meters) => MathF.CopySign(MathF.Sqrt(MathF.Abs(meters)), meters);
+
+    /// <summary>The inverse of <see cref="ModelUnits"/>: metres for a height in the model's units.</summary>
+    /// <param name="units">Signed square root of metres.</param>
+    public static float MetersOfModelUnits(float units) => units * MathF.Abs(units);
+
+    /// <summary>
+    /// How many blocks of height one of the model's units (<see cref="ModelUnits"/>) makes at
+    /// <paramref name="units"/>: the slope of the land's mapping from the model's units to blocks there, shore
+    /// rows and the compression above the knee included. What decides whether a difference in the model's
+    /// output shows in the game at all.
+    ///
+    /// With <c>r</c> the units, land stands <c>g r^2 + k s (1 - e^(-r / s))</c> blocks up (gain <c>g</c>, shore
+    /// detail <c>k</c>, fade <c>s</c>), whose slope is <c>2 g r + k e^(-r / s)</c>: finite and smooth right down
+    /// to the waterline, where a metre's rate grows without bound. Below the waterline the land's rate is
+    /// mirrored, as the shore rows are; the sea's own depth curve never matters, because nothing that reads
+    /// this moves the sea.
+    /// </summary>
+    /// <param name="units">Height in the model's units.</param>
+    /// <returns>Blocks per unit, positive where the world has any vertical gain.</returns>
+    public float BlocksPerModelUnitAt(float units)
+    {
+        if (_blocksPerMeter <= 0f) return 0f;
+
+        float root = MathF.Abs(units);
+        float rate = 2f * root * _blocksPerMeter;
+        if (ShoreDetail > 0f) rate += ShoreDetail * MathF.Exp(-root / ShoreFade);
+        if (units <= 0f) return rate;
+
+        // Above the knee, u / (1 + u) has slope 1 / (1 + u)^2
+        float linear = LandBlocks(root * root);
+        if (linear <= _kneeBlocks) return rate;
+        float u = (linear - _kneeBlocks) / Math.Max(1f, HeadroomBlocks - _kneeBlocks);
+        return rate / ((1f + u) * (1f + u));
+    }
+
+    /// <summary>
     /// The topmost block the sea fills, whose upper face is the waterline. Ground at this height
     /// is level with the water rather than a step above it.
     /// </summary>
     public int WaterSurfaceY => SeaLevel - 1;
+
+    /// <summary>Lowest elevation, metres, <see cref="ElevationOfBlockY"/> searches; far below any ocean floor.</summary>
+    private const float LowestSearchedMeters = -12000f;
+
+    /// <summary>Highest elevation, metres, <see cref="ElevationOfBlockY"/> searches; far above any peak.</summary>
+    private const float HighestSearchedMeters = 20000f;
+
+    /// <summary>Halvings <see cref="ElevationOfBlockY"/> searches with: millimetres over its whole range.</summary>
+    private const int ElevationSearchSteps = 40;
+
+    /// <summary>
+    /// The inverse of <see cref="ElevationToBlockY"/>: the lowest elevation, metres, whose column's top
+    /// block is at <paramref name="blockY"/> or above, so the elevation where ground starts being built to
+    /// that height. The sea's surface block (<see cref="WaterSurfaceY"/>) gives 0 m. Found by bisection,
+    /// which the mapping's being non-decreasing makes exact to the millimetre; heights beyond what the
+    /// mapping can give are clamped to its ends.
+    /// </summary>
+    /// <param name="blockY">A block height.</param>
+    /// <returns>Metres above sea level.</returns>
+    public float ElevationOfBlockY(int blockY)
+    {
+        float low = LowestSearchedMeters, high = HighestSearchedMeters;
+        if (ElevationToBlockY(low) >= blockY) return low;
+        if (ElevationToBlockY(high) < blockY) return high;
+        for (int step = 0; step < ElevationSearchSteps; step++)
+        {
+            float middle = 0.5f * (low + high);
+            if (ElevationToBlockY(middle) >= blockY) high = middle;
+            else low = middle;
+        }
+        return high;
+    }
 
     /// <summary>Highest block Y the mapping can ever return, used for sanity logging.</summary>
     public int MaxBlockY => ElevationToBlockY(ModelMaxElevationMeters);

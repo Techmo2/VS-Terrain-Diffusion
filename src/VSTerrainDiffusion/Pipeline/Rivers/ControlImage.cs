@@ -45,10 +45,15 @@ public static class ControlImage
     /// </summary>
     /// <param name="streams">Orders, 0 for no stream, size * size, row-major.</param>
     /// <param name="levels">Water levels in metres, NaN where none; or null for none at all.</param>
+    /// <param name="cover">
+    /// Where the streams are drawn at all (1) and where nothing is said (0), size * size; null for everywhere.
+    /// A level is only given where the streams are drawn, as in training (the river height's mask is
+    /// multiplied by the streams').
+    /// </param>
     /// <param name="size">The window's side.</param>
     /// <param name="destination">The batch buffer.</param>
     /// <param name="offset">Where this window's first channel starts.</param>
-    public static void Encode(byte[] streams, float[] levels, int size, float[] destination, int offset)
+    public static void Encode(byte[] streams, float[] levels, byte[] cover, int size, float[] destination, int offset)
     {
         int plane = size * size;
         Span<float> image = destination.AsSpan(offset, Channels * plane);
@@ -58,6 +63,7 @@ public static class ControlImage
 
         for (int k = 0; k < plane; k++)
         {
+            if (cover != null && cover[k] == 0) continue;
             streamValue[k] = Math.Min(streams[k] / StreamOrderScale, 1f);
             streamMask[k] = 1f;
         }
@@ -66,7 +72,7 @@ public static class ControlImage
         for (int k = 0; k < plane; k++)
         {
             float level = levels[k];
-            if (!float.IsFinite(level)) continue;
+            if (!float.IsFinite(level) || (cover != null && cover[k] == 0)) continue;
             heightValue[k] = HeightValue(level);
             heightMask[k] = 1f;
         }

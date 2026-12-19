@@ -28,8 +28,14 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// </summary>
     private readonly WorldPipeline _pipeline;
 
+    /// <summary>The rivers other mods draw for the pipeline's model, or null when it reads none.</summary>
+    private readonly RiverInputDrawing _riverInputs;
+
     /// <summary>Shapes valleys along the river control's rivers; null where it does not (<see cref="RiverControlConfig.ShapesValleys"/>).</summary>
     private readonly RiverValleys _valleys;
+
+    /// <summary>Amplifies the model's detail on flat ground (<see cref="DetailAmplification"/>); null when off.</summary>
+    private readonly DetailAmplification _detailAmplification;
 
     /// <summary>Time spent shaping valleys into tiles (<see cref="ShapeValleys"/>).</summary>
     private readonly ValleyTiming _valleyTiming = new();
@@ -45,41 +51,11 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// </summary>
     private readonly int _tileSize;
 
-    /// <summary>Tiles kept in memory, from <c>terrainTileCacheMegabytes</c>; at least 16.</summary>
-    private readonly int _maxCachedTiles;
-
     /// <summary>
-    /// The tile cache, by <see cref="TileKey"/>. Lazy, so concurrent requests for one tile generate it once.
+    /// The tiles kept in memory, by <see cref="TileKey"/>: as many as <c>terrainTileCacheMegabytes</c> holds,
+    /// and at least 16.
     /// </summary>
-    private readonly ConcurrentDictionary<long, Lazy<TerrainTile>> _tiles = new();
-
-
-    /// <summary>Monotonic access stamp per cached tile, used to pick eviction victims.</summary>
-    private readonly ConcurrentDictionary<long, long> _lastAccess = new();
-
-    /// <summary>Serialises eviction, so two callers never drop the same tile twice over.</summary>
-    private readonly object _evictionLock = new();
-
-    /// <summary>The clock <see cref="_lastAccess"/> stamps are taken from.</summary>
-    private long _accessClock;
-
-    /// <summary>
-    /// Tiles first generated to serve a chunk peek. Evicted before anything a player's own chunk
-    /// loading brought in, but only down to <see cref="PeekReserve"/>, because a peek that evicts
-    /// its own working set regenerates it several times over.
-    /// </summary>
-    private readonly ConcurrentDictionary<long, byte> _peekTiles = new();
-
-    /// <summary>
-    /// Peeked tiles kept regardless of age. One peek needs about three at the default tile size,
-    /// since its map layers are held to the ground it actually reads.
-    ///
-    /// Deliberately small. The reserve is what stops a peek evicting its own working set between
-    /// one map layer's walk and the next, but every slot it holds is one a player's terrain cannot
-    /// use, and too large a reserve stops the policy engaging at all once the cache is nearly full
-    /// - measured at 24 with a 142 tile cache, the player lost every tile they had.
-    /// </summary>
-    private const int PeekReserve = 4;
+    private readonly TerrainTileCache _tiles;
 
     /// <summary>
     /// Raised for each tile the moment it is generated or read back from the tile database, before
@@ -105,7 +81,7 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// How urgent a tile is for the scheduler: its centre's distance to the nearest player, or the lowest
     /// priority for a peek or pregeneration. Lower runs first.
     /// </summary>
-    private long UrgencyOf(int tileX, int tileZ)
+    internal long UrgencyOf(int tileX, int tileZ)
     {
         // Terrain generated to serve a chunk peek is speculative and thrown away, and pregeneration
         // is for later. Both always yield.
@@ -130,36 +106,39 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <summary>Wall time spent generating those tiles, in milliseconds.</summary>
     private long _totalInferenceMillis;
 
-    /// <summary>Story structure conditioning, or null; kept for the river-free pipeline.</summary>
-    private readonly IReadOnlyList<CoarseConditioningSite> _conditioningSites;
-
     /// <summary>Builds the pipeline for a world and sizes the tile cache.</summary>
     /// <param name="seed">The world seed.</param>
     /// <param name="models">The loaded models.</param>
     /// <param name="settings">The world's settings.</param>
     /// <param name="logger">The server log.</param>
     /// <param name="landmask">The ocean map to condition on, or null to let the model draw the coast.</param>
-    /// <param name="riverBasins">Rivers' basins to shape valleys for, or null.</param>
-    /// <param name="riverBasinDepth">How deep those valleys are, 0 to 1.</param>
     /// <param name="tileSize">
     /// The tile size the world's tile database holds, or null to pick one for this machine.
     /// </param>
     /// <param name="conditioningSites">Story structure conditioning, or null.</param>
+    /// <param name="riverInputs">
+    /// The rivers other mods draw for a base model that reads them (<see cref="Api.RiverInputs"/>), or null
+    /// for none: the world's base model does not read rivers, or this mod routes them itself.
+    /// </param>
     public TerrainDiffusionProvider(ulong seed, PipelineModels models, DiffusionWorldSettings settings,
                                     ILogger logger, ILandmaskSource landmask = null,
-                                    IRiverBasinSource riverBasins = null, float riverBasinDepth = 0f,
-                                    int? tileSize = null, IReadOnlyList<CoarseConditioningSite> conditioningSites = null)
+                                    int? tileSize = null, IReadOnlyList<CoarseConditioningSite> conditioningSites = null,
+                                    Api.RiverInputSet riverInputs = null)
     {
-        _conditioningSites = conditioningSites;
+        _riverInputs = riverInputs is { IsEmpty: false } ? new RiverInputDrawing(riverInputs, settings, logger) : null;
         _pipeline = new WorldPipeline(seed, models, landmask, settings.Climate, settings.Latitude,
-                                      riverBasins, riverBasinDepth, settings.CoarsePooling,
+                                      settings.CoarsePooling,
                                       settings.BaseRenoiseSigma, settings.CoarseHeightNoise,
-                                      settings.AltitudeCooling, conditioningSites, settings.CoastFill);
-        _seed = seed;
-        _models = models;
-        _landmask = landmask;
+                                      settings.AltitudeCooling, conditioningSites, settings.CoastFill)
+        {
+            RiverInputs = _riverInputs
+        };
+        _routingSurface = new Lazy<RoutingSurface>(() => new RoutingSurface(
+            CoarseSlice, _pipeline.CoarseSpec.WeightChannel, () => _pipeline.Seed, settings,
+            _pipeline.NativeResolution, CoarseCellNativePixels));
         _settings = settings;
         _logger = logger;
+        _detailAmplification = DetailAmplification.For(settings);
         _valleys = _pipeline.Streams?.HasValleys == true && DiffusionConfig.Instance.RiverControl.ShapesValleys
             ? new RiverValleys(
                 areaKm2 => RiverGeometry.TypicalWidthBlocks(areaKm2, settings, settings.RiverWidth) * settings.MetersPerBlock,
@@ -178,9 +157,9 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         }
 
         long budget = (long)DiffusionConfig.Instance.TerrainTileCacheMegabytes * 1024 * 1024;
-        _maxCachedTiles = (int)Math.Max(16, budget / TerrainTile.EstimateBytes(_tileSize));
+        _tiles = new TerrainTileCache((int)Math.Max(16, budget / TerrainTile.EstimateBytes(_tileSize)));
         logger.Notification("[{0}] Terrain tile cache: up to {1} tiles of {2}x{2} blocks ({3} MB budget)",
-            DiffusionPaths.ModId, _maxCachedTiles, _tileSize, DiffusionConfig.Instance.TerrainTileCacheMegabytes);
+            DiffusionPaths.ModId, _tiles.Capacity, _tileSize, DiffusionConfig.Instance.TerrainTileCacheMegabytes);
         logger.Notification("[{0}] Pipeline tensor cache: {1} MB total; latent batch size: {2}",
             DiffusionPaths.ModId, DiffusionConfig.Instance.TileCacheMegabytes, _pipeline.LatentBatchSize);
     }
@@ -258,6 +237,33 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     }
 
     /// <summary>
+    /// Says the world's metre-to-block mapping is final for this session (calibrated, or not to be), so the
+    /// rivers other mods draw may begin (<see cref="RiverInputDrawing"/>). Anything the model made before,
+    /// without them - the spawn search's tiles, the calibration's probes - is dropped along with every
+    /// window it was made from, so it cannot seam against what is made with them. Call once, before the
+    /// tile database is attached and before anything else generates.
+    /// </summary>
+    public void HeightsSettled()
+    {
+        if (_riverInputs == null || !_riverInputs.Open()) return;
+
+        _scheduler.Enter();
+        try
+        {
+            _pipeline.ClearCaches();
+            InvalidateTiles();
+        }
+        finally
+        {
+            _scheduler.Exit();
+        }
+
+        _logger.Notification(
+            "[{0}] Dropped the terrain made before the height mapping was settled, which other mods' rivers " +
+            "are drawn by: it is made again with them.", DiffusionPaths.ModId);
+    }
+
+    /// <summary>
     /// Drops every generated tile, for when the metre-to-block mapping changes underneath them.
     ///
     /// A tile stores block heights, not metres - <c>SurfaceY</c> is
@@ -269,9 +275,7 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// </summary>
     public void InvalidateTiles()
     {
-        int dropped = _tiles.Count;
-        _tiles.Clear();
-        _lastAccess.Clear();
+        int dropped = _tiles.Clear();
 
         // Coarse windows are in metres, so they stay.
         _store?.Clear(coarse: false);
@@ -285,8 +289,9 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     }
 
     /// <summary>
-    /// The tile at a tile coordinate, from the cache, the tile database or the model. Marks it speculative
-    /// when a peek or pregeneration asked first, and evicts down to the cache budget.
+    /// The tile at a tile coordinate, from the cache, the tile database or the model. Marks it peeked
+    /// when a peek or pregeneration asked first (see <see cref="TerrainTileCache"/>), and trims the cache
+    /// back to its budget.
     /// </summary>
     /// <param name="tileX">Tile X (block X / tile size, rounded down).</param>
     /// <param name="tileZ">Tile Z.</param>
@@ -294,84 +299,23 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     public TerrainTile GetTile(int tileX, int tileZ)
     {
         long key = TileKey(tileX, tileZ);
-        bool created = false;
-        Lazy<TerrainTile> lazy = _tiles.GetOrAdd(key, _ =>
-        {
-            created = true;
-            return new Lazy<TerrainTile>(() => LoadOrGenerateTile(tileX, tileZ), LazyThreadSafetyMode.ExecutionAndPublication);
-        });
-
-        // The translocator search peeks four times a second at points up to 8000 blocks away. Left
-        // to a plain LRU that walk pushes the ground a player is standing on out of the cache, to
-        // be generated again the moment they move, so tiles a peek brought into being are marked
-        // and spent first - see EvictLeastRecentlyUsed. The stamp itself stays on the ordinary
-        // clock: an earlier version put peeked tiles in a band below it, which made them always
-        // the victim and had a peek evicting its own tiles between one map layer's walk and the
-        // next, regenerating them three times over. Pregenerated tiles are on disk already, so they
-        // go the same way.
         bool speculative = ChunkPeekScope.Active || _pregenerating;
-        if (created)
-        {
-            if (speculative) _peekTiles[key] = 0;
-        }
-        else if (!speculative)
-        {
-            _peekTiles.TryRemove(key, out _);
-        }
+        Lazy<TerrainTile> lazy = _tiles.Find(key, claim: !speculative) ?? AddTile(key, tileX, tileZ, speculative);
 
-        _lastAccess[key] = Interlocked.Increment(ref _accessClock);
         TerrainTile tile = lazy.Value;
-        EvictLeastRecentlyUsed(key);
+        _tiles.Trim(key);
         return tile;
     }
 
     /// <summary>
-    /// Drops the least recently used tiles until the cache is back within budget. The key that was
-    /// just handed out is never a candidate: evicting the tile currently being read would make the
-    /// caller regenerate it on its very next block column.
+    /// Caches a tile not in memory yet, to be loaded or generated on first use; returns the tile cached,
+    /// which is another thread's if it got there first. Kept out of <see cref="GetTile"/> so that a cache
+    /// hit allocates nothing.
     /// </summary>
-    private void EvictLeastRecentlyUsed(long protectedKey)
+    private Lazy<TerrainTile> AddTile(long key, int tileX, int tileZ, bool speculative)
     {
-        if (_tiles.Count <= _maxCachedTiles) return;
-
-        lock (_evictionLock)
-        {
-            while (_tiles.Count > _maxCachedTiles)
-            {
-                // Spend the peeked tiles first, down to the reserve one peek needs to finish
-                // without tripping over itself. Below that, fall back to a plain global LRU.
-                bool peekedOnly = _peekTiles.Count > PeekReserve;
-
-                long oldestKey = 0;
-                long oldestAccess = long.MaxValue;
-                bool found = false;
-
-                foreach (KeyValuePair<long, long> entry in _lastAccess)
-                {
-                    if (entry.Key == protectedKey || entry.Value >= oldestAccess) continue;
-                    if (peekedOnly && !_peekTiles.ContainsKey(entry.Key)) continue;
-                    oldestKey = entry.Key;
-                    oldestAccess = entry.Value;
-                    found = true;
-                }
-
-                if (!found && peekedOnly)
-                {
-                    foreach (KeyValuePair<long, long> entry in _lastAccess)
-                    {
-                        if (entry.Key == protectedKey || entry.Value >= oldestAccess) continue;
-                        oldestKey = entry.Key;
-                        oldestAccess = entry.Value;
-                        found = true;
-                    }
-                }
-
-                if (!found) return;
-                _tiles.TryRemove(oldestKey, out _);
-                _lastAccess.TryRemove(oldestKey, out _);
-                _peekTiles.TryRemove(oldestKey, out _);
-            }
-        }
+        var tile = new Lazy<TerrainTile>(() => LoadOrGenerateTile(tileX, tileZ), LazyThreadSafetyMode.ExecutionAndPublication);
+        return _tiles.Add(key, tile, peeked: speculative, out _);
     }
 
     /// <summary>One 64-bit cache key from a tile coordinate.</summary>
@@ -381,8 +325,6 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     public void Dispose()
     {
         _tiles.Clear();
-        _lastAccess.Clear();
-        _peekTiles.Clear();
         _absent.Clear();
         _scheduler.Dispose();
 
@@ -395,11 +337,6 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         // After the scheduler, so nothing more is generated; this writes out what is still queued.
         _store?.Dispose();
         _store = null;
-        lock (_seaGate)
-        {
-            _riverFreeCoarse?.Dispose();
-            _riverFreeCoarse = null;
-            _riverFreePipeline = null;
-        }
+        _riverInputs?.Reset();
     }
 }

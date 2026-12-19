@@ -80,20 +80,14 @@ public sealed partial class TerrainDiffusionProvider
         {
             int half = boxSize / 2;
             FloatTensor coarse;
-
-            _scheduler.Enter();
             try
             {
-                coarse = _pipeline.GetCoarseSlice(-half, -half, half, half);
+                coarse = CoarseSlice(-half, -half, half, half);
             }
             catch (Exception e)
             {
                 throw DiffusionFailure.Fatal(_logger,
                     "The coarse stage failed while looking for a spawn.", e);
-            }
-            finally
-            {
-                _scheduler.Exit();
             }
 
             int h = boxSize, w = boxSize;

@@ -1,3 +1,5 @@
+using Newtonsoft.Json;
+
 namespace VSTerrainDiffusion.Core;
 
 /// <summary>
@@ -82,12 +84,12 @@ public class WorldGenConfig
     /// units give coasts an even slope instead. 0 turns it off. Recorded in a world when it is
     /// created; existing worlds keep what they were generated with.
     /// </summary>
-    public float ShoreDetail { get; set; } = 1f;
+    public float ShoreDetail { get; set; } = 3f;
 
     /// <summary>
     /// How far the shore detail reaches, in square-root-of-metres: it falls by a factor of e every
     /// this many units, so at 3 it is mostly gone by 60 m. High ground and deep sea end up moved
-    /// by ShoreDetail x ShoreFade blocks (3 at the defaults), not reshaped.
+    /// by ShoreDetail x ShoreFade blocks (9 at the defaults), not reshaped.
     /// </summary>
     public float ShoreFade { get; set; } = 3f;
 
@@ -96,6 +98,33 @@ public class WorldGenConfig
     /// native pixel, so hillsides need roughness of their own; raise for craggier slopes.
     /// </summary>
     public float SlopeDetailStrength { get; set; } = 1f;
+
+    /// <summary>
+    /// Slope Dependent Detail Amplification: the most the model's fine detail is multiplied by on flat
+    /// ground, where it is too faint to make a block of difference and the ground would otherwise come out
+    /// as wide, dead-level plates. 1 turns it off. Changes the terrain of chunks generated after the change.
+    /// </summary>
+    public float DetailAmplification { get; set; } = 12f;
+
+    /// <summary>
+    /// The percentile of the detail's size (how far ground stands above or below its surroundings) that
+    /// amplification brings up to one block on a flat: at 90, the largest tenth of it stands a block or more
+    /// proud and the rest less. Larger detail grows by the same gain, so it ends up taller than a block.
+    /// </summary>
+    public float DetailAmplificationPercentile { get; set; } = 90f;
+
+    /// <summary>
+    /// The smallest flat, in blocks across, whose detail is amplified: ground whose tilt already steps it
+    /// into terraces narrower than this is left alone.
+    /// </summary>
+    public int DetailAmplificationAreaBlocks { get; set; } = 24;
+
+    /// <summary>
+    /// The widest detail amplified, in blocks from one crest to the next: swells of about this size and every
+    /// octave finer. Each doubling adds a level to the pyramid the detail is split by (at most
+    /// <see cref="WorldGen.DetailAmplification.MaxLevels"/>), and doubles how far around a tile the ground is read.
+    /// </summary>
+    public int DetailAmplificationLargestBlocks { get; set; } = 192;
 
     /// <summary>
     /// What the game's 0-255 rainfall byte is built from. "moisture" uses the model's aridity —
@@ -265,9 +294,72 @@ public class WorldGenConfig
 
     /// <summary>
     /// Leave slopes too steep to hold soil as bare rock. The threshold comes from the model's own
-    /// moisture, because roots are what keep a hillside from shedding its soil.
+    /// moisture, because roots are what keep a hillside from shedding its soil: see
+    /// <see cref="BareSlopeDryDegrees"/> and <see cref="BareSlopeHumidDegrees"/>. Changes only how the
+    /// surface is dressed, never the terrain, so it may change while the server runs (see
+    /// <see cref="TakeSurfaceSettings"/>).
     /// </summary>
     public bool BareSlopeRock { get; set; } = true;
+
+    /// <summary>
+    /// The steepest slope, in degrees, that holds soil where nothing grows (desert, steppe). Steeper
+    /// ground there is bare rock. See <see cref="Core.BareSlopeRule"/>.
+    /// </summary>
+    public float BareSlopeDryDegrees { get; set; } = BareSlopeRule.DefaultDryDegrees;
+
+    /// <summary>
+    /// The steepest slope, in degrees, that holds soil where everything grows (closed forest). Steeper
+    /// ground there is bare rock. See <see cref="Core.BareSlopeRule"/>.
+    /// </summary>
+    public float BareSlopeHumidDegrees { get; set; } = BareSlopeRule.DefaultHumidDegrees;
+
+    /// <summary>
+    /// The rule <see cref="BareSlopeDryDegrees"/> and <see cref="BareSlopeHumidDegrees"/> make, for world
+    /// generation to read. Rebuilt whenever they are set through <see cref="Sanitize"/> or
+    /// <see cref="TakeSurfaceSettings"/>; swapped whole, so a thread reading it mid-change sees the old
+    /// rule or the new one, never half of each.
+    /// </summary>
+    [JsonIgnore]
+    public BareSlopeRule BareSlopeRule => _bareSlopeRule;
+
+    /// <summary>Backs <see cref="BareSlopeRule"/>.</summary>
+    private volatile BareSlopeRule _bareSlopeRule = BareSlopeRule.Default;
+
+    /// <summary>
+    /// Cover the ground below bare rock faces with talus: gravel on the apron of debris that weathers off the
+    /// face and rolls down to its foot, with loose stones on it and boulders gathering towards its toe and
+    /// scattered a little beyond. Needs <see cref="BareSlopeRock"/>. Changes only how the surface is dressed,
+    /// so it may change while the server runs. See <see cref="Core.TalusRule"/>.
+    /// </summary>
+    public bool TalusGravel { get; set; } = true;
+
+    /// <summary>
+    /// The steepest slope, degrees, talus rests on: the angle of repose of angular rubble, about 35 in the
+    /// field. Talus forms only on gentler ground below a face.
+    /// </summary>
+    public float TalusReposeDegrees { get; set; } = TalusRule.DefaultReposeDegrees;
+
+    /// <summary>
+    /// The gentlest slope, degrees, falling rock keeps rolling on; talus ends where the ground eases below it.
+    /// 27.5 is Evans and Hungr's minimum rockfall shadow angle.
+    /// </summary>
+    public float TalusRunoutDegrees { get; set; } = TalusRule.DefaultRunoutDegrees;
+
+    /// <summary>The longest a talus apron runs from the face that feeds it, metres (at most 64 blocks).</summary>
+    public float TalusLengthMeters { get; set; } = TalusRule.DefaultLengthMeters;
+
+    /// <summary>Loose stones and boulders on talus, as a multiple of the default; 0 for gravel alone.</summary>
+    public float TalusStoneDensity { get; set; } = TalusRule.DefaultStoneDensity;
+
+    /// <summary>
+    /// The rule the talus settings make, for world generation to read; swapped whole like
+    /// <see cref="BareSlopeRule"/>.
+    /// </summary>
+    [JsonIgnore]
+    public TalusRule TalusRule => _talusRule;
+
+    /// <summary>Backs <see cref="TalusRule"/>.</summary>
+    private volatile TalusRule _talusRule = TalusRule.Default;
 
     /// <summary>
     /// Cap ground whose warmest month never rises above freezing with glacier ice, so ice fields
@@ -443,7 +535,19 @@ public class WorldGenConfig
         LinearKneeFraction = Clamp(LinearKneeFraction, 0.1f, 0.99f, 0.85f);
         OceanDepthFraction = Clamp(OceanDepthFraction, 0.05f, 1f, 0.9f);
         SlopeDetailStrength = Clamp(SlopeDetailStrength, 0f, 8f, 1f);
-        ShoreDetail = Clamp(ShoreDetail, 0f, 8f, 1f);
+        DetailAmplification = Clamp(DetailAmplification, 1f, 32f, 12f);
+        DetailAmplificationPercentile = Clamp(DetailAmplificationPercentile, 50f, 99.5f, 90f);
+        DetailAmplificationAreaBlocks = (int)Clamp(DetailAmplificationAreaBlocks, 4f, 256f, 24f);
+        DetailAmplificationLargestBlocks = (int)Clamp(DetailAmplificationLargestBlocks, 8f, 1024f, 192f);
+        UseBareSlopeRule(new BareSlopeRule(
+            Clamp(BareSlopeDryDegrees, BareSlopeRule.MinDegrees, BareSlopeRule.MaxDegrees, BareSlopeRule.DefaultDryDegrees),
+            Clamp(BareSlopeHumidDegrees, BareSlopeRule.MinDegrees, BareSlopeRule.MaxDegrees, BareSlopeRule.DefaultHumidDegrees)));
+        UseTalusRule(new TalusRule(
+            Clamp(TalusReposeDegrees, 15f, 60f, TalusRule.DefaultReposeDegrees),
+            Clamp(TalusRunoutDegrees, 5f, 60f, TalusRule.DefaultRunoutDegrees),
+            Clamp(TalusLengthMeters, 20f, 5000f, TalusRule.DefaultLengthMeters),
+            Clamp(TalusStoneDensity, 0f, 5f, TalusRule.DefaultStoneDensity)));
+        ShoreDetail = Clamp(ShoreDetail, 0f, 8f, 3f);
         ShoreFade = Clamp(ShoreFade, 0.5f, 20f, 3f);
 
         RainfallBasis = (RainfallBasis ?? "moisture").Trim().ToLowerInvariant();
@@ -483,6 +587,48 @@ public class WorldGenConfig
         if (ScaleOverride != 0) ScaleOverride = (int)Clamp(ScaleOverride, 1f, 16f, 0f);
         if (VerticalExaggerationOverride != 0f)
             VerticalExaggerationOverride = Clamp(VerticalExaggerationOverride, 0.05f, 20f, 0f);
+    }
+
+    /// <summary>
+    /// Takes the settings that change only how the surface is dressed - bare rock on steep slopes - from
+    /// another copy of the config, such as the file read again. They are the settings that may change
+    /// while the server runs: the terrain tiles stay valid, and only chunks generated from then on (or
+    /// regenerated, with <c>/wgen regen</c>) see the new values.
+    /// </summary>
+    /// <param name="source">A sanitized config.</param>
+    /// <returns>Whether anything changed.</returns>
+    internal bool TakeSurfaceSettings(WorldGenConfig source)
+    {
+        bool changed = BareSlopeRock != source.BareSlopeRock
+                       || BareSlopeRule.DryDegrees != source.BareSlopeRule.DryDegrees
+                       || BareSlopeRule.HumidDegrees != source.BareSlopeRule.HumidDegrees
+                       || TalusGravel != source.TalusGravel
+                       || TalusRule.ToString() != source.TalusRule.ToString();
+        BareSlopeRock = source.BareSlopeRock;
+        UseBareSlopeRule(source.BareSlopeRule);
+        TalusGravel = source.TalusGravel;
+        UseTalusRule(source.TalusRule);
+        return changed;
+    }
+
+    /// <summary>Makes <paramref name="rule"/> the talus rule, and its values the settings.</summary>
+    /// <param name="rule">The rule.</param>
+    internal void UseTalusRule(TalusRule rule)
+    {
+        TalusReposeDegrees = rule.ReposeDegrees;
+        TalusRunoutDegrees = rule.RunoutDegrees;
+        TalusLengthMeters = rule.LengthMeters;
+        TalusStoneDensity = rule.StoneDensity;
+        _talusRule = rule;
+    }
+
+    /// <summary>Makes <paramref name="rule"/> the bare-slope rule, and its angles the settings.</summary>
+    /// <param name="rule">The rule.</param>
+    internal void UseBareSlopeRule(BareSlopeRule rule)
+    {
+        BareSlopeDryDegrees = rule.DryDegrees;
+        BareSlopeHumidDegrees = rule.HumidDegrees;
+        _bareSlopeRule = rule;
     }
 
     /// <summary>Clamps, substituting <paramref name="fallback"/> for NaN and other nonsense.</summary>

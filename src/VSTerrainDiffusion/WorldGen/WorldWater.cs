@@ -156,7 +156,7 @@ public sealed partial class WorldWater : IDisposable
         _streamCells = RiverGeometry.ThresholdCells(RiverMode, settings);
         _riverWidth = settings.RiverWidth;
         _humanScale = RiverGeometry.HumanScale(settings);
-        _valleys = UsesRiverValleys ? new RiverValleyGround(provider, settings) : null;
+        _valleys = UsesRiverValleys ? new RiverValleyGround(provider, settings, logger) : null;
 
         double metres = settings.MetersPerBlock, cellKm2 = metres * metres / 1e6;
         TrunkCells = TrunkAreaKm2 / cellKm2;

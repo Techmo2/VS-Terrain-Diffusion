@@ -30,7 +30,8 @@ public sealed partial class WorldPipeline
         // cells under pooling; read the pixel at the middle of this cell.
         int n = _pooling.Factor;
         int ci = i * n + n / 2, cj = j * n + n / 2;
-        float[] synthetic = _syntheticMapFactory.Sample(cj, ci, cj + 1, ci + 1);
+        float[] synthetic;
+        using (_coarseStore.Enter()) synthetic = _syntheticMapFactory.Sample(cj, ci, cj + 1, ci + 1);
 
         // Channel 0 arrives in signed square-root space, which is not a number anyone can read.
         float e = synthetic[0];
@@ -53,6 +54,7 @@ public sealed partial class WorldPipeline
     /// <summary>
     /// The coarse map over [ci0, ci1) x [cj0, cj1): <see cref="CoarseSpec"/>'s channels, each
     /// multiplied by the blend weight, then the weight itself at <see cref="CoarseModelSpec.WeightChannel"/>.
+    /// Thread safe, from any thread, whatever else the pipeline is doing (see the class remarks).
     /// </summary>
     public FloatTensor GetCoarseSlice(int ci0, int cj0, int ci1, int cj1)
     {
@@ -93,6 +95,25 @@ public sealed partial class WorldPipeline
         float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, h, w) : null;
         return new Sample(elevation, climate);
     }
+
+    /// <summary>
+    /// Elevation alone, metres, over the half-open window [i1,i2) x [j1,j2): <see cref="Get"/> without the
+    /// climate. For a caller that needs the elevation of a wider window than its climate, and passes a crop of
+    /// it to <see cref="GetClimate"/> so it is worked out once.
+    /// </summary>
+    public float[] GetElevation(int i1, int j1, int i2, int j2) => ComputeElevation(_residual, _latents, i1, j1, i2, j2);
+
+    /// <summary>
+    /// The climate <see cref="Get"/> returns, over [i1,i2) x [j1,j2), for that window's elevation as
+    /// <see cref="GetElevation"/> gave it (directly or as a crop of a wider window).
+    /// </summary>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    /// <param name="elevation">The window's elevation, metres, row-major.</param>
+    public float[] GetClimate(int i1, int j1, int i2, int j2, float[] elevation) =>
+        ComputeClimate(i1, j1, i2, j2, elevation, i2 - i1, j2 - j1);
 
     /// <summary>
     /// Elevation over a window: the decoder's residual plus the latents' low-frequency channel, smoothed and

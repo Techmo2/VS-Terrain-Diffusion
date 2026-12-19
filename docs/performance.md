@@ -30,7 +30,7 @@ between the original and rivers base models changes it entirely.
 | Code                    | Default | Effect |
 | ----------------------- | ------- | ------ |
 | `InferenceDevice`       | auto    | See [Devices](#devices). |
-| `BaseModel`             | rivers-fp16 | `rivers-fp16` carves river valleys ([River control](river-control.md)). `original-fp32` is the released model; `original-fp16` (GPU only) is the biggest speed-up, its terrain differing by ~4 m on average. FP16 models need a GPU. |
+| `BaseModel`             | original-fp16 | `rivers-fp16` carves valleys for the rivers other mods draw ([River inputs](river-inputs.md)), about 40 % slower. `original-fp32` is the released model; `original-fp16` (GPU only) is the biggest speed-up, its terrain differing by ~4 m on average. FP16 models need a GPU. |
 | `DecoderPrecision`      | fp32    | `fp16` for GPUs, `int8` for CPU and OpenVINO. |
 | `GpuUtilizationPercent` | 100     | Share of time generation may keep the GPU busy. See [Stutter](#stutter). |
 | `CpuThreads`            | auto    | Threads for CPU inference. Auto is one per physical core. |
@@ -45,12 +45,12 @@ Only the selected models are downloaded, into `TerrainDiffusionModels/`.
 | Setting                  | File                          |
 | ------------------------ | ----------------------------- |
 | `DecoderPrecision: int8` | `decoder_model.int8.onnx`     |
-| `DecoderPrecision: fp16` | `decoder_model.fp16.256.onnx` |
+| `DecoderPrecision: fp16` | `decoder_model.fp16.fusable.256.onnx` (copied by hand for now) |
 | `BaseModel: original-fp32` | `base_model.onnx`           |
-| `BaseModel: original-fp16` | `base_model.fp16.onnx`      |
+| `BaseModel: original-fp16` | `base_model.fp16.fusable.onnx` (copied by hand for now) |
 | `BaseModel: rivers-fp16` | `base_model.rivers.fp16.onnx` (copied by hand for now) |
 
-Recipes for these are in `scripts/`.
+Recipes for these are in `scripts/`. The two FP16 files are the v1 releases rewritten by terrain-diffusion's `onnx/fusable.py` (same maths, fusable by TensorRT: the decoder runs ~8 % faster); the release workflows still build v1.
 
 ## Memory
 

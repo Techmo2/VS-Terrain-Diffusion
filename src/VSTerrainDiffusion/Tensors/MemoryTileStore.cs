@@ -14,9 +14,43 @@ public delegate IReadOnlyList<FloatTensor> BatchTensorFunction(
 /// <summary>
 /// In-memory factory and LRU cache for <see cref="InfiniteTensor"/> window outputs.
 /// All registered tensors share one byte budget and access-ordered eviction queue.
+///
+/// <para>Not thread safe by default: its caller keeps it to one thread at a time (the inference
+/// scheduler does, for the terrain's stages). A store made thread safe holds a lock of its own around
+/// every read of its tensors, computing included (<see cref="Enter"/>), so any number of threads may read
+/// them without anything else in common - the coarse map's store, read from other mods' threads while a
+/// tile holds the scheduler.</para>
 /// </summary>
 public sealed class MemoryTileStore
 {
+    /// <summary>
+    /// Holds a thread safe store's lock for the life of the scope; does nothing for a store without one.
+    /// A <see cref="Monitor"/> lock, so a thread already holding it can enter again, as a slice's read
+    /// does while computing the windows under it.
+    /// </summary>
+    internal readonly struct Access : IDisposable
+    {
+        /// <summary>The lock held, or null.</summary>
+        private readonly object _gate;
+
+        /// <summary>Takes <paramref name="gate"/>, if there is one.</summary>
+        /// <param name="gate">The store's lock, or null.</param>
+        public Access(object gate)
+        {
+            _gate = gate;
+            if (gate != null) Monitor.Enter(gate);
+        }
+
+        /// <summary>Releases the lock taken.</summary>
+        public void Dispose()
+        {
+            if (_gate != null) Monitor.Exit(_gate);
+        }
+    }
+
+    /// <summary>The lock around every operation of a thread safe store, or null for a store that has none.</summary>
+    private readonly object _gate;
+
     /// <summary>One tensor's cached windows, by index.</summary>
     private sealed class WindowCache
     {
@@ -107,10 +141,18 @@ public sealed class MemoryTileStore
 
     /// <summary>Creates an empty store.</summary>
     /// <param name="cacheLimitBytes">The byte budget for every tensor's windows together.</param>
-    public MemoryTileStore(long cacheLimitBytes)
+    /// <param name="threadSafe">Whether it keeps a lock of its own (see the class remarks).</param>
+    public MemoryTileStore(long cacheLimitBytes, bool threadSafe = false)
     {
         _cacheLimitBytes = cacheLimitBytes;
+        _gate = threadSafe ? new object() : null;
     }
+
+    /// <summary>
+    /// Takes the store's lock until the returned scope is disposed, if it is thread safe: around a read of
+    /// one of its tensors, or anything else that must not interleave with one.
+    /// </summary>
+    internal Access Enter() => new(_gate);
 
     // ---------------------------------------------------------------------
     // Factory
@@ -125,6 +167,7 @@ public sealed class MemoryTileStore
         InfiniteTensor[] deps,
         TensorWindow[] depWindows)
     {
+        using Access access = Enter();
         if (_tensors.TryGetValue(id, out var existing)) return existing;
 
         var tensor = new InfiniteTensor(id, shape, outputWindow, function, null, 0,
@@ -143,6 +186,7 @@ public sealed class MemoryTileStore
         TensorWindow[] depWindows,
         int batchSize)
     {
+        using Access access = Enter();
         if (_tensors.TryGetValue(id, out var existing)) return existing;
 
         var tensor = new InfiniteTensor(id, shape, outputWindow, null, batchFunction, batchSize,
@@ -161,7 +205,7 @@ public sealed class MemoryTileStore
     }
 
     // ---------------------------------------------------------------------
-    // Cache operations (called from InfiniteTensor)
+    // Cache operations (called from InfiniteTensor, inside Enter)
     // ---------------------------------------------------------------------
 
     /// <summary>Caches a computed window, or marks it recently used if already cached.</summary>
@@ -277,6 +321,7 @@ public sealed class MemoryTileStore
     /// <summary>Removes all cached window outputs for every registered tensor.</summary>
     public void ClearAllCaches()
     {
+        using Access access = Enter();
         foreach (var cache in _caches.Values)
         {
             cache.Map.Clear();
@@ -286,5 +331,5 @@ public sealed class MemoryTileStore
     }
 
     /// <summary>Total bytes currently held across all window caches.</summary>
-    public long CachedBytes => _cachedBytes;
+    public long CachedBytes => Interlocked.Read(ref _cachedBytes);
 }

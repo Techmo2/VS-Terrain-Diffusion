@@ -7,6 +7,8 @@ namespace VSTerrainDiffusion.Tensors;
 /// A lazy, sliding-window "infinite" tensor backed by a <see cref="MemoryTileStore"/>.
 /// Each computed window output is stored in an LRU cache keyed by window index; overlapping
 /// windows are summed to produce the final slice. Create instances through the store only.
+/// Thread safe exactly when its store is: every read holds the store's lock, if it has one, and a
+/// dependency in another store is read under that store's lock instead.
 /// </summary>
 public sealed class InfiniteTensor
 {
@@ -75,6 +77,7 @@ public sealed class InfiniteTensor
     /// <summary>Retrieves a contiguous slice; <paramref name="start"/> inclusive, <paramref name="end"/> exclusive.</summary>
     public FloatTensor GetSlice(int[] start, int[] end)
     {
+        using MemoryTileStore.Access access = _store.Enter();
         int n = _shape.Length;
         int[][] pixelRange = BuildRange(start, end);
         int[] lo = _outputWindow.GetLowestIntersection(pixelRange);
@@ -140,6 +143,8 @@ public sealed class InfiniteTensor
     /// </summary>
     private void EnsureComputedRanges(IReadOnlyList<int[][]> pixelRanges)
     {
+        // Entered from a dependent tensor too, which may live in another store.
+        using MemoryTileStore.Access access = _store.Enter();
         var pendingSet = new HashSet<string>();
         var pending = new List<int[]>();
 

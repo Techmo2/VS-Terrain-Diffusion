@@ -131,12 +131,32 @@ from it rather than the whole file.
     // rows spaced in its own units give coasts an even slope and shelving shallows instead. 0 turns
     // it off. Recorded in a world when it is created; existing worlds keep what they were
     // generated with.
-    "ShoreDetail": 1.0,
+    "ShoreDetail": 3.0,
 
     // How far the shore detail reaches, in square-root-of-metres: it falls by a factor of e every
     // this many units (9 m at 3) and is mostly gone by 60 m. High ground and deep sea end up moved
-    // by ShoreDetail x ShoreFade blocks, 3 at the defaults, not reshaped.
+    // by ShoreDetail x ShoreFade blocks, 9 at the defaults, not reshaped.
     "ShoreFade": 3.0,
+
+    // Slope Dependent Detail Amplification. On flat ground the model's bumps, dips and swells are
+    // often too small to make a block of difference, so wide plains come out dead level. The detail
+    // is split into sizes an octave apart, and where the ground would come out flat each size is
+    // multiplied, by at most this factor, until the chosen percentile of the detail reaches one
+    // block; larger detail grows by the same factor and ends up taller than a block. Ground keeps
+    // its average height and tilt. 1 turns it off. Changes the chunks generated after the change.
+    "DetailAmplification": 12.0,
+
+    // Which share of a flat's detail, by size, is brought up to one block, in percent: at 90 the
+    // largest tenth stands a block or more above or below its surroundings once amplified.
+    "DetailAmplificationPercentile": 90.0,
+
+    // The narrowest flat amplified, in blocks across: where the tilt already steps the ground into
+    // terraces narrower than this, it is left alone. Wider detail is judged across its own width.
+    "DetailAmplificationAreaBlocks": 24,
+
+    // The widest detail amplified, in blocks from one crest to the next. Each doubling reads the
+    // terrain twice as far around every tile (192 at 10 m/block: about 2.9 km).
+    "DetailAmplificationLargestBlocks": 192,
 
     // ---- Climate and vegetation --------------------------------------------------------------
 
@@ -274,6 +294,32 @@ from it rather than the whole file.
     // moisture, because roots are what keep a hillside from shedding its soil.
     "BareSlopeRock": true,
 
+    // The steepest slope, in degrees, that holds soil where nothing grows (desert, steppe) and
+    // where everything grows (closed forest). Climates in between are blended. Slopes are real
+    // ones: in a vertically exaggerated world the blocks look steeper than this.
+    "BareSlopeDryDegrees": 35.0,
+    "BareSlopeHumidDegrees": 50.0,
+
+    // Lay the debris that weathers off bare rock faces at their feet: a sheet of gravel that
+    // breaks up towards the toe, loose stones on it, boulders gathering at its edge and a few
+    // rolled on beyond. Needs BareSlopeRock. See "Talus" in how-it-works.md.
+    "TalusGravel": true,
+
+    // Talus rests only on ground gentler than its angle of repose (field talus: 31 - 37 degrees).
+    "TalusReposeDegrees": 35.0,
+
+    // A face's debris reaches as far as a line at this angle from its top carries over level
+    // ground, so taller faces feed longer aprons. 27.5 is the lowest rockfall shadow angle Evans
+    // and Hungr (1993) found; measured values run from 27 to 37. Lower reaches further.
+    "TalusRunoutDegrees": 27.5,
+
+    // The furthest debris runs from any face, however tall; never more than 64 blocks.
+    "TalusLengthMeters": 500.0,
+
+    // Loose stones, loose boulders and big boulders on talus, as a multiple of the default.
+    // 0 leaves the gravel alone.
+    "TalusStoneDensity": 1.0,
+
     // Cap ground whose warmest month never rises above freezing with glacier ice, so ice fields
     // look permanent rather than like a winter that has not melted yet.
     "GlacierIce": true,
@@ -367,7 +413,7 @@ from it rather than the whole file.
     "ClimateMode": "",
 
     // Overrides the world's "Resolution" setting. It is a divisor of the model's native
-    // 30 m pixel, so 1 is 30 m per block, 2 (the default) is 15 m, 4 is 7.5 m. Zero uses the
+    // 30 m pixel, so 1 is 30 m per block, 2 is 15 m, 3 (the default) is 10 m, 4 is 7.5 m. Zero uses the
     // world setting; values above 6 are only reachable from here. Finer costs generation time and
     // shrinks the world you can walk across; the climate map no longer limits it.
     "ScaleOverride": 0,
@@ -378,6 +424,21 @@ from it rather than the whole file.
   }
 }
 ```
+
+## Changing bare rock and talus while playing
+
+The bare-rock settings (`BareSlopeRock`, `BareSlopeDryDegrees`, `BareSlopeHumidDegrees`) and the talus
+settings (`TalusGravel`, `TalusReposeDegrees`, `TalusRunoutDegrees`, `TalusLengthMeters`,
+`TalusStoneDensity`) change only how the surface is dressed, never the terrain, so they don't need a
+restart:
+
+- In ConfigLib's settings screen they apply at once.
+- In `vsterraindiffusion.json` they are read again on the next `/wgen regen`.
+
+Either way they reach chunks generated from then on. To redo the chunks around you, run
+`/wgen regenk 2` (5×5 chunks; the number is chunks each way). Where trees may grow is decided per map
+region, which `regenk` keeps: `/wgen regen 2` rebuilds the region too, and its structures with it.
+`/tdiff here` shows the slope where you stand and the slope bare rock starts at.
 
 ## Ranges
 
@@ -401,8 +462,17 @@ default. **Useful** is where a setting does something worth having.
 | `LinearKneeFraction` | 0.1 – 0.99 | 0.7 – 0.95 | 0.85 |
 | `OceanDepthFraction` | 0.05 – 1 | 0.6 – 1 | 0.9 |
 | `SlopeDetailStrength` | 0 – 8 | 0.5 – 2 | 1 |
-| `ShoreDetail` | 0 – 8 | 1 – 4 | 1 |
+| `BareSlopeDryDegrees`, `BareSlopeHumidDegrees` | 5 – 85 | 25 – 45, 35 – 60 | 35, 50 |
+| `TalusReposeDegrees` | 15 – 60 | 31 – 38 | 35 |
+| `TalusRunoutDegrees` | 5 – the repose angle | 27 – 37 | 27.5 |
+| `TalusLengthMeters` | 20 – 5000 (and 64 blocks) | 200 – 1000 | 500 |
+| `TalusStoneDensity` | 0 – 5 | 0.5 – 2 | 1 |
+| `ShoreDetail` | 0 – 8 | 1 – 4 | 3 |
 | `ShoreFade` | 0.5 – 20 | 2 – 6 | 3 |
+| `DetailAmplification` | 1 – 32 | 6 – 24 | 12 |
+| `DetailAmplificationPercentile` | 50 – 99.5 | 75 – 95 | 90 |
+| `DetailAmplificationAreaBlocks` | 4 – 256 | 16 – 64 | 24 |
+| `DetailAmplificationLargestBlocks` | 8 – 1024 | 96 – 384 | 192 |
 | `MoistureMedian` | 0.01 – 100 | 0.4 – 0.9 | 0.62 |
 | `MoistureSpread`, `RainfallSpread` | 0.1 – 4 | 0.7 – 1.4, 0.6 – 1.2 | 1, 0.8 |
 | `RainfallMedianMm` | 10 – 10 000 | 300 – 900 | 540 |

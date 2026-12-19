@@ -45,7 +45,7 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 /// as for the floor, so the model's texture is not smeared across the walls), or more, enough to bring the ground under
 /// a steeper hyperbola of the same footslope approaching <see cref="SteepestWallDegrees"/>; tapering to nothing (a
 /// smoothstep) over at least <see cref="LoweringFootslopes"/> footslopes, and further for a deep cut so the taper never
-/// steepens the land by more than <see cref="WallDegrees"/> (to at most <see cref="MaxLoweringMetres"/>).</item>
+/// steepens the land by more than <see cref="TaperDegrees"/> (to at most <see cref="MaxLoweringMetres"/>).</item>
 /// </list>
 /// Near the floor the hyperbolas govern, so the walls rise from the floor's edge (where both are 0: no wall starts
 /// above its floor, wherever the ground at the edge stands above its average along the course) through a smooth
@@ -53,6 +53,17 @@ namespace VSTerrainDiffusion.Pipeline.Rivers;
 /// and less. So a valley cut down through a plateau gets a foot, straight sides and a rounded shoulder, and one cut
 /// barely into the model's valley stays the model's. Where the ground beyond the floor's edge drops away more steeply
 /// than <see cref="BankDegrees"/>, it is raised to that as a bank.</para>
+///
+/// <para><b>Gentle where the model and the game disagree (user, 2026-12-14).</b> The game's channels are drawn several
+/// times wider than real rivers of their size (a river as many blocks wide as a real one is metres: at 7.5 m a block,
+/// 366 m of terrain for 10,000 km² of drainage, against a 150 m stroke given to the model), so the floor is often cut
+/// far into the model's valley sides. The walls then rose at up to 60° (<see cref="SteepestWallDegrees"/>), and the
+/// let-down's taper could add up to 35° to a hillside's own slope. Now the steepest walls approach 45°, and the taper
+/// adds at most <see cref="TaperDegrees"/>. In a 1-D mirror of this cut over model valleys of 8-45° sides, 60-800 m
+/// of relief, levels 0-100 m below the model's floor and channels of 116-633 m, the steepest shaped ground stood up to
+/// 19° above the steeper of the model's own slope and 35° (90th percentile 12°); with these settings at most 7° (90th
+/// percentile 2°), keeping most of the model's texture on the walls (correlation 0.53, against 0.72). A lowering reach
+/// of 2 km instead of 1 would gain 2° more but widen every tile's river search.</para>
 ///
 /// <para><b>Along a river.</b> A valley is shaped along each course (a river from its head to where it ends, as
 /// routed: <see cref="ValleyPiece.Course"/>) as a whole. A point lies at its distance d from the course's nearest
@@ -91,10 +102,19 @@ public sealed partial class RiverValleys
     public const double WallDegrees = 35.0;
 
     /// <summary>
-    /// The slope the steepest walls left near a floor approach, degrees: the rock faces of glacial troughs. Near the
-    /// floor no wall stands above a hyperbola of this slope and the same footslope, so every wall rises from its floor.
+    /// The slope the steepest walls left near a floor approach, degrees: steep, yet no cliff where the floor was cut
+    /// far into the model's ground (60° until 2026-12-14, the rock faces of glacial troughs, which read as walls in the
+    /// game). Near the floor no wall stands above a hyperbola of this slope and the same footslope, so every wall rises
+    /// from its floor.
     /// </summary>
-    public const double SteepestWallDegrees = 60.0;
+    public const double SteepestWallDegrees = 45.0;
+
+    /// <summary>
+    /// The most the let-down's taper adds to the land's own slope, degrees: the land beyond the walls is let down by
+    /// less and less over a distance long enough for this (up to <see cref="MaxLoweringMetres"/>). It was
+    /// <see cref="WallDegrees"/> until 2026-12-14, which on a hillside made walls steeper than either.
+    /// </summary>
+    public const double TaperDegrees = 15.0;
 
     /// <summary>Width of the concave footslope between floor and walls (the hyperbola's B), in river widths.</summary>
     public const double FootslopeRiverWidths = 1.0;
@@ -143,7 +163,7 @@ public sealed partial class RiverValleys
 
     /// <summary>What the shaping does to the terrain, for the tile database's fingerprint.</summary>
     public const string Identity =
-        "valleys3(floor2w,edges9x60-120,wall35/60,foot1w/60-240,lower2foot/1000,envelope1000,head1000,rise0.5,crown0.3,bank45,fill-below,courses7.5+0.6d,integral,cap-level)";
+        "valleys4(floor2w,edges9x60-120,wall35/45,taper15,foot1w/60-240,lower2foot/1000,envelope1000,head1000,rise0.5,crown0.3,bank45,fill-below,courses7.5+0.6d,integral,cap-level)";
 
     /// <summary>Side of the squares of cells sorted out together, cells.</summary>
     private const int CellsPerPatch = 16;

@@ -160,7 +160,8 @@ public sealed class TerrainDiffusionCommands
             "Terrain Diffusion active",
             "",
             $"Requested device: {inference.InferenceDevice}",
-            $"Models: coarse fp32, base {inference.BaseModel}, decoder {inference.DecoderPrecision}",
+            $"Models: coarse fp32, base {inference.BaseSpec.Code}, decoder {inference.DecoderPrecision}",
+            $"River inputs: {RiverInputsLine(inference)}",
             $"Runtime: {OnnxRuntimeBootstrap.ActiveRuntimeDescription}",
             $"Provider: {OnnxModel.ActiveProvider}",
             $"Model resolution: {WorldPipelineModelConfig.Instance.NativeResolution:0.##} m per pixel",
@@ -198,6 +199,28 @@ public sealed class TerrainDiffusionCommands
         lines.Add($"Latitude bands: {settings.Latitude.Status}");
 
         return TextCommandResult.Success(string.Join("\n", lines));
+    }
+
+    /// <summary>
+    /// One line on the rivers the base model is told: which sources draw them, or why none do. The
+    /// sources registered but not drawing (the base model does not read rivers) are named too, so a
+    /// player wondering why Rivers changes nothing can see that it would.
+    /// </summary>
+    private static string RiverInputsLine(InferenceSettings inference)
+    {
+        if (OwnRivers.Enabled && inference.BaseSpec.CarvesRivers) return "this mod's own routing";
+
+        IReadOnlyList<string> active = Api.RiverInputs.ActiveIds, registered = Api.RiverInputs.RegisteredIds;
+        if (!inference.BaseSpec.CarvesRivers)
+        {
+            return registered.Count == 0
+                ? "none (this base model does not read rivers)"
+                : $"not read by this base model (registered: {string.Join(", ", registered)})";
+        }
+
+        return active.Count == 0
+            ? "none registered: the model is told no rivers"
+            : string.Join(", ", active);
     }
 
     /// <summary>One line on the tile database: size, and this session's reads and writes.</summary>

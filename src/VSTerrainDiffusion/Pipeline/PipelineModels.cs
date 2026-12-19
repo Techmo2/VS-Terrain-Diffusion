@@ -64,24 +64,15 @@ public sealed class PipelineModels : IDisposable
 
     /// <summary>
     /// The river model when the world's base model carves rivers, or null: <see cref="Controlled"/> is its steered view and
-    /// <see cref="Base"/> its bare one, so the base model itself is not loaded. Owned here; a
-    /// <see cref="WithCoarse"/> copy shares it without owning it.
+    /// <see cref="Base"/> its bare one, so the base model itself is not loaded. Owned here.
     /// </summary>
     private RiverModel _riverModel;
 
-    /// <summary>The process the models run in. Shared by <see cref="WithCoarse"/> copies, owned here.</summary>
+    /// <summary>The process the models run in, owned here.</summary>
     public InferenceWorker Worker { get; private set; }
 
-    /// <summary>Built by <see cref="Load"/> and <see cref="WithCoarse"/> only.</summary>
+    /// <summary>Built by <see cref="Load"/> only.</summary>
     private PipelineModels() { }
-
-    /// <summary>
-    /// These models with a coarse model of its own, for a pipeline that only ever runs the coarse
-    /// stage alongside another. The shared models are not owned by the copy: dispose
-    /// <paramref name="coarse"/> separately, never the copy.
-    /// </summary>
-    internal PipelineModels WithCoarse(IModelRunner coarse) =>
-        new() { Coarse = coarse, CoarseSpec = CoarseSpec, Base = Base, Decoder = Decoder, Controlled = Controlled, Worker = Worker };
 
     /// <summary>True once the models are resident and ready to run.</summary>
     public static bool IsReady => _instance != null;

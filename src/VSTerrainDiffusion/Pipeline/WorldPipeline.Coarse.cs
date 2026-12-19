@@ -7,10 +7,19 @@ namespace VSTerrainDiffusion.Pipeline;
 
 /// <summary>
 /// The coarse stage: the coarse model's 20-step DPM-Solver++ run over 64-pixel windows of the
-/// synthetic conditioning map, giving elevation and climate on the coarse grid.
+/// synthetic conditioning map, giving elevation and climate on the coarse grid. Thread safe: everything
+/// here runs under <see cref="_coarseStore"/>'s lock (see the class remarks).
 /// </summary>
 public sealed partial class WorldPipeline
 {
+    /// <summary>
+    /// The coarse map's cache budget. A window is (channels + 1) x 64 x 64 floats, about 230 KB with the
+    /// seasonal model, and its stride covers 48 cells, 368 km of terrain: 64 MB holds some 280 windows,
+    /// thousands of kilometres around, far more than any reader touches at once. One evicted reloads from
+    /// the tile database (<see cref="CoarseWindowStore"/>) in microseconds.
+    /// </summary>
+    private const long CoarseCacheBytes = 64L * 1024 * 1024;
+
     /// <summary>
     /// Where finished coarse windows are kept between sessions, or null. Checked before the coarse
     /// model runs for a window, and handed every window it does run for. A window is a pure
@@ -39,7 +48,7 @@ public sealed partial class WorldPipeline
         int mapChannels = _coarseChannels + 1;
         var outWindow = new TensorWindow(new[] { mapChannels, s, s }, new[] { mapChannels, st, st });
 
-        return _tileStore.GetOrCreate("base_coarse_map", new int?[] { mapChannels, null, null },
+        return _coarseStore.GetOrCreate("base_coarse_map", new int?[] { mapChannels, null, null },
             (windowIndex, _) => StoredCoarseTile(windowIndex, weights, s), outWindow,
             Array.Empty<InfiniteTensor>(), Array.Empty<TensorWindow>());
     }

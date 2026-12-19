@@ -36,6 +36,36 @@ public static partial class RiversCompat
     }
 
     /// <summary>
+    /// Whether <see cref="ValleyHeightAt"/> can shape valleys: the network can be read and the shape of
+    /// its valleys is known. Holds whether this mod or Watersheds cuts the channels.
+    /// </summary>
+    public static bool CanShapeValleys => _networkResolved && _valleysResolved;
+
+    /// <summary>
+    /// <see cref="ValleyHeight"/> for a column whose river sample has not been taken: looks the river up
+    /// itself. For callers asked about one column at a time - Watersheds' height questions, which this mod
+    /// answers - where a chunk's samples cannot be taken in one go. Ground at or below the valley floor, and
+    /// every column of a chunk no river comes near, is answered without sampling anything.
+    ///
+    /// Where the network cannot say, the ground is left as it is: a channel may then be cut through it,
+    /// which is visible, rather than a valley made where no river runs.
+    /// </summary>
+    /// <param name="y">The ground's height, blocks.</param>
+    /// <param name="worldX">Column X.</param>
+    /// <param name="worldZ">Column Z.</param>
+    /// <param name="seaLevel">The world's sea level.</param>
+    /// <returns>The ground brought down into the valley; never higher than <paramref name="y"/>.</returns>
+    public static int ValleyHeightAt(int y, int worldX, int worldZ, int seaLevel)
+    {
+        if (!CanShapeValleys || y <= ValleyFloorY(seaLevel)) return y;
+
+        object context = CachedChunkContext(worldX >> 5, worldZ >> 5);
+        if (!HasSegments(context)) return y;
+
+        return SampleAt(context, worldX, worldZ) is { } sample ? ValleyHeight(y, sample, worldX, worldZ, seaLevel) : y;
+    }
+
+    /// <summary>
     /// How much of the model's own height survives at a column, from 0 in the channel to 1 outside
     /// the valley.
     ///
@@ -46,7 +76,7 @@ public static partial class RiversCompat
     /// </summary>
     public static float ModelWeight(in Sample sample, int worldX, int worldZ)
     {
-        if (!_available || sample.Distance >= _maxValleyWidth) return 1f;
+        if (!_valleysResolved || sample.Distance >= _maxValleyWidth) return 1f;
 
         double noise = _valleyNoise(worldX, worldZ);
         noise = Math.Clamp(noise * _noiseExpansion, -1.0, 1.0);

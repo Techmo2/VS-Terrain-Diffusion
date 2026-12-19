@@ -52,7 +52,11 @@ public sealed class ClimateReadouts
         lines.Add("");
         lines.Add($"Elevation: {tile.ElevationMeters[index]:0} m");
         lines.Add($"Surface block: Y {tile.SurfaceY[index]}");
-        lines.Add($"Slope: {tile.Slope[index] * 100f:0.#}% (bare rock above {climate.BareSlopeThreshold * 100f:0}%)");
+        float slope = tile.Slope[index];
+        float bareAbove = DiffusionConfig.Instance.WorldGen.BareSlopeRule.ThresholdFor(climate);
+        lines.Add($"Slope: {BareSlopeRule.Degrees(slope):0.#}° ({slope * 100f:0.#}%); bare rock from " +
+                  $"{BareSlopeRule.Degrees(bareAbove):0.#}° ({bareAbove * 100f:0}%) in this climate" +
+                  (DiffusionConfig.Instance.WorldGen.BareSlopeRock ? "" : ", but bare rock is off"));
         lines.Add("");
         lines.Add($"Mean temperature: {climate.MeanTemperatureC:0.#} C");
         lines.AddRange(TemperatureLines(position));

@@ -107,16 +107,7 @@ public sealed partial class TerrainDiffusionProvider
         int y;
         if (tile == null)
         {
-            double root;
-            _scheduler.Enter();
-            try
-            {
-                root = CoarseElevationRoot(_pipeline, blockX, blockZ);
-            }
-            finally
-            {
-                _scheduler.Exit();
-            }
+            double root = CoarseElevationRoot(blockX, blockZ);
             y = _settings.ElevationToBlockY((float)(Math.Sign(root) * root * root));
         }
         else

@@ -10,7 +10,7 @@ namespace VSTerrainDiffusion.Pipeline;
 /// relief between them steepens, without the model ever being asked for anything it was not
 /// trained on.
 ///
-/// The conditioning - the world's ocean map, its latitude bands, Rivers' basins - is drawn in the
+/// The conditioning - the world's ocean map, its latitude bands, structure sites - is drawn in the
 /// coarse model's own grid, n times finer than the world's coarse cells, so everything that turns a
 /// conditioning pixel into blocks divides by <see cref="Factor"/>.
 /// </summary>

@@ -28,7 +28,7 @@
         "6",
         "5"
       ],
-      "default": "2",
+      "default": "3",
       "onlyDuringWorldCreate": true
     },
     {
@@ -306,16 +306,6 @@
       "code": "terraindiffusionBandedRainfallBias",
       "dataType": "bool",
       "default": "false",
-      "onlyDuringWorldCreate": true
-    },
-    {
-      "category": "terraindiffusion",
-      "code": "terraindiffusionRiverValleyDepth",
-      "dataType": "intrange",
-      "min": 0,
-      "max": 100,
-      "step": 5,
-      "default": "20",
       "onlyDuringWorldCreate": true
     },
     {
@@ -1127,12 +1117,20 @@
       "values": [
         "fp32",
         "fp16",
-        "int8"
+        "int8",
+        "fp8",
+        "int8-w8a8",
+        "int8w",
+        "modelopt-3m"
       ],
       "names": [
         "fp32",
         "fp16",
-        "int8"
+        "int8",
+        "decoder_uniform_fp8",
+        "decoder_uniform_int8",
+        "decoder_uniform_int8w",
+        "decoder_modelopt_3m"
       ],
       "default": "fp32",
       "onlyDuringWorldCreate": true
@@ -1144,14 +1142,26 @@
       "values": [
         "original-fp32",
         "original-fp16",
-        "rivers-fp16"
+        "rivers-fp16",
+        "riveraware-fp16",
+        "original-fp8",
+        "original-int8-w8a8",
+        "original-int8w",
+        "original-modelopt-5m",
+        "original-modelopt-10m"
       ],
       "names": [
         "original-fp32",
         "original-fp16",
-        "rivers-fp16"
+        "rivers-fp16",
+        "riveraware-fp16",
+        "base_uniform_fp8",
+        "base_uniform_int8",
+        "base_uniform_int8w",
+        "base_modelopt_5m",
+        "base_modelopt_10m"
       ],
-      "default": "rivers-fp16",
+      "default": "original-fp16",
       "onlyDuringWorldCreate": true
     },
     {
