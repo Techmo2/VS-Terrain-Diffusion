@@ -63,6 +63,23 @@ waterline. On a synthetic coastal plain (0.18 m up, ±0.12 model units of relief
 ground was 92 % with shore detail 1, 63 % with 2, 46 % with 3 and 36 % with 4, at factor 6 (77, 53, 40
 and 33 % at 12), which is why the defaults are shore detail 3 and factor 12.
 
+### From model pixels to blocks
+
+The model's pixels are 30 m, three blocks at the default resolution. Each tile's elevation is interpolated
+to blocks in the model's own units, the signed square root of metres, with a Mitchell-Netravali cubic.
+
+- **The model's units** because the shore detail's rows are evenly spaced in them. Interpolating metres
+  put the blocks between a pixel just under the sea and one just above it almost exactly at the waterline,
+  where the rows are densest. That built a wall several blocks tall where the model drew an even slope.
+- **A cubic** because bilinear interpolation is piecewise linear between pixel centres. Wherever the shore
+  detail or the amplification makes pixel-scale differences a block or more, every pixel then shows as its
+  own 3 × 3-block facet. Mitchell-Netravali keeps the slope continuous. It smooths a little: a one-pixel
+  islet only centimetres above the sea can sink under it.
+
+On eight coastal windows (`tools/CoastlineCheck`), shoreline walls of 4 blocks or more fell from 26 % to
+4 %, and the excess curvature at pixel centres in the game's heights fell from 13 % to 2 %. The share of
+level ground was unchanged.
+
 ## Climate
 
 The model predicts four WorldClim variables alongside elevation, and on `seasonal` worlds the shape

@@ -189,33 +189,34 @@ public sealed partial class TerrainDiffusionProvider
         }
         else
         {
-            // Sample at native resolution with two pixels of padding (one for the bilinear filter,
-            // one for the slope kernel), then upsample to block resolution.
+            // Sample at native resolution, padded by the upsampling kernel's reach (which also covers the slope
+            // kernel's one block), then upsample to block resolution in the model's own units (ElevationUpsampler).
+            const int pad = ElevationUpsampler.PaddingPixels;
             int i1n = FloorDiv(blockZ, scale);
             int j1n = FloorDiv(blockX, scale);
             int i2n = -FloorDiv(-(blockZ + size), scale);
             int j2n = -FloorDiv(-(blockX + size), scale);
 
-            int i1p = i1n - 2, j1p = j1n - 2;
-            int i2p = i2n + 2, j2p = j2n + 2;
+            int i1p = i1n - pad, j1p = j1n - pad;
+            int i2p = i2n + pad, j2p = j2n + pad;
             int nh = i2p - i1p, nw = j2p - j1p;
 
             NativeWindow native = SampleNative(i1p, j1p, i2p, j2p, withClimate: true, rivers);
 
-            int padUp = 2 * scale;
+            int padUp = pad * scale;
             int cropI = padUp + (blockZ - i1n * scale);
             int cropJ = padUp + (blockX - j1n * scale);
+            int upW = nw * scale;
 
-            float[][] elevationUp = LaplacianUtils.BilinearResize(Raster.To2D(native.Amplified, nh, nw), nh * scale, nw * scale);
-            elevation = TileRaster.CropFlat(elevationUp, cropI, cropJ, size, size, nh * scale, nw * scale);
-            elevationPadded = TileRaster.CropFlat(elevationUp, cropI - 1, cropJ - 1, size + 2, size + 2, nh * scale, nw * scale);
+            float[] elevationUp = ElevationUpsampler.Upsample(native.Amplified, nh, nw, scale);
+            elevation = TileRaster.Crop(elevationUp, upW, cropI, cropJ, size, size);
+            elevationPadded = TileRaster.Crop(elevationUp, upW, cropI - 1, cropJ - 1, size + 2, size + 2);
             climate = TileRaster.UpsampleClimate(native.Climate, nh, nw, cropI, cropJ, size, size, nh * scale, nw * scale);
 
             // Unamplified, the model's ground is the same upsampling of the same pixels
             modelElevation = ReferenceEquals(native.Amplified, native.Elevation)
                 ? (float[])elevation.Clone()
-                : TileRaster.CropFlat(LaplacianUtils.BilinearResize(Raster.To2D(native.Elevation, nh, nw), nh * scale, nw * scale),
-                    cropI, cropJ, size, size, nh * scale, nw * scale);
+                : TileRaster.Crop(ElevationUpsampler.Upsample(native.Elevation, nh, nw, scale), upW, cropI, cropJ, size, size);
         }
 
         float[] slope = TileRaster.SobelSlope(elevationPadded, size, size, pixelSizeMeters);
