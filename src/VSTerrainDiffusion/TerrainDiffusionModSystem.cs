@@ -156,8 +156,12 @@ public class TerrainDiffusionModSystem : ModSystem
         }
 
         // Before Watersheds opens its databases in its StartServerSide, so every connection gets a cache
-        // of its own. See WatershedsContention.
-        if (api.Side == EnumAppSide.Server) WatershedsContention.Install(api);
+        // of its own (WatershedsContention), and before it builds any stream map (WatershedsCoastFix).
+        if (api.Side == EnumAppSide.Server)
+        {
+            WatershedsContention.Install(api);
+            WatershedsCoastFix.Install(api);
+        }
 
         DiffusionConfig.Load(api);
         InferenceThrottle.UtilizationPercent = InferenceSettings.Load((ICoreServerAPI)api).GpuUtilizationPercent;
@@ -767,6 +771,7 @@ public class TerrainDiffusionModSystem : ModSystem
             water?.Dispose();
             WatershedsCompat.Uninstall();
             WatershedsContention.Uninstall();
+            WatershedsCoastFix.Uninstall();
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
             StoryTeleportCompat.Uninstall();
