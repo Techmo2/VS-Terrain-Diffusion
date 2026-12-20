@@ -31,6 +31,7 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <summary>The rivers other mods draw for the pipeline's model, or null when it reads none.</summary>
     private readonly RiverInputDrawing _riverInputs;
 
+
     /// <summary>Amplifies the model's detail on flat ground (<see cref="DetailAmplification"/>); null when off.</summary>
     private readonly DetailAmplification _detailAmplification;
 
@@ -124,6 +125,8 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
                                     Api.RiverInputSet riverInputs = null)
     {
         _riverInputs = riverInputs is { IsEmpty: false } ? new RiverInputDrawing(riverInputs, settings, logger) : null;
+        // Read through CoarseSlice, which needs nothing more than the pipeline built below.
+        CoarseSea = settings.ModelSea ? new CoarseSea(CoarseSlice, CoarseCellNativePixels) : null;
         _pipeline = new WorldPipeline(seed, models, landmask, settings.Climate, settings.Latitude,
                                       settings.CoarsePooling,
                                       settings.BaseRenoiseSigma, settings.CoarseHeightNoise,

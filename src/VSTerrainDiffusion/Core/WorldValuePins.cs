@@ -36,6 +36,9 @@ public static class WorldValuePins
     /// <summary>Whether the sea takes the climate of the land beside it.</summary>
     public const string CoastFillCode = "terraindiffusionCoastFill";
 
+    /// <summary>Whether Watersheds drains its streams to the model's own sea rather than the ocean map.</summary>
+    public const string ModelSeaCode = "terraindiffusionModelSea";
+
     /// <summary>Whether vanilla's block layers may fill dry-climate shallows with land.</summary>
     public const string DryShallowsFillCode = "terraindiffusionDryShallowsFill";
 
@@ -93,6 +96,7 @@ public static class WorldValuePins
     {
         [LatitudeProfileCode] = "1",
         [CoastFillCode] = "false",
+        [ModelSeaCode] = "false",
         [DryShallowsFillCode] = "true"
     };
 
@@ -132,6 +136,9 @@ public static class WorldValuePins
             PinWater(save, world);
 
             PinIfMissing(world, CoastFillCode, save.IsNew ? "true" : "false");
+
+            // New worlds drain Watersheds' streams to the model's sea; an older one keeps the network it routed.
+            PinIfMissing(world, ModelSeaCode, save.IsNew ? "true" : "false");
             PinOceanMapSamples(save, world);
         }
         catch (Exception e)

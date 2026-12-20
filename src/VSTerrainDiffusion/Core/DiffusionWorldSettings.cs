@@ -69,6 +69,15 @@ public sealed partial class DiffusionWorldSettings
     public bool CoastFill { get; private set; }
 
     /// <summary>
+    /// Whether Watersheds drains its streams to the model's own sea (see <c>WorldGen.CoarseSea</c>) rather than
+    /// to the world's ocean map, which the model's coast does not follow closely. Pinned when a world is
+    /// created: on for new worlds, off for worlds made before it, whose streams were routed to the ocean map.
+    /// Left out of the tile database's resolved-settings hash: the world setting carries it there.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public bool ModelSea { get; private set; }
+
+    /// <summary>
     /// Whether vanilla's block layers may raise dry-climate water up to 20 blocks deep into land
     /// (see <c>WorldGen.DryShallowsCompat</c>). Pinned when a world is created: off for new worlds,
     /// on for worlds made before, whose dry coasts were generated with it. Not part of the tiles.
@@ -216,6 +225,7 @@ public sealed partial class DiffusionWorldSettings
             CoarseHeightNoise = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionHeightNoise", "0").ToInt(0) / 100f, 0f, 10f),
             CoastFill = ReadWorldConfig(worldConfig, "terraindiffusionCoastFill", "false").ToBool(false),
+            ModelSea = ReadWorldConfig(worldConfig, "terraindiffusionModelSea", "false").ToBool(false),
             DryShallowsFill = ReadWorldConfig(worldConfig, "terraindiffusionDryShallowsFill", "true").ToBool(true),
             // Pinned when the world was created (WorldValuePins.Pin); a world from
             // before lakes reads off, as it was generated.

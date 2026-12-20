@@ -346,6 +346,12 @@ public sealed partial class TerrainDiffusionProvider
     }
 
     /// <summary>
+    /// The model's own sea, where every river ends in a world that pins it
+    /// (<see cref="DiffusionWorldSettings.ModelSea"/>); null in a world that does not.
+    /// </summary>
+    internal CoarseSea CoarseSea { get; }
+
+    /// <summary>
     /// The ground Watersheds routes its streams over while they are drawn into the model: the coarse map
     /// roughened (<see cref="WorldGen.RoutingSurface"/>), built on first use.
     /// </summary>

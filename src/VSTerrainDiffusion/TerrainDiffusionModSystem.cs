@@ -261,6 +261,10 @@ public class TerrainDiffusionModSystem : ModSystem
         // Before anything generates: drawing Watersheds' streams sets its network building going, whose
         // height questions must already be answered here.
         _terrainHandler.HandOverToWatersheds(_provider, riverInputs?.Sources.OfType<WatershedsRiverSource>().FirstOrDefault());
+        if (_provider.CoarseSea != null)
+        {
+            WatershedsCoarseSea.Install(_api, new CoarseSeaOceanLayer(_api.World.Seed, _provider.CoarseSea, _settings));
+        }
 
         // Before anything builds a Rivers region, which the spawn search below is the first to do.
         if (RiversCompat.Installed) RiversCompat.UseModelSea(_provider.IsCoarseSea);
@@ -772,6 +776,7 @@ public class TerrainDiffusionModSystem : ModSystem
             WatershedsCompat.Uninstall();
             WatershedsContention.Uninstall();
             WatershedsCoastFix.Uninstall();
+            WatershedsCoarseSea.Uninstall();
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
             StoryTeleportCompat.Uninstall();

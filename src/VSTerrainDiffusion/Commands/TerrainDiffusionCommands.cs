@@ -467,7 +467,7 @@ public sealed class TerrainDiffusionCommands
         }
         else
         {
-            BlockPos spawn = _api.World.DefaultSpawnPosition?.AsBlockPos;
+            BlockPos spawn = SpawnBlock();
             x = spawn?.X ?? _api.WorldManager.MapSizeX / 2;
             z = spawn?.Z ?? _api.WorldManager.MapSizeZ / 2;
         }
@@ -593,7 +593,7 @@ public sealed class TerrainDiffusionCommands
         }
         else if (rest.Count == 0)
         {
-            BlockPos spawn = _api.World.DefaultSpawnPosition?.AsBlockPos;
+            BlockPos spawn = SpawnBlock();
             x = spawn?.X ?? _api.WorldManager.MapSizeX / 2;
             z = spawn?.Z ?? _api.WorldManager.MapSizeZ / 2;
         }
