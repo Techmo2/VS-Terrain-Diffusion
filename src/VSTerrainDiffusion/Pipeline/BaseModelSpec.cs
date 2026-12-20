@@ -56,10 +56,11 @@ public sealed class BaseModelSpec
     public static readonly BaseModelSpec OriginalModelOpt10m = new("original-modelopt-10m", "modelopt-10m", carvesRivers: false);
 
     /// <summary>
-    /// What a new world is made with, as <c>worldconfig.json</c>'s default: the original FP16 base. A river
-    /// model reads other mods' rivers (<see cref="Api.RiverInputs"/>), which a world opts into by choosing one.
+    /// What a new world is made with, as <c>worldconfig.json</c>'s default: the river-aware FP16 base, which
+    /// reads other mods' rivers (<see cref="Api.RiverInputs"/>) at the base's own speed. With no river mod it
+    /// is told no rivers.
     /// </summary>
-    public static BaseModelSpec NewWorldDefault => OriginalFp16;
+    public static BaseModelSpec NewWorldDefault => RiverAwareFp16;
 
     /// <summary>Every model, in the order the Customize screen lists them.</summary>
     private static readonly BaseModelSpec[] All =

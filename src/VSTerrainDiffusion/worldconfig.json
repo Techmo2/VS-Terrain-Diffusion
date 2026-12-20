@@ -373,7 +373,7 @@
         "decoder_uniform_int8w",
         "decoder_modelopt_3m"
       ],
-      "default": "fp32",
+      "default": "fp16",
       "onlyDuringWorldCreate": true
     },
     {
@@ -402,7 +402,7 @@
         "base_modelopt_5m",
         "base_modelopt_10m"
       ],
-      "default": "original-fp16",
+      "default": "riveraware-fp16",
       "onlyDuringWorldCreate": true
     },
     {

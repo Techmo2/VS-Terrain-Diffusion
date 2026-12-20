@@ -66,9 +66,14 @@ public sealed class InferenceSettings
 
     /// <summary>
     /// "fp32", "fp16" or "int8", or a quantization study graph (<see cref="InferenceCompatibility.QuantizedPrecisions"/>).
-    /// FP16 and the study graphs need a GPU provider; INT8 is for CPU and OpenVINO.
+    /// FP16 and the study graphs need a GPU provider; INT8 is for CPU and OpenVINO. New worlds default to
+    /// <see cref="NewWorldDecoderPrecision"/> in <c>worldconfig.json</c>; a world made before that keeps FP32
+    /// (<see cref="PinDecoderPrecision"/>), which is the default here.
     /// </summary>
     public string DecoderPrecision { get; private init; } = "fp32";
+
+    /// <summary>The decoder precision a new world is made with, as <c>worldconfig.json</c>'s default.</summary>
+    public const string NewWorldDecoderPrecision = "fp16";
 
     /// <summary>
     /// Which base (latent) model draws the terrain, and at which precision: a
@@ -155,6 +160,7 @@ public sealed class InferenceSettings
         var defaults = new InferenceSettings();
         TurnOnTileDatabaseOnce(api, world);
         PinBaseModel(api, world);
+        PinDecoderPrecision(api, world);
 
         var settings = new InferenceSettings
         {
@@ -256,6 +262,28 @@ public sealed class InferenceSettings
         {
             api.Logger.Notification("[{0}] This world was made before the base model setting, so it keeps the " +
                 "model it was made with: {1} {2}.", DiffusionPaths.ModId, code, model);
+        }
+    }
+
+    /// <summary>
+    /// Settles the decoder precision of a world that has none, once, and writes it into the world's settings
+    /// so <c>/worldconfig</c> shows it. The decoder draws the final heights, so a world keeps the one it was
+    /// made with: a new world without one, as a server can create, takes what the Customize screen would have
+    /// given it (<see cref="NewWorldDecoderPrecision"/>), and any other world was made when FP32 was the
+    /// default.
+    /// </summary>
+    private static void PinDecoderPrecision(ICoreServerAPI api, ITreeAttribute world)
+    {
+        ISaveGame save = api.WorldManager.SaveGame;
+        string code = Code(nameof(DecoderPrecision));
+        if (save == null || world == null || world.HasAttribute(code)) return;
+
+        string precision = save.IsNew ? NewWorldDecoderPrecision : "fp32";
+        world.SetString(code, precision);
+        if (!save.IsNew)
+        {
+            api.Logger.Notification("[{0}] This world was made when the decoder defaulted to FP32, so it keeps it: {1} {2}.",
+                DiffusionPaths.ModId, code, precision);
         }
     }
 

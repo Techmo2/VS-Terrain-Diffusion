@@ -44,8 +44,8 @@ its rivers through the river input API like any other.
    (`util_scripts/experiments/verify_river_aware_graph.py`).
 
 2. **Choose it for the world.** It is the world setting **Base model** (`terraindiffusionBaseModel`)
-   in the Terrain Diffusion tab. New worlds default to `original-fp16`, the released base model
-   without the adapter, which reads no rivers. A world made before the setting existed keeps the
+   in the Terrain Diffusion tab. New worlds default to `riveraware-fp16` (since 2026-12-19; before
+   then `original-fp16`, which reads no rivers). A world made before the setting existed keeps the
    original model at its old base precision. The river models are FP16, so like `original-fp16` they
    need a GPU provider: a world set to one on a machine without one does not load.
 
