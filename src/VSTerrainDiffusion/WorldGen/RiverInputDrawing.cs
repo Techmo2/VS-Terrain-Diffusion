@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Vintagestory.API.Common;
@@ -268,6 +269,10 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
         if (levels != null) Array.Copy(drawing.Levels, levels, levels.Length);
     }
 
+    /// <summary>What this mod's own sources say about their drawing (<see cref="IReportsDrawingStatus"/>), each after a "; ".</summary>
+    private string SourceStatuses => string.Concat(
+        _sources.Sources.OfType<IReportsDrawingStatus>().Select(source => "; " + source.DrawingStatus));
+
     /// <inheritdoc/>
     public string Status
     {
@@ -289,7 +294,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
                    $"their tiles, {Interlocked.Read(ref _windowsWithRivers)} with rivers" +
                    (incomplete == 0 ? "" : $", {incomplete} drawn without a source that failed on them") + "), " +
                    $"{(drawn == 0 ? 0 : Interlocked.Read(ref _drawMilliseconds) / drawn)} ms each, " +
-                   $"{drawing} drawing now, {waiting} waiting";
+                   $"{drawing} drawing now, {waiting} waiting" + SourceStatuses;
         }
     }
 

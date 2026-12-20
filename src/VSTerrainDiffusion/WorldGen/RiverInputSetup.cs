@@ -32,8 +32,9 @@ internal static class RiverInputSetup
     /// </summary>
     /// <param name="api">The server.</param>
     /// <param name="routing">The routing surface, asked for only once drawing begins.</param>
+    /// <param name="settings">The world's settings.</param>
     /// <returns>The world's sources, or null when its model reads none.</returns>
-    public static RiverInputSet ForWorld(ICoreServerAPI api, Func<RoutingSurface> routing)
+    public static RiverInputSet ForWorld(ICoreServerAPI api, Func<RoutingSurface> routing, DiffusionWorldSettings settings)
     {
         if (!InferenceSettings.Current.BaseSpec.CarvesRivers)
         {
@@ -42,7 +43,7 @@ internal static class RiverInputSetup
         }
 
         RegisterRivers(api);
-        RegisterWatersheds(api, routing);
+        RegisterWatersheds(api, routing, settings);
 
         RiverInputSet sources = RiverInputs.ForWorld(api.Logger);
         api.Logger.Notification(sources.IsEmpty
@@ -90,7 +91,7 @@ internal static class RiverInputSetup
         RiversCompat.Installed || (RiversCompat.IsPresent(api) && WatershedsCompat.IsPresent(api));
 
     /// <summary>Registers the Watersheds source when Watersheds generates this world and its streams can be read.</summary>
-    private static void RegisterWatersheds(ICoreServerAPI api, Func<RoutingSurface> routing)
+    private static void RegisterWatersheds(ICoreServerAPI api, Func<RoutingSurface> routing, DiffusionWorldSettings settings)
     {
         RiverInputs.Unregister(WatershedsRiverSource.SourceId);
         if (!WatershedsCompat.IsPresent(api)) return;
@@ -111,6 +112,6 @@ internal static class RiverInputSetup
                 "streams drawn while the game pauses world generation (the pause menu, autosaves) may be left out " +
                 "of the model, and the valleys there with them.", DiffusionPaths.ModId);
         }
-        RiverInputs.Register(new WatershedsRiverSource(streams, routing, WatershedsCompat.ConfigJson()));
+        RiverInputs.Register(new WatershedsRiverSource(streams, routing, WatershedsCompat.ConfigJson(), settings));
     }
 }

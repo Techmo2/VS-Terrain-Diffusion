@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Threading;
 using HarmonyLib;
 using Vintagestory.API.MathTools;
@@ -61,11 +62,11 @@ namespace VSTerrainDiffusion.WorldGen;
 /// which Watersheds asks only while routing and laying out streams - is answered from the
 /// <see cref="RoutingSurface"/>, the roughened coarse map that exists before any terrain does.</item>
 /// <item><b>Building a chunk</b> - the carved height and the column's solidity - is answered from the
-/// model, with the stream's carve cut into it, and lowered further to the stream's own carved surface
-/// (the routing surface less the carve) where the model stands above that; never raised. The model was
-/// told the bed's level, but a bed is narrower than its pixels, so its valley floor has no bed in it: the
-/// cut puts one there, its own depth below its banks, and the lowering keeps it on the profile Watersheds
-/// laid out where the model did not get down to it (see <see cref="CarvedSurfaceAt"/>).</item>
+/// model, with the stream's carve cut into it, and brought down further to the stream's beds where the
+/// model stands above them, in walls of bounded slope (<see cref="WatershedsBedValleys"/>); never raised.
+/// The model was told the bed's level, but a bed is narrower than its pixels, so its valley floor has no bed
+/// in it: the cut puts one there, its own depth below its banks, and the valley walls keep it on the profile
+/// Watersheds laid out where the model did not get down to it (see <see cref="CarvedSurfaceAt"/>).</item>
 /// </list>
 ///
 /// <para><b>Rivers' valleys.</b> With Rivers installed, Watersheds takes it in. It cuts Rivers' channels
@@ -110,6 +111,12 @@ public static class WatershedsCompat
     /// </summary>
     private static RoutingSurface _routing;
 
+    /// <summary>
+    /// How high the ground may stand around the streams' beds while they are drawn into the model, or null
+    /// while Watersheds routes over the model's terrain itself.
+    /// </summary>
+    private static WatershedsBedValleys _valleys;
+
     /// <summary>Highest Y a column's ground may reach: two below the world ceiling.</summary>
     private static int _maxTerrainY;
 
@@ -119,14 +126,21 @@ public static class WatershedsCompat
     /// <summary>The salt water block, which a column the model put below sea level is told to hold.</summary>
     private static int _saltWaterId;
 
-    /// <summary>The <c>columnResults</c> scratch array and the two fields of its element struct.</summary>
-    private static FieldInfo _columnResultsField;
+    /// <summary>
+    /// Sets one column's water block in Watersheds' <c>columnResults</c> scratch array, in place, and returns
+    /// the column's solidity bits for the caller to fill.
+    /// </summary>
+    /// <param name="genTerra">Watersheds' terrain generator, which owns the array.</param>
+    /// <param name="columnIndex">The column's index within its chunk, <c>z * 32 + x</c>.</param>
+    /// <param name="waterBlockId">The water block the column holds.</param>
+    private delegate BitArray ColumnWriter(object genTerra, int columnIndex, int waterBlockId);
 
-    /// <summary><c>ColumnBlockSolidities</c> on the column result struct.</summary>
-    private static FieldInfo _soliditiesField;
-
-    /// <summary><c>WaterBlockID</c> on the column result struct.</summary>
-    private static FieldInfo _waterBlockIdField;
+    /// <summary>
+    /// Writes a column result (<see cref="CompileColumnWriter"/>). Compiled rather than reflected: it runs
+    /// for every column of every chunk on the chunk thread, and reflection boxed the result struct out of
+    /// the array and copied it back each time (profile 2026-12-19).
+    /// </summary>
+    private static ColumnWriter _writeColumn;
 
     /// <summary>Reads X and Z off a boxed <c>WorldMapCoordinate</c>, whose type we cannot name.</summary>
     private static Func<object, int> _coordinateX;
@@ -140,8 +154,6 @@ public static class WatershedsCompat
     /// </summary>
     private static int _streamDisplacementArgIndex;
 
-    /// <summary>Position of <c>streamInfluence</c> in the same argument list.</summary>
-    private static int _streamInfluenceArgIndex;
 
     /// <summary>
     /// Which chunk column Watersheds is generating. Its per-column work runs on
@@ -201,15 +213,19 @@ public static class WatershedsCompat
     /// The surface to route Watersheds' network over while its streams are drawn into the model, or null to
     /// route it over the model's terrain (see the class remarks).
     /// </param>
+    /// <param name="valleys">
+    /// How high the ground may stand around the streams' beds, with <paramref name="routing"/>; null with it.
+    /// </param>
     /// <param name="failure">Why it could not be installed.</param>
     internal static bool TryInstall(ICoreServerAPI api, TerrainDiffusionProvider provider, RoutingSurface routing,
-                                  out string failure)
+                                  WatershedsBedValleys valleys, out string failure)
     {
         Uninstall();
 
         _api = api;
         _provider = provider;
         _routing = routing;
+        _valleys = routing == null ? null : valleys;
         _maxTerrainY = api.WorldManager.MapSizeY - 2;
 
         GlobalConfig globalConfig = GlobalConfig.GetInstance(api);
@@ -240,7 +256,6 @@ public static class WatershedsCompat
 
         if (!ResolveColumnBuffer(genTerra) || !ResolveCoordinateAccessors(postStream)
             || !TryFindArgument(postStream, "heightDisplacementFromStream", typeof(float), out _streamDisplacementArgIndex)
-            || !TryFindArgument(postStream, "streamInfluence", typeof(float), out _streamInfluenceArgIndex)
             // Bound by name in BeforeSample, so it has to be there to be bound.
             || !TryFindArgument(sample, "ignoreRivers", typeof(bool), out _)
             || !TakesSameCoordinate(postStream, preWatersheds, postErosion))
@@ -295,6 +310,7 @@ public static class WatershedsCompat
 
         _harmony = null;
         _routing = null;
+        _valleys = null;
         Installed = false;
     }
 
@@ -367,7 +383,7 @@ public static class WatershedsCompat
     ///
     /// While the network is routed over the routing surface, the carve was worked out against that
     /// surface, not the model's ground, and the model has made a valley down to the bed's level it was told
-    /// (<see cref="WatershedsRiverSource"/>). The column is the lower of two grounds:
+    /// (<see cref="WatershedsRiverSource"/>), or near it. The column is the lower of two grounds:
     /// <list type="bullet">
     /// <item><b>The channel</b>: the carve cut into the model's own ground, as Watersheds cuts it into its own
     /// terrain. A bed a few blocks wide is far narrower than a model pixel (30 m, three blocks at the
@@ -380,10 +396,12 @@ public static class WatershedsCompat
     /// cut through rises (at most 3 blocks in Watersheds 7) - and the model's floor already followed them,
     /// so here they deepen the bed a second time, by a few blocks at most, which Watersheds' water fills
     /// as a pool.</item>
-    /// <item><b>The stream's carved surface</b> (routing surface less carve), which the model's ground is
-    /// lowered to by the stream's influence: all the way in its bed, banks and valley (Watersheds 7 gives
-    /// them all an influence of 1), less at a stream's mouth. This is for where the model did not bring its
-    /// valley down to the told level, and keeps the bed on the profile Watersheds laid out.</item>
+    /// <item><b>The valley ceiling</b> (<see cref="WatershedsBedValleys.CeilingAt"/>): the beds' own level
+    /// on the beds, rising from them at a bounded slope. This is for where the model did not bring its valley
+    /// down to the told level, or put it beside the bed: it keeps the bed on the profile Watersheds laid out,
+    /// and brings the ground down to it in valley walls. It replaced a lowering to the stream's carved surface
+    /// across Watersheds' whole stream zone, whose influence ends in a single block, so the lowering ended
+    /// in a sheer wall as high as the model stood above the stream.</item>
     /// </list>
     /// Either way the bed sits its own depth below its banks wherever the model's floor fell.
     ///
@@ -393,17 +411,15 @@ public static class WatershedsCompat
     /// <param name="worldX">Column X.</param>
     /// <param name="worldZ">Column Z.</param>
     /// <param name="streamDisplacement">Watersheds' carve here, blocks.</param>
-    /// <param name="streamInfluence">How strongly its strongest stream shapes the column, 0 to 1.</param>
-    private static int CarvedSurfaceAt(int worldX, int worldZ, float streamDisplacement, float streamInfluence)
+    private static int CarvedSurfaceAt(int worldX, int worldZ, float streamDisplacement)
     {
         int ground = GroundAt(worldX, worldZ);
         if (_routing == null)
             return GameMath.Clamp(ground - (int)MathF.Round(streamDisplacement), 1, _maxTerrainY);
 
         float channel = ground - Math.Max(0f, streamDisplacement);
-        float streamSurface = NetworkGroundY(_routing, worldX, worldZ) - streamDisplacement;
-        float lowered = ground - Math.Clamp(streamInfluence, 0f, 1f) * Math.Max(0f, ground - streamSurface);
-        return GameMath.Clamp((int)MathF.Round(Math.Min(channel, lowered)), 1, _maxTerrainY);
+        float ceiling = _valleys?.CeilingAt(worldX, worldZ) ?? float.PositiveInfinity;
+        return GameMath.Clamp((int)MathF.Round(Math.Min(channel, ceiling)), 1, _maxTerrainY);
     }
 
     /// <summary>Records which chunk column the per-column work below belongs to.</summary>
@@ -420,7 +436,6 @@ public static class WatershedsCompat
     private static bool BeforeColumn(
         object __instance,
         int chunkIndex2d,
-        float streamInfluence,
         float heightDisplacementFromStream)
     {
         ChunkRef chunk = CurrentChunk.Value
@@ -436,20 +451,16 @@ public static class WatershedsCompat
 
         TerrainTile tile = _provider.GetTileAt(worldX, worldZ, ref _tile);
         int index = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
-        int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream, streamInfluence);
-
-        var results = (Array)_columnResultsField.GetValue(__instance);
-        object result = results.GetValue(chunkIndex2d);
-
-        var solid = (BitArray)_soliditiesField.GetValue(result);
-        solid.SetAll(false);
-        for (int y = 1; y <= surface; y++) solid[y] = true;
+        int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream);
 
         // Salt below the model's own sea, fresh everywhere else, which is the rule this mod's
         // terrain generator uses too. Watersheds turns the topmost block of a cold fresh column
         // into lake ice on its way in, so that still happens.
-        _waterBlockIdField.SetValue(result, tile.ElevationMeters[index] < 0f ? _saltWaterId : _freshWaterId);
-        results.SetValue(result, chunkIndex2d);
+        int waterBlockId = tile.ElevationMeters[index] < 0f ? _saltWaterId : _freshWaterId;
+
+        BitArray solid = _writeColumn(__instance, chunkIndex2d, waterBlockId);
+        solid.SetAll(false);
+        for (int y = 1; y <= surface; y++) solid[y] = true;
 
         return false;
     }
@@ -490,8 +501,7 @@ public static class WatershedsCompat
     {
         (int worldX, int worldZ) = Coordinate(__args);
         var displacement = (float)__args[_streamDisplacementArgIndex];
-        var influence = (float)__args[_streamInfluenceArgIndex];
-        __result = CarvedSurfaceAt(worldX, worldZ, displacement, influence);
+        __result = CarvedSurfaceAt(worldX, worldZ, displacement);
         return false;
     }
 
@@ -518,12 +528,46 @@ public static class WatershedsCompat
     /// <summary>Locates the per-column solidity buffer the terrain pass writes into.</summary>
     private static bool ResolveColumnBuffer(Type genTerra)
     {
-        _columnResultsField = AccessTools.Field(genTerra, "columnResults");
-        Type columnResult = _columnResultsField?.FieldType.GetElementType();
-        _soliditiesField = columnResult == null ? null : AccessTools.Field(columnResult, "ColumnBlockSolidities");
-        _waterBlockIdField = columnResult == null ? null : AccessTools.Field(columnResult, "WaterBlockID");
+        FieldInfo results = AccessTools.Field(genTerra, "columnResults");
+        Type columnResult = results?.FieldType.GetElementType();
+        FieldInfo solidities = columnResult == null ? null : AccessTools.Field(columnResult, "ColumnBlockSolidities");
+        FieldInfo waterBlockId = columnResult == null ? null : AccessTools.Field(columnResult, "WaterBlockID");
+        if (solidities?.FieldType != typeof(BitArray) || waterBlockId?.FieldType != typeof(int)) return false;
 
-        return _soliditiesField?.FieldType == typeof(BitArray) && _waterBlockIdField?.FieldType == typeof(int);
+        _writeColumn = CompileColumnWriter(results, solidities, waterBlockId);
+        return true;
+    }
+
+    /// <summary>
+    /// Compiles <see cref="ColumnWriter"/>: <c>ref var result = ref genTerra.columnResults[index];
+    /// result.WaterBlockID = waterBlockId; return result.ColumnBlockSolidities;</c>, on the array element
+    /// itself (its address, for the struct Watersheds 7 uses; the reference, were it ever a class).
+    /// </summary>
+    private static ColumnWriter CompileColumnWriter(FieldInfo results, FieldInfo solidities, FieldInfo waterBlockId)
+    {
+        Type element = results.FieldType.GetElementType()!;
+        var method = new DynamicMethod("WriteWatershedsColumn", typeof(BitArray),
+            new[] { typeof(object), typeof(int), typeof(int) }, typeof(WatershedsCompat).Module, skipVisibility: true);
+        ILGenerator il = method.GetILGenerator();
+        if (results.IsStatic)
+        {
+            il.Emit(OpCodes.Ldsfld, results);
+        }
+        else
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, results.DeclaringType!);
+            il.Emit(OpCodes.Ldfld, results);
+        }
+        il.Emit(OpCodes.Ldarg_1);
+        if (element.IsValueType) il.Emit(OpCodes.Ldelema, element);
+        else il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Stfld, waterBlockId);
+        il.Emit(OpCodes.Ldfld, solidities);
+        il.Emit(OpCodes.Ret);
+        return (ColumnWriter)method.CreateDelegate(typeof(ColumnWriter));
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
@@ -249,7 +250,7 @@ public class TerrainDiffusionModSystem : ModSystem
         // The rivers other mods draw for a base model that reads them. The Watersheds source routes over
         // the provider's routing surface, which it asks for only once drawing begins, by when it exists.
         TerrainDiffusionProvider provider = null;
-        Api.RiverInputSet riverInputs = RiverInputSetup.ForWorld(_api, () => provider.RoutingSurface);
+        Api.RiverInputSet riverInputs = RiverInputSetup.ForWorld(_api, () => provider.RoutingSurface, _settings);
         _provider = provider = new TerrainDiffusionProvider(
             WorldSeed(), models, _settings, _api.Logger, landmask,
             StoredTileSize(), _conditioningSites, riverInputs);
@@ -259,8 +260,7 @@ public class TerrainDiffusionModSystem : ModSystem
 
         // Before anything generates: drawing Watersheds' streams sets its network building going, whose
         // height questions must already be answered here.
-        _terrainHandler.HandOverToWatersheds(_provider,
-            riverInputs?.Has(WatershedsRiverSource.SourceId) == true ? _provider.RoutingSurface : null);
+        _terrainHandler.HandOverToWatersheds(_provider, riverInputs?.Sources.OfType<WatershedsRiverSource>().FirstOrDefault());
 
         // Before anything builds a Rivers region, which the spawn search below is the first to do.
         if (RiversCompat.Installed) RiversCompat.UseModelSea(_provider.IsCoarseSea);

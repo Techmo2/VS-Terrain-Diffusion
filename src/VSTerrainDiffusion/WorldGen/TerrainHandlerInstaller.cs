@@ -60,15 +60,18 @@ public sealed class TerrainHandlerInstaller
     /// asking its heights of the routing surface.
     /// </summary>
     /// <param name="provider">The world's terrain.</param>
-    /// <param name="routing">
-    /// The surface to route Watersheds' network over while its streams are drawn into the model, or null
-    /// to route it over the model's terrain.
+    /// <param name="drawnStreams">
+    /// Watersheds' streams as drawn into the model, or null when they are not: Watersheds' network is then
+    /// routed over the model's terrain, and otherwise over the provider's routing surface, with the ground
+    /// brought down to the drawn beds (<see cref="WatershedsBedValleys"/>).
     /// </param>
-    internal void HandOverToWatersheds(TerrainDiffusionProvider provider, RoutingSurface routing)
+    internal void HandOverToWatersheds(TerrainDiffusionProvider provider, WatershedsRiverSource drawnStreams)
     {
         if (!HandsOverToWatersheds) return;
 
-        if (WatershedsCompat.TryInstall(_api, provider, routing, out string failure))
+        RoutingSurface routing = drawnStreams == null ? null : provider.RoutingSurface;
+        WatershedsBedValleys valleys = drawnStreams == null ? null : new WatershedsBedValleys(drawnStreams.BedsInChunk);
+        if (WatershedsCompat.TryInstall(_api, provider, routing, valleys, out string failure))
         {
             _api.Logger.Notification(
                 "[{0}] Algernon's Watersheds is generating this world's terrain, so the model is " +
