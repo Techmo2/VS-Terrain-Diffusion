@@ -30,6 +30,12 @@ matter. Then:
   which is how it was trained on partly labelled tiles. A source that knows every river in an area can
   say so (`CoverAll`, `CoverBlocks`).
 
+**The sea is not drawn.** The river base models have a sea channel, but the model's shore does not follow
+it: drawing the world's ocean map (a pixel every 32 blocks) into it deepened the sea where it was drawn and
+left the shore where the coarse map put it. So rivers end at the coarse map's sea instead, the coast the
+model's own shore follows: Rivers is routed to it, and in new worlds Watersheds drains to it (see
+Watersheds below).
+
 Windows are drawn ahead, away from the device. Before a tile runs, it works out which of its windows
 are not drawn yet and steps aside while two drawing threads draw them, most urgent tile first. The
 device serves other tiles meanwhile, and the tile is queued again, at the same place, once they are
@@ -140,8 +146,8 @@ model, which makes the valley, and at chunk build the ground is brought down the
 Rivers' own valley curve (`RiversCompat.ValleyHeightAt`, the same curve used without Watersheds),
 in every height answer Watersheds asks (see Watersheds below). Without them, a channel through ground 20
 blocks above the sea is a 20-block sheer-walled trench (in a 512-tall world the cut reaches 46 to 68
-blocks above sea level). Watersheds gives Rivers the same ocean map the model is conditioned on, so the
-rivers end at the model's coast.
+blocks above sea level). Rivers is routed to the coarse model's sea, so its rivers end at the model's
+coast.
 
 ## Watersheds
 
@@ -171,13 +177,29 @@ terrain is (the lab's "coarse" routing terrain), at 90 m cells, bilinear between
     its own terrain. A bed a few blocks wide is narrower than a model pixel, so the model's valley floor
     is flat at about the level it was told, with no bed in it. This cut is what puts the bed 6 to 8 blocks
     (Watersheds' defaults) below its 1-block banks.
-  - **The stream's carved surface**, `F − w·max(0, F − S)` with `S = routing surface − d` and `w` the
-    stream's influence (1 across its bed, banks and valley in Watersheds 7, less at its mouth). This
-    lowers ground the model left above the stream's profile.
+  - **The valley ceiling**: the lowest over the bed pixels `p` within 64 blocks of
+    `bed(p) + max(0, |x − p| − 3)`, where `bed(p)` is the level drawn for the model there. A cone of
+    45° stands on each bed pixel, flat for 3 blocks around it, so the chain along a bed makes an unbroken
+    floor. Where the model did not bring its valley down to a stream, or put it beside the bed (it is
+    told rivers to within a 240 m latent cell), this brings the ground down to the bed in valley walls.
+    Each chunk's ceiling is worked out once, from the bed pixels of the 5 × 5 chunks around it, and kept.
 
   Neither ever raises the ground. Watersheds sets its water from these same heights, so its water sits
-  in the bed. Before 2026-12-19 only the second was used: wherever the model laid its floor at or below
-  the told level, a stream had no bed, and Watersheds laid a one-block sheet of water over the floor.
+  in the bed. Before 2026-12-19 only a lowering to the stream's carved surface was used: wherever the
+  model laid its floor at or below the told level, a stream had no bed, and Watersheds laid a one-block
+  sheet of water over the floor. Until the valley ceiling replaced it the same day, that lowering
+  covered Watersheds' whole stream zone, whose influence ends within a block at the valley's edge, so
+  the ground dropped there in sheer walls as high as the model stood above the stream (10 to 45 blocks
+  in a player's world, beside streams and at their heads).
+
+**Its sea** is the model's in worlds made from 2026-12-19 on (the world value `terraindiffusionModelSea`,
+pinned when a world is created). Watersheds drains its streams to the world's ocean map, which the model's
+coast follows only to within a coarse cell: in a test on a coast the model's shore lay a median 614 blocks
+from the ocean map's, against 128 from the coarse map's. Streams ended on dry land short of the shore, in a
+pit where Watersheds cut their mouths down to the sea, or ran on into the model's sea. Every question
+Watersheds asks about the sea while building its network now reads the coarse map's sea, 0 on land and
+rising to 255 a metre below sea level. The ocean map the game stores, and the one the model is conditioned
+on, are unchanged. Older worlds keep the ocean map, as their streams were routed to it.
 
 Without a river base model (or if Watersheds' streams cannot be read), Watersheds routes over the
 model's own terrain as before.
@@ -187,9 +209,11 @@ model's own terrain as before.
 - **Existing Watersheds worlds.** Watersheds keeps the network it has routed. A world started with
   another base model keeps streams routed over the model's terrain where they were already worked out.
   Switching such a world to a river base model mixes the two. Start a new world.
-- **First windows are slow with Watersheds.** Drawing a window advances about 1,300 Watersheds chunks
-  (36 × 36 with the margin), which is Watersheds' routing work for that area done earlier. The time per
-  window is in `/tdiff status`.
+- **First windows are slow with Watersheds.** Drawing a window advances about 2,900 Watersheds chunks
+  (54 × 54 with the margin, at 10 m per block), which is Watersheds' routing work for that area done
+  earlier. Windows overlap by half each way, so each chunk's bed pixels are found once and kept for the
+  windows beside it (up to 65,536 chunks, a few MB); `/tdiff status` shows how many were found and how many
+  reused (about 2 of every 3 in a pregen), and the time per window.
 - **A source that fails** is left out of that window, and the terrain there is made without its rivers.
   The first failure is logged; `/tdiff status` counts the windows drawn without a failed source.
 - **Rivers' valleys are applied after the model, not drawn for it.** The model is told only each

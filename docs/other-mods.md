@@ -46,11 +46,12 @@ load of a new world takes a few minutes while Watersheds surveys the area around
 
 With a base model that reads rivers, Watersheds' streams are drawn for the model, which makes their
 valleys. Watersheds then routes over a roughened coarse map instead of the finished terrain, and its
-streams' beds are cut into the model's ground at build. Start a new world for this: an existing one
-keeps the streams it already routed. See [River inputs](river-inputs.md#watersheds).
+streams' beds are cut into the model's ground at build, with the ground brought down to them in valley
+walls where the model stood above them. Start a new world for this: an existing one keeps the streams it
+already routed. See [River inputs](river-inputs.md#watersheds).
 
-Two changes keep Watersheds from stalling chunk generation (found 2026-12-19, when it stopped for
-minutes with the CPU and GPU idle):
+Five patches to Watersheds 7.0.6. The first two keep it from stalling chunk generation (found
+2026-12-19, when it stopped for minutes with the CPU and GPU idle):
 
 - **Its databases open with private caches.** Watersheds opens its SQLite databases in shared-cache
   mode, where connections lock whole tables against each other and a conflict costs at least 150 ms
@@ -62,6 +63,20 @@ minutes with the CPU and GPU idle):
   mod's climate, forest and ocean layers read model tiles, so a far-away Fast Map page could hold a
   layer's lock while a tile was made for it, and the chunk thread waited behind it. These layers are
   thread safe, so Watersheds no longer locks them; vanilla's layers are locked as before.
+- **Streams that drain into the sea are kept.** Building a stream's curve, Watersheds traces the coast
+  at its mouth before the curve is stored, reads the missing curve and throws; it then logs "Failed to
+  build ... stream map; falling back to no influence", retries three times, and leaves the stream out.
+  The heading is now taken from the stream's base curve until the curve exists. Every headless test
+  world hit this a few hundred times; with the patch none do.
+- **Streams drain to the model's sea.** Watersheds ends its streams where the world's ocean map has the
+  coast, which the model's shore follows only to within a coarse cell (7.7 km), so streams stopped short of
+  the shore or ran on into the sea. In new worlds it reads the coarse map's sea instead, the one the model's
+  shore follows. See [River inputs](river-inputs.md#watersheds).
+- **Dry coasts keep their sea.** Watersheds replaces vanilla's block layer pass with its own, which raises
+  ground below sea level in dry climates by up to 20 blocks of rock, as vanilla's does. New worlds turn
+  vanilla's raise off (it filled the model's shallow seas along dry coasts with flat rock), and now
+  Watersheds' copy with it; older worlds keep both, as they were generated. Found on a desert coast where
+  the sea floor stood a median 12 blocks above the model's, in a band 100 to 250 blocks wide offshore.
 
 ## Terrain API
 
