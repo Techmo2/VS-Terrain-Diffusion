@@ -60,6 +60,12 @@ internal sealed class OnnxSession : IDisposable
     /// <summary>Whether <see cref="Dispose"/> has run.</summary>
     private bool _disposed;
 
+    /// <summary>
+    /// Set when TensorRT RTX refused this graph and its sessions run on the CUDA provider instead
+    /// (<see cref="CreateCudaInstead"/>); the other models keep TensorRT RTX.
+    /// </summary>
+    private bool _onCuda;
+
     /// <summary>Names of this graph's inputs, in declaration order.</summary>
     private readonly List<string> _inputNames = new();
 
@@ -123,7 +129,7 @@ internal sealed class OnnxSession : IDisposable
             // This session lasts as long as the model does, so nothing will ask for the graph again.
             _graphBytes = null;
 
-            WorkerLog.Notification($"Model '{spec.Name}' loaded on {(UsesConfiguredProvider ? ActiveProvider : InferenceProvider.Cpu)} " +
+            WorkerLog.Notification($"Model '{spec.Name}' loaded on {ModelProvider} " +
                                    $"({Bytes(_graphSize)}) in {stopwatch.ElapsedMilliseconds} ms");
         }
     }
@@ -140,16 +146,21 @@ internal sealed class OnnxSession : IDisposable
     /// <summary>The provider actually in use, which is CPU if the requested provider was unusable.</summary>
     internal static InferenceProvider ActiveProvider => _providerUnavailable ? InferenceProvider.Cpu : Provider;
 
+    /// <summary>The provider this model's sessions run on.</summary>
+    private InferenceProvider ModelProvider =>
+        !UsesConfiguredProvider ? InferenceProvider.Cpu : _onCuda ? InferenceProvider.Cuda : ActiveProvider;
+
     /// <summary>What to report to the game about this model.</summary>
     internal ModelInfo Info => new()
     {
-        Backend = UsesConfiguredProvider ? $"ONNX Runtime {ActiveProvider}" : "ONNX Runtime CPU",
-        ActiveProvider = UsesConfiguredProvider ? ActiveProvider : InferenceProvider.Cpu
+        Backend = $"ONNX Runtime {ModelProvider}",
+        ActiveProvider = ModelProvider
     };
 
     /// <summary>
     /// Creates a session, on the accelerated provider if asked and available. A provider that fails is marked
-    /// unusable for the rest of the worker's life and the session falls back to the CPU.
+    /// unusable for the rest of the worker's life and the session falls back to the CPU - except that a graph
+    /// TensorRT RTX refuses runs on the CUDA provider when it can (<see cref="CreateCudaInstead"/>).
     /// </summary>
     /// <param name="configured">Whether to try the accelerated provider.</param>
     /// <returns>The session.</returns>
@@ -157,12 +168,16 @@ internal sealed class OnnxSession : IDisposable
     {
         if (configured && UsesConfiguredProvider)
         {
+            if (_onCuda) return CreateSessionCore(InferenceProvider.Cuda);
             try
             {
-                return CreateSessionCore(useConfiguredProvider: true);
+                return CreateSessionCore(Provider);
             }
             catch (Exception e)
             {
+                InferenceSession? cuda = Provider == InferenceProvider.TensorRtRtx ? CreateCudaInstead(e) : null;
+                if (cuda != null) return cuda;
+
                 _providerUnavailable = true;
                 WorkerLog.Warning(
                     $"The {Provider} execution provider could not be initialised, so terrain generation will run on the CPU " +
@@ -170,7 +185,35 @@ internal sealed class OnnxSession : IDisposable
             }
         }
 
-        return CreateSessionCore(useConfiguredProvider: false);
+        return CreateSessionCore(null);
+    }
+
+    /// <summary>
+    /// TensorRT RTX builds an engine per graph, and refuses some graphs outright while running the rest:
+    /// FP8 needs an RTX 40-series or newer, and some quantized layer layouts it cannot compile at all (the
+    /// quantization study's W8A8 and block-scaled graphs). Such a graph runs on ONNX Runtime's CUDA provider
+    /// instead, which the TensorRT RTX worker's runtime build carries, still on the GPU: quantized layers are
+    /// dequantized and run in float, slower than a fused kernel but far faster than the CPU. Only this model
+    /// moves; the others keep TensorRT RTX.
+    /// </summary>
+    /// <param name="tensorRtError">Why TensorRT RTX refused the graph, for the log.</param>
+    /// <returns>The CUDA session, or null when the CUDA provider cannot run it either.</returns>
+    private InferenceSession? CreateCudaInstead(Exception tensorRtError)
+    {
+        try
+        {
+            InferenceSession session = CreateSessionCore(InferenceProvider.Cuda);
+            _onCuda = true;
+            WorkerLog.Warning(
+                $"TensorRT RTX could not build '{_spec.Name}', so that model runs on the CUDA provider instead (slower); " +
+                $"the other models stay on TensorRT RTX. Cause: {tensorRtError.Message}");
+            return session;
+        }
+        catch (Exception cudaError)
+        {
+            WorkerLog.Warning($"The CUDA provider could not run '{_spec.Name}' either: {cudaError.Message}");
+            return null;
+        }
     }
 
     /// <summary>
@@ -228,20 +271,20 @@ internal sealed class OnnxSession : IDisposable
     }
 
     /// <summary>Creates a session with the options for one provider.</summary>
-    /// <param name="useConfiguredProvider">The planned provider when true, the CPU when false.</param>
+    /// <param name="provider">The provider: the planned one, CUDA in its place (<see cref="CreateCudaInstead"/>), or null for the CPU.</param>
     /// <returns>The session.</returns>
-    private InferenceSession CreateSessionCore(bool useConfiguredProvider)
+    private InferenceSession CreateSessionCore(InferenceProvider? provider)
     {
         var options = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
         };
-        if (!useConfiguredProvider && _spec.CpuThreads > 0) options.IntraOpNumThreads = _spec.CpuThreads;
+        if (provider == null && _spec.CpuThreads > 0) options.IntraOpNumThreads = _spec.CpuThreads;
 
-        if (useConfiguredProvider)
+        if (provider != null)
         {
-            switch (Provider)
+            switch (provider)
             {
                 case InferenceProvider.Cuda:
                     using (var cuda = new OrtCUDAProviderOptions())

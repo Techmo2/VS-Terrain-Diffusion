@@ -64,11 +64,53 @@ public sealed class InferenceSettings
     /// <summary>Download the ONNX Runtime and OpenVINO native libraries automatically.</summary>
     public bool DownloadRuntime { get; private init; } = true;
 
-    /// <summary>"fp32", "fp16" or "int8". FP16 needs a GPU provider; INT8 is for CPU and OpenVINO.</summary>
+    /// <summary>
+    /// "fp32", "fp16" or "int8", or a quantization study graph (<see cref="InferenceCompatibility.QuantizedPrecisions"/>).
+    /// FP16 and the study graphs need a GPU provider; INT8 is for CPU and OpenVINO. New worlds default to
+    /// <see cref="NewWorldDecoderPrecision"/> in <c>worldconfig.json</c>; a world made before that keeps FP32
+    /// (<see cref="PinDecoderPrecision"/>), which is the default here.
+    /// </summary>
     public string DecoderPrecision { get; private init; } = "fp32";
 
-    /// <summary>"fp32" or "fp16" for the base (latent) model, which is most of the work in a tile.</summary>
-    public string BasePrecision { get; private init; } = "fp32";
+    /// <summary>The decoder precision a new world is made with, as <c>worldconfig.json</c>'s default.</summary>
+    public const string NewWorldDecoderPrecision = "fp16";
+
+    /// <summary>
+    /// Which base (latent) model draws the terrain, and at which precision: a
+    /// <see cref="Pipeline.BaseModelSpec"/> code. The base model is most of the work in a tile. New
+    /// worlds default to <see cref="Pipeline.BaseModelSpec.NewWorldDefault"/> in <c>worldconfig.json</c>; a
+    /// world made before the setting existed keeps the original model at its old base precision
+    /// (<see cref="PinBaseModel"/>), which is the default here.
+    /// </summary>
+    public string BaseModel { get; private init; } = Pipeline.BaseModelSpec.OriginalFp32.Code;
+
+    /// <summary>The model <see cref="BaseModel"/> names.</summary>
+    public Pipeline.BaseModelSpec BaseSpec => Pipeline.BaseModelSpec.ByCode(BaseModel);
+
+    /// <summary>
+    /// How strongly the river control adapter steers (its <c>control_scale</c>): 0 is the bare base
+    /// model, 1 the strength it was trained at and the conditioning lab's default. Stronger carves
+    /// deeper than the levels ask and lifts the land between rivers: at 2, 77 m below the levels and
+    /// 93 m higher on average (mod, 2026-12-09), as in the lab's own experiment at 2 (88 m higher).
+    /// World setting <c>terraindiffusionRiverControlStrength</c>, in hundredths (the mod DB refuses
+    /// the decimal slider type), up to <see cref="MaxRiverControlStrength"/>.
+    /// </summary>
+    public float RiverControlStrength { get; private init; } = 1f;
+
+    /// <summary>The strongest <see cref="RiverControlStrength"/> accepted, past which the adapter only ruins terrain.</summary>
+    public const float MaxRiverControlStrength = 8f;
+
+    /// <summary>
+    /// The setting <see cref="BaseModel"/> replaced: the original base model's precision, "fp32" or
+    /// "fp16". Worlds made before the change still hold it, and it is carried over from there.
+    /// </summary>
+    private const string LegacyBasePrecision = "BasePrecision";
+
+    /// <summary>
+    /// The setting that chose what this mod's own rivers were routed on (the draft or the coarse map), before
+    /// its own rivers were moved out. Worlds made before then still hold it; it is read by nothing.
+    /// </summary>
+    private const string LegacyRiverControlRouting = "RiverControlRouting";
 
     /// <summary>Keep every generated terrain tile on disk; see <see cref="WorldGen.TerrainTileStore"/>.</summary>
     public bool TileDatabase { get; private init; } = true;
@@ -86,13 +128,16 @@ public sealed class InferenceSettings
 
     /// <summary>
     /// The world config codes of the settings that only decide how terrain is computed, never what
-    /// it is - or, for the device and precisions, whose effect is recorded another way.
+    /// it is - or, for the device, the precisions, the base model and its river control, whose effect
+    /// is recorded another way (the base model's and the river control's in
+    /// <see cref="Pipeline.ModelAssetManager.ModelIdentity"/>, only where they shape the terrain). The
+    /// old base precision stays listed: worlds made with it still carry it.
     /// </summary>
     public static IEnumerable<string> AllCodes => new[]
     {
         nameof(InferenceDevice), nameof(ModelLoadMode), nameof(OffloadModels), nameof(GpuUtilizationPercent),
-        nameof(CpuThreads), nameof(ValidateModelHashes), nameof(DownloadRuntime), nameof(DecoderPrecision), nameof(BasePrecision),
-        nameof(TileDatabase)
+        nameof(CpuThreads), nameof(ValidateModelHashes), nameof(DownloadRuntime), nameof(DecoderPrecision), nameof(BaseModel),
+        LegacyBasePrecision, LegacyRiverControlRouting, nameof(RiverControlStrength), nameof(TileDatabase)
     }.Select(Code);
 
     /// <summary>Backing field of <see cref="Current"/>.</summary>
@@ -114,6 +159,8 @@ public sealed class InferenceSettings
         ITreeAttribute world = api.WorldManager.SaveGame?.WorldConfiguration;
         var defaults = new InferenceSettings();
         TurnOnTileDatabaseOnce(api, world);
+        PinBaseModel(api, world);
+        PinDecoderPrecision(api, world);
 
         var settings = new InferenceSettings
         {
@@ -126,7 +173,9 @@ public sealed class InferenceSettings
             ValidateModelHashes = Read(world, nameof(ValidateModelHashes), "true").ToBool(defaults.ValidateModelHashes),
             DownloadRuntime = Read(world, nameof(DownloadRuntime), "true").ToBool(defaults.DownloadRuntime),
             DecoderPrecision = Normalize(Read(world, nameof(DecoderPrecision), defaults.DecoderPrecision)),
-            BasePrecision = Normalize(Read(world, nameof(BasePrecision), defaults.BasePrecision)),
+            BaseModel = Normalize(Read(world, nameof(BaseModel), defaults.BaseModel)),
+            RiverControlStrength = Math.Clamp(Read(world, nameof(RiverControlStrength), "100").ToInt(100), 0,
+                                              (int)(MaxRiverControlStrength * 100)) / 100f,
             TileDatabase = Read(world, nameof(TileDatabase), "true").ToBool(defaults.TileDatabase),
             ClimateModel = Normalize(Read(world, nameof(ClimateModel), defaults.ClimateModel))
         };
@@ -187,6 +236,54 @@ public sealed class InferenceSettings
         {
             api.Logger.Notification("[{0}] Turned on the tile database for this world, now the default. " +
                 "Turn it off with /worldconfig {1} false.", DiffusionPaths.ModId, code);
+        }
+    }
+
+    /// <summary>
+    /// Settles the base model of a world that has none, once, and writes it into the world's settings
+    /// so <c>/worldconfig</c> shows it. A world made when the setting was the base precision keeps the
+    /// original model at that precision, so the ground it generates from here on meets the ground it
+    /// has. A new world without one, as a server can create, takes what the Customize screen would
+    /// have given it; any other world predates both settings and was made with the original FP32 model.
+    /// </summary>
+    private static void PinBaseModel(ICoreServerAPI api, ITreeAttribute world)
+    {
+        ISaveGame save = api.WorldManager.SaveGame;
+        string code = Code(nameof(BaseModel));
+        if (save == null || world == null || world.HasAttribute(code)) return;
+
+        string legacyPrecision = Normalize(Read(world, LegacyBasePrecision, ""));
+        string model = legacyPrecision.Length > 0 ? Pipeline.BaseModelSpec.OriginalCode(legacyPrecision)
+            : save.IsNew ? Pipeline.BaseModelSpec.NewWorldDefault.Code
+            : Pipeline.BaseModelSpec.OriginalFp32.Code;
+        world.SetString(code, model);
+        // An invalid old precision is refused as the settings are checked, which says why.
+        if (!save.IsNew && Pipeline.BaseModelSpec.TryByCode(model) != null)
+        {
+            api.Logger.Notification("[{0}] This world was made before the base model setting, so it keeps the " +
+                "model it was made with: {1} {2}.", DiffusionPaths.ModId, code, model);
+        }
+    }
+
+    /// <summary>
+    /// Settles the decoder precision of a world that has none, once, and writes it into the world's settings
+    /// so <c>/worldconfig</c> shows it. The decoder draws the final heights, so a world keeps the one it was
+    /// made with: a new world without one, as a server can create, takes what the Customize screen would have
+    /// given it (<see cref="NewWorldDecoderPrecision"/>), and any other world was made when FP32 was the
+    /// default.
+    /// </summary>
+    private static void PinDecoderPrecision(ICoreServerAPI api, ITreeAttribute world)
+    {
+        ISaveGame save = api.WorldManager.SaveGame;
+        string code = Code(nameof(DecoderPrecision));
+        if (save == null || world == null || world.HasAttribute(code)) return;
+
+        string precision = save.IsNew ? NewWorldDecoderPrecision : "fp32";
+        world.SetString(code, precision);
+        if (!save.IsNew)
+        {
+            api.Logger.Notification("[{0}] This world was made when the decoder defaulted to FP32, so it keeps it: {1} {2}.",
+                DiffusionPaths.ModId, code, precision);
         }
     }
 

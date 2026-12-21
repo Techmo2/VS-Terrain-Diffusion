@@ -32,9 +32,6 @@ public sealed partial class DebugMapServer : IDisposable
     /// <summary>The server log.</summary>
     private readonly ILogger _log;
 
-    /// <summary>What the model was told about rivers, or null without a river network.</summary>
-    private readonly IRiverBasinSource _riverBasins;
-
     /// <summary>The world's terrain, whose tiles are recorded as they generate.</summary>
     private readonly TerrainDiffusionProvider _provider;
 
@@ -47,11 +44,11 @@ public sealed partial class DebugMapServer : IDisposable
     /// <summary>Each layer's slot in <see cref="_layers"/> and the wire format, by id.</summary>
     private readonly Dictionary<string, int> _slot;
 
-    /// <summary>The coarse probe's twelve readings, in the order <see cref="Downsample"/> fills them.</summary>
+    /// <summary>The coarse probe's eleven readings, in the order <see cref="Downsample"/> fills them.</summary>
     private static readonly string[] CoarseLayerIds =
     {
         "inElevation", "inTemperature", "inTempSeasonality", "inPrecipitation", "inPrecipCv",
-        "inSeaFraction", "riverBasin",
+        "inSeaFraction",
         "coarseElevation", "coarseTemperature", "coarseTempSeasonality", "coarsePrecipitation", "coarsePrecipCv"
     };
 
@@ -131,12 +128,10 @@ public sealed partial class DebugMapServer : IDisposable
     /// <param name="logger">The server log.</param>
     /// <param name="provider">The world's terrain.</param>
     /// <param name="settings">The world's settings.</param>
-    /// <param name="riverBasins">What the model was told about rivers, or null.</param>
     /// <param name="players">Where the players are, or null for no markers.</param>
     /// <param name="vegetation">The forest and shrub map layers, or null.</param>
     /// <param name="built">The world as built, for the built-world overlay, or null for none.</param>
     public DebugMapServer(ILogger logger, TerrainDiffusionProvider provider, DiffusionWorldSettings settings,
-                          IRiverBasinSource riverBasins = null,
                           System.Func<IReadOnlyList<(string Name, int X, int Z)>> players = null,
                           System.Func<(DiffusionForestMapLayer, DiffusionForestMapLayer)> vegetation = null,
                           BuiltSurfaceMap built = null)
@@ -146,7 +141,6 @@ public sealed partial class DebugMapServer : IDisposable
         _vegetation = vegetation;
         _log = logger;
         _provider = provider;
-        _riverBasins = riverBasins;
         _settings = settings;
         _historyLimit = DiffusionConfig.Instance.DebugMapHistoryTiles;
 
@@ -166,7 +160,6 @@ public sealed partial class DebugMapServer : IDisposable
             new Layer("inTempSeasonality", "Temperature seasonality asked for", "BIO4", Input),
             new Layer("inPrecipitation", "Precipitation asked for", "mm", Input),
             new Layer("inPrecipCv", "Precipitation seasonality asked for", "% CV", Input),
-            new Layer("riverBasin", "River basin conditioning", "0-1", Input),
 
             new Layer("coarseElevation", "Elevation", "m", Coarse),
             new Layer("coarseTemperature", "Mean temperature", "°C", Coarse),

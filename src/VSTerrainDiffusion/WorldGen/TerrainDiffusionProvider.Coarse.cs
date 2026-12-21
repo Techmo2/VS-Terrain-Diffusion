@@ -9,32 +9,6 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <summary>Queries answered by the coarse model alone, without generating a tile.</summary>
 public sealed partial class TerrainDiffusionProvider
 {
-    /// <summary>The world seed, for the river-free pipeline.</summary>
-    private readonly ulong _seed;
-
-    /// <summary>The loaded models; the river-free pipeline shares all but the coarse one.</summary>
-    private readonly PipelineModels _models;
-
-    /// <summary>
-    /// The ocean map conditioning, for the river-free pipeline; null when the model draws the coast.
-    /// </summary>
-    private readonly ILandmaskSource _landmask;
-
-    /// <summary>
-    /// Guards the river-free pipeline, which does not take the scheduler (see <see cref="IsCoarseSea"/>).
-    /// </summary>
-    private readonly object _seaGate = new();
-
-    /// <summary>
-    /// The coarse pipeline without river basins behind <see cref="IsCoarseSea"/>, built on first use.
-    /// </summary>
-    private WorldPipeline _riverFreePipeline;
-
-    /// <summary>
-    /// The river-free pipeline's own coarse model session, so it never waits on the main pipeline's.
-    /// </summary>
-    private IModelRunner _riverFreeCoarse;
-
     /// <summary>
     /// Converts a place in world blocks to coarse model pixels: I along Z, J along X, the grid
     /// <see cref="CoarseConditioningSite"/> works in. Pooling makes the model's grid finer than the map's.
@@ -49,9 +23,8 @@ public sealed partial class TerrainDiffusionProvider
     /// Everything the coarse stage was told and everything it answered at one world position, for
     /// the debug map.
     ///
-    /// Read in one go under a single turn on the device, because it is asked once per terrain tile
-    /// and a coarse cell - 512 blocks at the default scale - is wider than a tile, so there is no
-    /// detail below this to lose.
+    /// Read once per terrain tile, because a coarse cell - 512 blocks at the default scale - is wider
+    /// than a tile, so there is no detail below this to lose.
     /// </summary>
     public readonly struct CoarseProbe
     {
@@ -89,10 +62,9 @@ public sealed partial class TerrainDiffusionProvider
         int i = FloorDiv((blockZ - _settings.OriginBlockZ) / scale, coarseToNative);
         int j = FloorDiv((blockX - _settings.OriginBlockX) / scale, coarseToNative);
 
-        _scheduler.Enter();
         try
         {
-            FloatTensor coarse = _pipeline.GetCoarseSlice(i, j, i + 1, j + 1);
+            FloatTensor coarse = CoarseSlice(i, j, i + 1, j + 1);
 
             // The last channel is the blend weight every other channel has to be divided by.
             float weight = coarse.Data[_pipeline.CoarseSpec.WeightChannel];
@@ -114,10 +86,6 @@ public sealed partial class TerrainDiffusionProvider
         catch (Exception)
         {
             return null;
-        }
-        finally
-        {
-            _scheduler.Exit();
         }
     }
 
@@ -165,44 +133,78 @@ public sealed partial class TerrainDiffusionProvider
     /// </summary>
     public bool CoarseCorners(int i0, int j0, Span<float> corners)
     {
-        int count = _pipeline.CoarseSpec.Channels, weightBase = 4 * _pipeline.CoarseSpec.WeightChannel;
         float[] data;
-        _scheduler.Enter();
         try
         {
-            data = _pipeline.GetCoarseSlice(i0, j0, i0 + 2, j0 + 2).Data;
+            data = CoarseSlice(i0, j0, i0 + 2, j0 + 2).Data;
         }
         catch (Exception)
         {
             return false;
         }
-        finally
-        {
-            _scheduler.Exit();
-        }
+        return DecodeCoarse(data, 4, _pipeline.CoarseSpec, corners);
+    }
 
-        for (int ch = 0; ch < count && 4 * ch + 3 < corners.Length; ch++)
+    /// <summary>
+    /// Decodes a coarse slice (<see cref="WorldPipeline.GetCoarseSlice"/>: each channel times the blend
+    /// weight, then the weight) into real units, channel-major: channel c of cell k at
+    /// <c>c * cells + k</c>, as far as <paramref name="values"/> reaches. Elevation and its fifth
+    /// percentile are signed square roots of metres in the map and come out in metres; the rest are in
+    /// their own units already (<see cref="CoarseChannel"/>). A cell with no weight - nothing the model
+    /// made covers it - comes out NaN in every channel.
+    /// </summary>
+    /// <param name="slice">The slice's data.</param>
+    /// <param name="cells">Cells in the slice.</param>
+    /// <param name="spec">The coarse model that made it.</param>
+    /// <param name="values">Receives the decoded channels.</param>
+    /// <returns>False if any cell had no weight.</returns>
+    private static bool DecodeCoarse(float[] slice, int cells, CoarseModelSpec spec, Span<float> values)
+    {
+        int channels = Math.Min(spec.Channels, values.Length / cells), weightBase = spec.WeightChannel * cells;
+        bool complete = true;
+        for (int k = 0; k < cells; k++)
         {
-            for (int k = 0; k < 4; k++)
+            float weight = slice[weightBase + k];
+            if (weight <= 1e-6f)
             {
-                float weight = data[weightBase + k];
-                if (weight <= 1e-6f) return false;
-                float value = data[ch * 4 + k] / weight;
-                if (ch == CoarseChannel.Elevation)
-                {
-                    value = Math.Sign(value) * value * value;
-                }
-                else if (ch == CoarseChannel.ElevationP5)
-                {
-                    // Stored as elevation minus the fifth percentile, both in square-root metres.
-                    float root = data[k] / weight - value;
-                    value = Math.Sign(root) * root * root;
-                }
-                corners[ch * 4 + k] = value;
+                complete = false;
+                for (int ch = 0; ch < channels; ch++) values[ch * cells + k] = float.NaN;
+                continue;
+            }
+            for (int ch = 0; ch < channels; ch++)
+            {
+                float value = slice[ch * cells + k] / weight;
+                // Both elevations are signed square roots; the fifth percentile is fed to the base model
+                // as it stands (WorldPipeline.Latent), so it is a root of its own, not a difference.
+                if (ch is CoarseChannel.Elevation or CoarseChannel.ElevationP5) value = Math.Sign(value) * value * value;
+                values[ch * cells + k] = value;
             }
         }
-        return true;
+        return complete;
     }
+
+    /// <summary>
+    /// The coarse map over <paramref name="rows"/> x <paramref name="columns"/> cells from
+    /// (<paramref name="i0"/>, <paramref name="j0"/>), decoded (<see cref="DecodeCoarse"/>): channel c of
+    /// the cell at (row r, column q) at <c>c * rows * columns + r * columns + q</c>, NaN where the map has
+    /// nothing. Never waits on the scheduler (<see cref="CoarseSlice"/>). Throws whatever the coarse stage
+    /// throws.
+    /// </summary>
+    /// <param name="i0">First row (along Z).</param>
+    /// <param name="j0">First column (along X).</param>
+    /// <param name="rows">Rows.</param>
+    /// <param name="columns">Columns.</param>
+    internal float[] ReadCoarse(int i0, int j0, int rows, int columns)
+    {
+        FloatTensor slice = CoarseSlice(i0, j0, i0 + rows, j0 + columns);
+        int cells = rows * columns;
+        var values = new float[_pipeline.CoarseSpec.Channels * cells];
+        DecodeCoarse(slice.Data, cells, _pipeline.CoarseSpec, values);
+        return values;
+    }
+
+    /// <summary>Native pixels along one edge of a coarse cell, for the API's grid.</summary>
+    internal static int CoarseCellPixels => CoarseCellNativePixels;
 
     /// <summary>Blends <see cref="CoarseCorners"/> output at fractions (fi, fj) into one value per channel.</summary>
     public static void InterpolateCorners(ReadOnlySpan<float> corners, int count, float fi, float fj, Span<float> channels)
@@ -258,25 +260,29 @@ public sealed partial class TerrainDiffusionProvider
     /// <summary>
     /// The coarse model over a square of <paramref name="size"/>² coarse cells from (<paramref name="i0"/>,
     /// <paramref name="j0"/>), row-major, in real units: elevation in metres (sea at or below 0), annual
-    /// precipitation in mm and mean annual temperature in °C. Computes the coarse windows it needs (under the
-    /// scheduler). False if the coarse stage failed or a cell came out empty.
+    /// precipitation in mm and mean annual temperature in °C. Computes the coarse windows it needs. False if
+    /// the coarse stage failed or a cell came out empty.
     /// </summary>
-    public bool CoarseRegion(int i0, int j0, int size, float[] elevationM, float[] precipitationMm, float[] temperatureC)
+    /// <param name="i0">First coarse row.</param>
+    /// <param name="j0">First coarse column.</param>
+    /// <param name="size">Cells per side of the square.</param>
+    /// <param name="elevationM">Receives each cell's mean elevation, metres.</param>
+    /// <param name="precipitationMm">Receives each cell's annual precipitation, mm.</param>
+    /// <param name="temperatureC">Receives each cell's mean annual temperature, °C.</param>
+    /// <param name="lowElevationM">Receives each cell's fifth percentile of elevation, metres (its valley
+    /// floors), if not null.</param>
+    public bool CoarseRegion(int i0, int j0, int size, float[] elevationM, float[] precipitationMm, float[] temperatureC,
+                             float[] lowElevationM = null)
     {
         int cells = size * size, weightBase = _pipeline.CoarseSpec.WeightChannel * cells;
         float[] data;
-        _scheduler.Enter();
         try
         {
-            data = _pipeline.GetCoarseSlice(i0, j0, i0 + size, j0 + size).Data;
+            data = CoarseSlice(i0, j0, i0 + size, j0 + size).Data;
         }
         catch (Exception)
         {
             return false;
-        }
-        finally
-        {
-            _scheduler.Exit();
         }
         for (int k = 0; k < cells; k++)
         {
@@ -284,6 +290,12 @@ public sealed partial class TerrainDiffusionProvider
             if (weight <= 1e-6f) return false;
             float root = data[CoarseChannel.Elevation * cells + k] / weight;
             elevationM[k] = Math.Sign(root) * root * root;
+            if (lowElevationM != null)
+            {
+                // A signed square root, like the elevation
+                float low = data[CoarseChannel.ElevationP5 * cells + k] / weight;
+                lowElevationM[k] = Math.Sign(low) * low * low;
+            }
             precipitationMm[k] = data[CoarseChannel.Precipitation * cells + k] / weight;
             temperatureC[k] = data[CoarseChannel.Temperature * cells + k] / weight;
         }
@@ -299,50 +311,60 @@ public sealed partial class TerrainDiffusionProvider
     /// <summary>
     /// Whether the coarse model puts sea at a block position, for Rivers to route from in place of
     /// the world's ocean map. The model follows that map only to within a coarse cell and sometimes
-    /// overrides it outright, so rivers routed from the map end on the model's dry land.
-    ///
-    /// Answered by a second pipeline that is conditioned on everything the main one is except the
-    /// river basins, because the basins come from the very network this is building. They only ever
-    /// lower land towards sea level and never past it, so which side of the coast a place is on
-    /// comes out the same. The pipeline has a coarse model of its own and a lock of its own, and
-    /// does not take the scheduler: Rivers builds a region inside a lock while the main pipeline can
-    /// be waiting on that region with the scheduler held, and a shared model or the scheduler here
-    /// would deadlock the two. Its work is not abandoned by preemption either, since Rivers keeps a
-    /// failure for the life of the region.
+    /// overrides it outright, so rivers routed from the map end on the model's dry land. Never waits on
+    /// the scheduler (<see cref="CoarseSlice"/>), since Rivers asks while building a region, which a river
+    /// drawing can be waiting on.
     ///
     /// The coarse elevation is interpolated between the four cells around the position, in the
     /// model's own square-root units, so each Rivers zone - half a cell - gets its own answer.
     /// </summary>
-    public bool IsCoarseSea(int blockX, int blockZ)
+    public bool IsCoarseSea(int blockX, int blockZ) => CoarseElevationRoot(blockX, blockZ) < 0.0;
+
+    /// <summary>
+    /// The coarse map over cells [ci0, ci1) x [cj0, cj1) (<see cref="WorldPipeline.GetCoarseSlice"/>): what
+    /// every coarse question in this class reads.
+    ///
+    /// Never takes the scheduler. Some questions are asked while the terrain waits on the asker: other
+    /// mods' river routing and drawing (<see cref="Api.IRiverInputSource"/>), the API's coarse map and sea.
+    /// A tile drawing rivers holds the scheduler waiting on whatever the drawing waits on - Rivers building
+    /// a region inside a lock of its own, Watersheds' worker threads - and a question from there that took
+    /// the scheduler would wait for ever. The coarse stage has a lock of its own instead
+    /// (<see cref="WorldPipeline"/>'s remarks), so the rest need not take the scheduler either: a coarse
+    /// read never holds up a tile for longer than the coarse windows it computes.
+    ///
+    /// Not abandoned by preemption, even inside a tile's attempt: Rivers keeps a failure for the life of
+    /// the region, and every other caller reports one rather than trying again.
+    /// </summary>
+    /// <param name="ci0">First cell row.</param>
+    /// <param name="cj0">First cell column.</param>
+    /// <param name="ci1">Row past the last.</param>
+    /// <param name="cj1">Column past the last.</param>
+    internal FloatTensor CoarseSlice(int ci0, int cj0, int ci1, int cj1)
     {
-        lock (_seaGate)
-        {
-            using IDisposable noPreemption = InferencePreemption.Suspend();
-            if (_riverFreePipeline == null)
-            {
-                _riverFreeCoarse = new OnnxModel(_models.Worker, ModelAssetManager.ResolveCoarsePath(_logger), "coarse", _logger);
-                _riverFreePipeline = new WorldPipeline(_seed, _models.WithCoarse(_riverFreeCoarse), _landmask,
-                                                       _settings.Climate, _settings.Latitude,
-                                                       pooling: _settings.CoarsePooling,
-                                                       baseRenoiseSigma: _settings.BaseRenoiseSigma,
-                                                       coarseHeightNoise: _settings.CoarseHeightNoise,
-                                                       altitudeCooling: _settings.AltitudeCooling,
-                                                       conditioningSites: _conditioningSites,
-                                                       coastFill: _settings.CoastFill)
-                {
-                    CoarseWindowStore = _store?.CoarseWindows(RiverFreeCoarseVariant)
-                };
-            }
-            return CoarseElevationRoot(_riverFreePipeline, blockX, blockZ) < 0.0;
-        }
+        using IDisposable noPreemption = InferencePreemption.Suspend();
+        return _pipeline.GetCoarseSlice(ci0, cj0, ci1, cj1);
     }
 
     /// <summary>
-    /// A pipeline's coarse elevation at a block position, in the model's own signed-square-root
-    /// units, interpolated between the four cells around it. The caller holds whatever guards
-    /// <paramref name="pipeline"/>.
+    /// The model's own sea, where every river ends in a world that pins it
+    /// (<see cref="DiffusionWorldSettings.ModelSea"/>); null in a world that does not.
     /// </summary>
-    private double CoarseElevationRoot(WorldPipeline pipeline, int blockX, int blockZ)
+    internal CoarseSea CoarseSea { get; }
+
+    /// <summary>
+    /// The ground Watersheds routes its streams over while they are drawn into the model: the coarse map
+    /// roughened (<see cref="WorldGen.RoutingSurface"/>), built on first use.
+    /// </summary>
+    internal RoutingSurface RoutingSurface => _routingSurface.Value;
+
+    /// <summary>Backing field of <see cref="RoutingSurface"/>.</summary>
+    private readonly Lazy<RoutingSurface> _routingSurface;
+
+    /// <summary>
+    /// The coarse elevation at a block position, in the model's own signed-square-root units,
+    /// interpolated between the four cells around it.
+    /// </summary>
+    private double CoarseElevationRoot(int blockX, int blockZ)
     {
         int scale = Math.Max(1, _settings.Scale);
         double ci = (double)(blockZ - _settings.OriginBlockZ) / scale / CoarseCellNativePixels - 0.5;
@@ -351,8 +373,8 @@ public sealed partial class TerrainDiffusionProvider
         double fi = ci - i0, fj = cj - j0;
 
         // Channel 0 is the blended elevation and the last channel the blend weight it is divided by.
-        float[] data = pipeline.GetCoarseSlice(i0, j0, i0 + 2, j0 + 2).Data;
-        int weight = 4 * pipeline.CoarseSpec.WeightChannel;
+        float[] data = CoarseSlice(i0, j0, i0 + 2, j0 + 2).Data;
+        int weight = 4 * _pipeline.CoarseSpec.WeightChannel;
         double Cell(int r, int c)
         {
             int k = r * 2 + c;

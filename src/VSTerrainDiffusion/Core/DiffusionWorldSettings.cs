@@ -28,8 +28,8 @@ public sealed partial class DiffusionWorldSettings
     /// <summary>How much of the climate the model drives; see <see cref="WorldGen.DiffusionClimateMode"/>.</summary>
     public WorldGen.DiffusionClimateMode ClimateMode { get; private set; }
 
-    /// <summary>1..16; the model's 30 m pixels are subdivided this many times.</summary>
-    public int Scale { get; private set; } = 2;
+    /// <summary>1..16; the model's 30 m pixels are subdivided this many times. 3 (10 m a block) by default.</summary>
+    public int Scale { get; private set; } = 3;
 
     /// <summary>
     /// The player-facing height multiplier. In auto mode this multiplies the calibrated height, so
@@ -69,6 +69,15 @@ public sealed partial class DiffusionWorldSettings
     public bool CoastFill { get; private set; }
 
     /// <summary>
+    /// Whether Watersheds drains its streams to the model's own sea (see <c>WorldGen.CoarseSea</c>) rather than
+    /// to the world's ocean map, which the model's coast does not follow closely. Pinned when a world is
+    /// created: on for new worlds, off for worlds made before it, whose streams were routed to the ocean map.
+    /// Left out of the tile database's resolved-settings hash: the world setting carries it there.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public bool ModelSea { get; private set; }
+
+    /// <summary>
     /// Whether vanilla's block layers may raise dry-climate water up to 20 blocks deep into land
     /// (see <c>WorldGen.DryShallowsCompat</c>). Pinned when a world is created: off for new worlds,
     /// on for worlds made before, whose dry coasts were generated with it. Not part of the tiles.
@@ -77,83 +86,22 @@ public sealed partial class DiffusionWorldSettings
     public bool DryShallowsFill { get; private set; }
 
     /// <summary>
-    /// Whether the world gets lakes and rivers (see <c>WorldGen.WorldWater</c>). World setting
+    /// Whether the world gets lakes (see <c>WorldGen.WorldWater</c>). World setting
     /// <c>terraindiffusionWaterFill</c>, pinned when a world is created: on for new worlds, off for
-    /// worlds made before lakes. Not part of the tiles, like every water setting below.
+    /// worlds made before lakes. Not part of the tiles, like every water setting below. Worlds from when
+    /// this mod drew rivers of its own still carry their river settings (mode, width, meanders, basins); they
+    /// are read by nothing.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
     public bool WaterFill { get; private set; }
 
     /// <summary>
-    /// Share of the river horizon a river section had to drain to be cut (<c>terraindiffusionRiverTrim</c>,
-    /// percent). Read for worlds that carry it; water version 7 draws every valley stream of the river mode's
-    /// size and does not use it.
+    /// How many boxes out the water of a box is worked out from (<c>terraindiffusionWaterReach</c>, 1 to 3;
+    /// <see cref="TerrainDiffusion.Water.Valleys.ValleyRiverSettings.Reach"/>). 1 reads the box and its four
+    /// neighbours; 2 also theirs; 3 one ring more. Each step costs more time and terrain per box.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
-    public float RiverTrim { get; private set; } = 0.3f;
-
-    /// <summary>
-    /// The reference drainage area, km², of the earlier water (<c>terraindiffusionRiverHorizon</c>). Read for
-    /// worlds that carry it; water version 7 fixes where trunk rivers start
-    /// (<see cref="WorldGen.WorldWater.TrunkAreaKm2"/>) and does not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverHorizonKm2 { get; private set; } = 128f;
-
-    /// <summary>
-    /// How far up its main stem each river was traced when rivers were pruned
-    /// (<c>terraindiffusionRiverReach</c>, tenths of a percent). Read for worlds that carry it; water version 7
-    /// does not prune and does not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverReach { get; private set; } = 0.01f;
-
-    /// <summary>
-    /// Share of the flow a tributary had to bring to be kept when rivers were pruned
-    /// (<c>terraindiffusionRiverTributaries</c>, percent). Read for worlds that carry it; water version 7 does
-    /// not use it.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverTributaryShare { get; private set; } = 0.25f;
-
-    /// <summary>Which rivers are cut into the land (<c>terraindiffusionRiverMode</c>).</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public RiverMode RiverMode { get; private set; } = RiverMode.Trunk;
-
-    /// <summary>
-    /// Multiplies every river's physical width and depth (<c>terraindiffusionRiverWidth</c>, in percent).
-    /// At 1 a river is its real width in blocks from water version 4, and its width at the terrain's scale before.
-    /// </summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float RiverWidth { get; private set; } = 20f;
-
-    /// <summary>Path length over straight distance of a river on a wide plain; 1 is straight.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderSinuosity { get; private set; } = 1.9f;
-
-    /// <summary>About the distance between successive bends, metres.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderWavelengthMeters { get; private set; } = 600f;
-
-    /// <summary>Gradient at which the meander strength halves.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderSlope { get; private set; } = 0.015f;
-
-    /// <summary>Local relief, metres, at which the meander strength halves.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderReliefMeters { get; private set; } = 4f;
-
-    /// <summary>Distance, metres, over which relief holds a river in.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderConfinementMeters { get; private set; } = 240f;
-
-    /// <summary>Relief, as a multiple of <see cref="MeanderReliefMeters"/>, above which rivers run straight downhill.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public float MeanderFreeRelief { get; private set; } = 2f;
-
-    /// <summary>Threads working out the water; 0 is automatic. Never changes the world.</summary>
-    [Newtonsoft.Json.JsonIgnore]
-    public int WaterThreads { get; private set; }
+    public int WaterReach { get; private set; } = 3;
 
     /// <summary>The water library version this world's water is made with (<c>terraindiffusionWaterVersion</c>).</summary>
     [Newtonsoft.Json.JsonIgnore]
@@ -169,16 +117,6 @@ public sealed partial class DiffusionWorldSettings
     /// <summary>Scales shrub cover the same way. World setting <c>terraindiffusionShrubDensity</c>, in percent.</summary>
     public float ShrubDensity { get; private set; } = 1f;
 
-    /// <summary>
-    /// How far the land is lowered where sneeze's Rivers runs a river, 0 to 1, so the model draws a
-    /// valley for it rather than a ridge to be cut through. Nothing without that mod. Measured against
-    /// ~505 m either side of a corridor: 0.3 brings it to 334 m, 0.5 to 251 m, 1.0 to 28 m but
-    /// drowns a fifth of it. World setting <c>terraindiffusionRiverValleyDepth</c>, in percent: 20 for
-    /// new worlds (worldconfig.json); a world from before the setting existed reads 30, what it was
-    /// generated with.
-    /// </summary>
-    public float RiverBasinDepth { get; private set; } = 0.3f;
-
     /// <summary>Pooling of the coarse model's output; see <see cref="Pipeline.CoarsePooling"/>.</summary>
     public Pipeline.CoarsePooling CoarsePooling { get; private set; } = Pipeline.CoarsePooling.None;
 
@@ -189,7 +127,7 @@ public sealed partial class DiffusionWorldSettings
     /// Blocks across one pixel of the coarse model's conditioning. A coarse cell of the world is 256
     /// model pixels, <c>256 * Scale</c> blocks; pooling packs that many conditioning pixels into it
     /// in each direction. Whatever feeds the conditioning from a world map - the ocean map, latitude,
-    /// river basins - samples at this spacing.
+    /// structure sites - samples at this spacing.
     /// </summary>
     public int BlocksPerConditioningPixel =>
         32 * Pipeline.WorldPipelineModelConfig.Instance.LatentCompression * Scale / CoarsePooling.Factor;
@@ -229,6 +167,12 @@ public sealed partial class DiffusionWorldSettings
     /// <summary>Multiplies the Perlin roughness added to sloped ground.</summary>
     public float SlopeDetailStrength { get; private set; } = 1f;
 
+    /// <summary>
+    /// Slope Dependent Detail Amplification of the model's fine detail on flat ground
+    /// (<see cref="WorldGen.DetailAmplification"/>), from the config.
+    /// </summary>
+    public DetailAmplificationSettings DetailAmplification { get; private set; } = DetailAmplificationSettings.Off;
+
     /// <summary>The config's world generation section, as it was when this world was read.</summary>
     private WorldGenConfig _shaping = new();
 
@@ -251,7 +195,7 @@ public sealed partial class DiffusionWorldSettings
 
         int scale = shaping.ScaleOverride != 0
             ? shaping.ScaleOverride
-            : GameMathClamp(ReadWorldConfig(worldConfig, "terraindiffusionScale", "2").ToInt(2), 1, 16);
+            : GameMathClamp(ReadWorldConfig(worldConfig, "terraindiffusionScale", "3").ToInt(3), 1, 16);
 
         float exaggeration = shaping.VerticalExaggerationOverride != 0f
             ? shaping.VerticalExaggerationOverride
@@ -281,32 +225,13 @@ public sealed partial class DiffusionWorldSettings
             CoarseHeightNoise = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionHeightNoise", "0").ToInt(0) / 100f, 0f, 10f),
             CoastFill = ReadWorldConfig(worldConfig, "terraindiffusionCoastFill", "false").ToBool(false),
+            ModelSea = ReadWorldConfig(worldConfig, "terraindiffusionModelSea", "false").ToBool(false),
             DryShallowsFill = ReadWorldConfig(worldConfig, "terraindiffusionDryShallowsFill", "true").ToBool(true),
             // Pinned when the world was created (WorldValuePins.Pin); a world from
             // before lakes reads off, as it was generated.
             WaterFill = ReadWorldConfig(worldConfig, "terraindiffusionWaterFill", "false").ToBool(false),
-            // Pinned like WaterFill; the defaults equal worldconfig.json's. Integer sliders in fixed units.
-            RiverTrim = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverTrim", "15").ToInt(15), 0, 100) / 100f,
-            RiverHorizonKm2 = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverHorizon", "128").ToInt(128), 8, 1024),
-            RiverReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionRiverReach", "10").ToInt(10), 0, 1000) / 1000f,
-            RiverTributaryShare = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionRiverTributaries", "25").ToInt(25), 0, 100) / 100f,
-            RiverMode = ParseRiverMode(ReadWorldConfig(worldConfig, "terraindiffusionRiverMode", "trunk")),
-            RiverWidth = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionRiverWidth", "2000").ToInt(2000), 100, 4000) / 100f,
-            MeanderSinuosity = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderSinuosity", "190").ToInt(190), 100, 300) / 100f,
-            MeanderWavelengthMeters = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderWavelength", "600").ToInt(600), 100, 3000),
-            MeanderSlope = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderSlope", "150").ToInt(150), 10, 1000) / 10000f,
-            MeanderReliefMeters = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderRelief", "40").ToInt(40), 5, 500) / 10f,
-            MeanderConfinementMeters = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderConfinement", "240").ToInt(240), 30, 1500),
-            MeanderFreeRelief = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionMeanderFreeRelief", "20").ToInt(20), 5, 100) / 10f,
-            WaterThreads = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterThreads", "0").ToInt(0), 0, 64),
+            // Pinned like WaterFill; the default equals worldconfig.json's.
+            WaterReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterReach", "3").ToInt(3), 1, 3),
             WaterVersion = ReadWorldConfig(worldConfig, "terraindiffusionWaterVersion", "1").ToInt(1),
             AltitudeCooling = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionAltitudeCooling", "100").ToInt(100) / 100f, 0.1f, 5f),
@@ -314,12 +239,11 @@ public sealed partial class DiffusionWorldSettings
                 ReadWorldConfig(worldConfig, "terraindiffusionForestDensity", "100").ToInt(100) / 100f, 0f, 4f),
             ShrubDensity = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionShrubDensity", "100").ToInt(100) / 100f, 0f, 4f),
-            RiverBasinDepth = Math.Clamp(
-                ReadWorldConfig(worldConfig, "terraindiffusionRiverValleyDepth", "30").ToInt(30) / 100f, 0f, 1f),
             CoarsePooling = Pipeline.CoarsePooling.Of(
                 ReadWorldConfig(worldConfig, "terraindiffusionCoarsePooling", "1").ToInt(1),
                 ReadWorldConfig(worldConfig, "terraindiffusionCoarsePoolMode", "average") == "extreme"),
             SlopeDetailStrength = shaping.SlopeDetailStrength,
+            DetailAmplification = DetailAmplificationSettings.From(shaping),
             MapSizeY = api.WorldManager.MapSizeY,
             MapSizeX = api.WorldManager.MapSizeX,
             MapSizeZ = api.WorldManager.MapSizeZ,
@@ -387,6 +311,7 @@ public sealed partial class DiffusionWorldSettings
             Scale = scale,
             VerticalExaggeration = 1f,
             SlopeDetailStrength = DiffusionConfig.Instance.WorldGen.SlopeDetailStrength,
+            DetailAmplification = DetailAmplificationSettings.From(DiffusionConfig.Instance.WorldGen),
             MapSizeY = mapSizeY,
             SeaLevel = seaLevel,
             Latitude = latitude ?? LatitudeBands.None,
@@ -430,17 +355,6 @@ public sealed partial class DiffusionWorldSettings
         _ => WorldGen.DiffusionClimateMode.Full
     };
 
-    /// <summary>
-    /// A <c>terraindiffusionRiverMode</c> value; anything unrecognised means <see cref="RiverMode.Trunk"/>.
-    /// </summary>
-    private static RiverMode ParseRiverMode(string value) => value switch
-    {
-        "off" => RiverMode.Off,
-        "creek" => RiverMode.Creek,
-        "river" => RiverMode.River,
-        _ => RiverMode.Trunk
-    };
-
     /// <summary>Human-readable summary for the log and the /terraindiffusion command.</summary>
     public string Describe()
     {
@@ -450,6 +364,6 @@ public sealed partial class DiffusionWorldSettings
                $"sea level {SeaLevel}, world height {MapSizeY}, headroom {HeadroomBlocks} blocks " +
                $"(linear up to {LinearRangeMeters:0} m), climate {ClimateMode.ToString().ToLowerInvariant()}" +
                (Climate.IsNeutral ? "" : $" ({Climate})") +
-               $", latitude bands {Latitude.Status}";
+               $", latitude bands {Latitude.Status}, {DetailAmplification.Describe()}";
     }
 }

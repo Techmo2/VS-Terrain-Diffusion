@@ -37,35 +37,49 @@ public sealed class TerrainHandlerInstaller
         _api = api;
     }
 
+    /// <summary>Whether Algernon's Watersheds generates this world's terrain, so heights are handed to it.</summary>
+    public bool HandsOverToWatersheds => WatershedsCompat.IsPresent(_api);
+
     /// <summary>
-    /// Installs <paramref name="handler"/> in GenTerra's place, or hands the heights to Watersheds when
-    /// it is present. Safe to call again on re-initialisation.
+    /// Installs <paramref name="handler"/> in GenTerra's place, unless Watersheds generates the world's
+    /// terrain, which <see cref="HandOverToWatersheds"/> has then already given the heights to. Safe to
+    /// call again on re-initialisation.
     /// </summary>
     /// <param name="handler">The Terrain-pass handler that fills a chunk column from the model.</param>
-    /// <param name="provider">The world's terrain, for a handover.</param>
-    public void Install(ChunkColumnGenerationDelegate handler, TerrainDiffusionProvider provider)
+    public void Install(ChunkColumnGenerationDelegate handler)
     {
-        if (WatershedsCompat.IsPresent(_api))
-        {
-            HandOverToWatersheds(provider);
-            return;
-        }
-
+        if (HandsOverToWatersheds) return;
         ReplaceGenTerra(handler);
     }
 
     /// <summary>
     /// Hands the diffusion heightmap to Algernon's Watersheds and leaves the filling, the rivers and
-    /// everything downstream of them to it. See <see cref="WatershedsCompat"/> for how.
+    /// everything downstream of them to it. See <see cref="WatershedsCompat"/> for how. Does nothing
+    /// without Watersheds. Called as soon as the world's terrain exists, before anything generates:
+    /// drawing Watersheds' streams for the model sets its network building going, which must already be
+    /// asking its heights of the routing surface.
     /// </summary>
-    private void HandOverToWatersheds(TerrainDiffusionProvider provider)
+    /// <param name="provider">The world's terrain.</param>
+    /// <param name="drawnStreams">
+    /// Watersheds' streams as drawn into the model, or null when they are not: Watersheds' network is then
+    /// routed over the model's terrain, and otherwise over the provider's routing surface, with the ground
+    /// brought down to the drawn beds (<see cref="WatershedsBedValleys"/>).
+    /// </param>
+    internal void HandOverToWatersheds(TerrainDiffusionProvider provider, WatershedsRiverSource drawnStreams)
     {
-        if (WatershedsCompat.TryInstall(_api, provider, out string failure))
+        if (!HandsOverToWatersheds) return;
+
+        RoutingSurface routing = drawnStreams == null ? null : provider.RoutingSurface;
+        WatershedsBedValleys valleys = drawnStreams == null ? null : new WatershedsBedValleys(drawnStreams.BedsInChunk);
+        if (WatershedsCompat.TryInstall(_api, provider, routing, valleys, out string failure))
         {
             _api.Logger.Notification(
                 "[{0}] Algernon's Watersheds is generating this world's terrain, so the model is " +
-                "supplying its heights instead of filling chunks itself. Its rivers and streams are " +
-                "routed over the modelled landscape.", DiffusionPaths.ModId);
+                "supplying its heights instead of filling chunks itself. " +
+                (routing == null
+                    ? "Its rivers and streams are routed over the modelled landscape."
+                    : "Its streams are routed over the roughened coarse map and drawn into the model, which " +
+                      "makes their valleys."), DiffusionPaths.ModId);
             return;
         }
 

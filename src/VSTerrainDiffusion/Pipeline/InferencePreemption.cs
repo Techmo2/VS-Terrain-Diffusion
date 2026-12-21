@@ -35,6 +35,21 @@ public static class InferencePreemption
     }
 
     /// <summary>
+    /// Whether this thread's attempt may step aside (<see cref="StepAsideUntil"/>): it is inside an attempt
+    /// the scheduler can run again, not inside <see cref="Suspend"/>, and has not stepped aside too often.
+    /// </summary>
+    public static bool CanStepAside => _current is { MayStepAside: true };
+
+    /// <summary>
+    /// Gives the device back until <paramref name="until"/> completes; the scheduler then runs this attempt
+    /// again from the start. Only when <see cref="CanStepAside"/>, and only before the attempt has done
+    /// anything it would lose.
+    /// </summary>
+    /// <param name="until">The work done away from the device that the attempt needs.</param>
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    public static void StepAsideUntil(System.Threading.Tasks.Task until) => throw new InferenceStepAsideException(until);
+
+    /// <summary>
     /// Stops this thread's current attempt from being abandoned until the scope ends, then restores
     /// it. For work nested inside an attempt that must not be interrupted part way: its caller
     /// would keep the failure, not retry it.

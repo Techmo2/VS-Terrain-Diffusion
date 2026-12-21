@@ -57,8 +57,10 @@ public sealed class DiffusionClimateMapLayer : DiffusionMapLayer
     public override int[] GenLayer(int xCoord, int zCoord, int sizeX, int sizeZ)
     {
         // The vanilla layer still supplies the geologic activity byte, which honours the world's
-        // geologicActivity setting and has nothing to do with climate.
-        int[] baseline = _baseline.GenLayer(xCoord, zCoord, sizeX, sizeZ);
+        // geologicActivity setting and has nothing to do with climate. It is locked here, briefly, as
+        // vanilla locks its layers, because callers do not lock this one (DiffusionMapLayer).
+        int[] baseline;
+        lock (_baseline) baseline = _baseline.GenLayer(xCoord, zCoord, sizeX, sizeZ);
         int[] model = base.GenLayer(xCoord, zCoord, sizeX, sizeZ);
 
         for (int i = 0; i < model.Length; i++) model[i] |= baseline[i] & 0xFF;
@@ -80,7 +82,7 @@ public sealed class DiffusionClimateMapLayer : DiffusionMapLayer
         // as warmth, and the river bed - which is at sea level - read it all back: 29 C in a canyon
         // whose model temperature is 11 C. From the built height, the bed gets the model's own
         // temperature and the valley walls warm only by as much as they were lowered.
-        int surfaceY = Math.Max(Provider.BuiltSurfaceY(tile.SurfaceY[index], blockX, blockZ), _seaLevel - 1);
+        int surfaceY = Math.Max(Provider.BuiltSurfaceY(tile, index, blockX, blockZ), _seaLevel - 1);
         int distanceToSeaLevel = surfaceY - _seaLevel;
 
         // The world's global temperature setting and the config's offset are already in the tile.

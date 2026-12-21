@@ -36,17 +36,14 @@ public static class WorldValuePins
     /// <summary>Whether the sea takes the climate of the land beside it.</summary>
     public const string CoastFillCode = "terraindiffusionCoastFill";
 
+    /// <summary>Whether Watersheds drains its streams to the model's own sea rather than the ocean map.</summary>
+    public const string ModelSeaCode = "terraindiffusionModelSea";
+
     /// <summary>Whether vanilla's block layers may fill dry-climate shallows with land.</summary>
     public const string DryShallowsFillCode = "terraindiffusionDryShallowsFill";
 
-    /// <summary>Whether the world has lakes and rivers.</summary>
+    /// <summary>Whether the world has lakes.</summary>
     public const string WaterFillCode = "terraindiffusionWaterFill";
-
-    /// <summary>Which rivers the world draws (<see cref="RiverMode"/>).</summary>
-    public const string RiverModeCode = "terraindiffusionRiverMode";
-
-    /// <summary>Percent of the discharge cap a channel needs to be drawn as a river.</summary>
-    public const string RiverTrimCode = "terraindiffusionRiverTrim";
 
     /// <summary>The water library version the world's water was made with.</summary>
     public const string WaterVersionCode = "terraindiffusionWaterVersion";
@@ -58,14 +55,10 @@ public static class WorldValuePins
     /// Only the current version is made; a world pinned to any other gets today's water in the chunks it
     /// generates from now on (and a warning). Versions before 7 belonged to unreleased builds.
     /// 7: water is worked out box by box (<see cref="WorldGen.WorldWater"/>), a box being one coarse cell's
-    /// square of blocks. Valley streams follow each box's own valleys at one width; trunk rivers carry the
-    /// coarse model's drainage (<see cref="WorldGen.CoarseOrder"/>) from box to box down to the sea, only ever
-    /// widening, and the terrain is squeezed to them where they have to cross a rise; lakes fill each box's own
-    /// hollows and those on the seam between two boxes. Channels reach 93 blocks wide and 12 deep, sit a block
-    /// below their banks, river water moves (<see cref="WorldGen.RiverCurrentPalette"/>), rivers get beds, point
-    /// bars, boulders and bank plants (<see cref="WorldGen.RiverBanks"/>), and with Rivers lakes are worked out
-    /// on the ground its valleys leave (<see cref="WorldGen.RiverValleyGround"/>). The river trim, horizon,
-    /// reach, tributary and meander settings of earlier versions are no longer used.
+    /// square of blocks: lakes fill each box's own hollows and those on the seam between two boxes, and with
+    /// Rivers they are worked out on the ground its valleys leave (<see cref="WorldGen.RiverValleyGround"/>).
+    /// Version 7 also drew this mod's own rivers (valley streams, trunk rivers, moving water, banks) until they
+    /// were switched off (2026-12-16) and moved out (2026-12-19); its lakes are unchanged.
     /// </remarks>
     public const int CurrentWaterVersion = 7;
 
@@ -75,29 +68,24 @@ public static class WorldValuePins
     /// </summary>
     private static readonly (string Code, string Default)[] PinnedWaterDefaults =
     {
-        ("terraindiffusionRiverWidth", "2000"),
-        ("terraindiffusionRiverHorizon", "128"),
-        ("terraindiffusionRiverReach", "10"),
-        ("terraindiffusionRiverTributaries", "25"),
-        ("terraindiffusionMeanderSinuosity", "190"),
-        ("terraindiffusionMeanderWavelength", "600"),
-        ("terraindiffusionMeanderSlope", "150"),
-        ("terraindiffusionMeanderRelief", "40"),
-        ("terraindiffusionMeanderConfinement", "240"),
-        ("terraindiffusionMeanderFreeRelief", "20")
+        ("terraindiffusionWaterReach", "3")
     };
 
     /// <summary>
-    /// World settings that decide what is built on the tiles, never what a tile holds. The region size of
-    /// the earlier lakes and the wetland depth stay listed: worlds made with them still carry them.
+    /// World settings that decide what is built on the tiles, never what a tile holds. The settings of
+    /// earlier water (the lakes' region size, the wetland depth, and every setting of this mod's own rivers:
+    /// mode, trim, width, horizon, reach, tributaries, meanders, basins, threads) stay listed: worlds made with
+    /// them still carry them, and must hash their tiles as before.
     /// </summary>
     public static readonly IReadOnlyList<string> TileNeutralCodes = new[]
     {
-        WaterFillCode, "terraindiffusionWaterRegion", "terraindiffusionWetlandDepth", RiverTrimCode, RiverModeCode, WaterVersionCode,
+        WaterFillCode, "terraindiffusionWaterRegion", "terraindiffusionWetlandDepth", "terraindiffusionRiverTrim",
+        "terraindiffusionRiverMode", WaterVersionCode,
         "terraindiffusionWaterThreads", "terraindiffusionRiverWidth", "terraindiffusionMeanderSinuosity",
         "terraindiffusionMeanderWavelength", "terraindiffusionMeanderSlope", "terraindiffusionMeanderRelief",
         "terraindiffusionMeanderConfinement", "terraindiffusionMeanderFreeRelief", "terraindiffusionRiverHorizon",
-        "terraindiffusionRiverReach", "terraindiffusionRiverTributaries"
+        "terraindiffusionRiverReach", "terraindiffusionRiverTributaries", "terraindiffusionWaterReach",
+        "terraindiffusionBasinLakeDepth", "terraindiffusionBasinCanyonDepth"
     };
 
     /// <summary>
@@ -108,6 +96,7 @@ public static class WorldValuePins
     {
         [LatitudeProfileCode] = "1",
         [CoastFillCode] = "false",
+        [ModelSeaCode] = "false",
         [DryShallowsFillCode] = "true"
     };
 
@@ -144,9 +133,12 @@ public static class WorldValuePins
                 (save.IsNew ? LatitudeProfile.CurrentVersion : 1).ToString(CultureInfo.InvariantCulture));
             PinIfMissing(world, DryShallowsFillCode, save.IsNew ? "false" : "true");
 
-            PinWater(api, save, world);
+            PinWater(save, world);
 
             PinIfMissing(world, CoastFillCode, save.IsNew ? "true" : "false");
+
+            // New worlds drain Watersheds' streams to the model's sea; an older one keeps the network it routed.
+            PinIfMissing(world, ModelSeaCode, save.IsNew ? "true" : "false");
             PinOceanMapSamples(save, world);
         }
         catch (Exception e)
@@ -202,27 +194,11 @@ public static class WorldValuePins
     }
 
     /// <summary>
-    /// Pins the lake and river settings. Each arrived later than the last, and a world explored
-    /// without one keeps its ground the way it was: no lakes, then no rivers and every small tributary.
+    /// Pins the lake settings: a world explored without lakes keeps its ground the way it was.
     /// </summary>
-    private static void PinWater(ICoreServerAPI api, ISaveGame save, ITreeAttribute world)
+    private static void PinWater(ISaveGame save, ITreeAttribute world)
     {
         PinIfMissing(world, WaterFillCode, save.IsNew ? "true" : "false");
-
-        // A world that already has lakes keeps its explored ground free of rivers that would start at
-        // its edge; its lakes carry on with the new water.
-        if (!world.HasAttribute(RiverModeCode))
-        {
-            world.SetString(RiverModeCode, save.IsNew ? "trunk" : "off");
-            if (!save.IsNew && DiffusionWorldSettings.ReadWorldConfig(world, WaterFillCode, "false").ToBool(false))
-            {
-                api.Logger.Notification(
-                    "[{0}] This world was made before rivers, so it gets none; its lakes are worked out by the " +
-                    "new water from here on.", DiffusionPaths.ModId);
-            }
-        }
-
-        PinIfMissing(world, RiverTrimCode, save.IsNew ? "15" : "0");
 
         foreach ((string code, string value) in PinnedWaterDefaults) PinIfMissing(world, code, value);
 

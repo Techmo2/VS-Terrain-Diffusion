@@ -115,6 +115,38 @@ public class DiffusionConfig
         return config;
     }
 
+    /// <summary>
+    /// Reads the file again for the settings that may change while the server runs
+    /// (<see cref="WorldGenConfig.TakeSurfaceSettings"/>), so that an edit to them takes effect on the
+    /// next <c>/wgen regen</c> without a restart. Everything else keeps the values read at startup. A
+    /// file that cannot be read is logged and the current values kept: unlike at startup, there is a
+    /// world running on them already.
+    /// </summary>
+    /// <param name="api">The game API whose mod config folder holds the file.</param>
+    public static void RereadSurfaceSettings(ICoreAPI api)
+    {
+        DiffusionConfig file;
+        try
+        {
+            file = api.LoadModConfig<DiffusionConfig>(DiffusionPaths.ModId + ".json");
+        }
+        catch (System.Exception e)
+        {
+            api.Logger.Warning("[{0}] Could not read {1} again, so the surface settings are unchanged: {2}",
+                DiffusionPaths.ModId, DiffusionPaths.ModId + ".json", e.Message);
+            return;
+        }
+        if (file == null) return;
+
+        file.Sanitize();
+        WorldGenConfig current = Instance.WorldGen;
+        if (!current.TakeSurfaceSettings(file.WorldGen)) return;
+
+        api.Logger.Notification("[{0}] Surface settings read again from {1}: bare rock on steep slopes {2}.",
+            DiffusionPaths.ModId, DiffusionPaths.ModId + ".json",
+            current.BareSlopeRock ? current.BareSlopeRule.ToString() : "off");
+    }
+
     /// <summary>Clamps every machine setting to its supported range and normalises the text ones.</summary>
     private void Sanitize()
     {

@@ -7,29 +7,32 @@ namespace VSTerrainDiffusion.Api;
 
 /// <summary>
 /// The climate Terrain Diffusion generated, for other mods. Server side only, from
-/// <c>api.ModLoader.GetModSystem&lt;TerrainDiffusionModSystem&gt;().Climate</c>, which is null on a world
-/// the mod is not generating.
+/// <see cref="DiffusionWorld.Climate"/> (or <c>api.ModLoader.GetModSystem&lt;TerrainDiffusionModSystem&gt;().Climate</c>,
+/// the same object), which is null on a world the mod is not generating.
 ///
 /// Queries are answered from the same tiles and coarse map the terrain is built from, so they
 /// agree with what the world holds. A column whose tile has not been generated yet is generated on
 /// the spot (model inference, or a read from the world's tile database), so call from world
 /// generation or another background thread, never the main thread.
+///
+/// Like the rest of the terrain as built (<see cref="DiffusionWorld"/>), <see cref="TryGetClimate"/> may
+/// not be asked while drawing rivers for the model, which throws <see cref="InvalidOperationException"/>.
+/// <see cref="TryGetCoarseChannels"/> reads only the coarse map, which may. Before the world is ready
+/// (<see cref="DiffusionWorld.Ready"/>), and once it has ended, <see cref="TryGetClimate"/> returns false.
 /// </summary>
 public sealed class TerrainClimate
 {
     /// <summary>
     /// Names of the coarse model's channels, in order, for <see cref="TryGetCoarseChannels"/>. The
-    /// annual model has the first six.
+    /// annual model has the first six. The same as <see cref="CoarseChannels.Names"/>.
     /// </summary>
-    public static readonly string[] ChannelNames =
-    {
-        "elevation_m", "elevation_p5_m", "temperature_c", "temperature_seasonality", "precipitation_mm",
-        "precipitation_cv", "temperature_shape_cos", "temperature_shape_sin", "wet_season_cos", "wet_season_sin",
-        "second_rainy_cos", "second_rainy_sin", "diurnal_range_c"
-    };
+    public static readonly string[] ChannelNames = CoarseChannels.Names;
 
     /// <summary>The world's terrain, which owns the tiles and the coarse model output read here.</summary>
     private readonly TerrainDiffusionProvider _provider;
+
+    /// <summary>The world this is the climate of, which says when it can be asked.</summary>
+    private readonly DiffusionWorld _world;
 
     /// <summary>
     /// The 2x2 coarse cells around the last column asked about, per thread, decoded. They span
@@ -61,9 +64,11 @@ public sealed class TerrainClimate
 
     /// <summary>Wraps a world's provider.</summary>
     /// <param name="provider">The world's terrain.</param>
-    internal TerrainClimate(TerrainDiffusionProvider provider)
+    /// <param name="world">The world, which says when the climate can be asked.</param>
+    internal TerrainClimate(TerrainDiffusionProvider provider, DiffusionWorld world)
     {
         _provider = provider;
+        _world = world;
     }
 
     /// <summary>"seasonal" or "annual": the coarse model this world was generated with.</summary>
@@ -75,10 +80,15 @@ public sealed class TerrainClimate
     /// <summary>How many channels <see cref="TryGetCoarseChannels"/> fills: 13 for the seasonal model, 6 for the annual one.</summary>
     public int ChannelCount => _provider.CoarseSpec.Channels;
 
-    /// <summary>The climate of one block column. False if it could not be computed (the pipeline failed).</summary>
+    /// <summary>
+    /// The climate of one block column. False if it could not be computed (the pipeline failed), before the
+    /// world is ready, and once it has ended.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Asked while drawing rivers.</exception>
     public bool TryGetClimate(int blockX, int blockZ, out ClimateRecord record)
     {
         record = default;
+        if (!_world.CanAnswer(QueryNeeds.BuiltTerrain | QueryNeeds.ReadyWorld, "The climate")) return false;
         TerrainTile tile;
         try
         {
@@ -116,11 +126,14 @@ public sealed class TerrainClimate
     /// The coarse model's raw output at a block column, one value per <see cref="ChannelNames"/>
     /// entry up to <see cref="ChannelCount"/>: smooth at the model's 7.68 km cells, and without the
     /// world's climate settings. <paramref name="channels"/> must hold at least
-    /// <see cref="ChannelCount"/> values.
+    /// <see cref="ChannelCount"/> values. False if the pipeline failed or the world has ended.
+    /// <see cref="CoarseMap.Sample"/> answers the same, and <see cref="CoarseMap.Read(CoarseArea, System.Threading.CancellationToken)"/>
+    /// whole areas at once. May be asked from anywhere, a river drawing included.
     /// </summary>
     public bool TryGetCoarseChannels(double blockX, double blockZ, Span<float> channels)
     {
         if (channels.Length < ChannelCount) throw new ArgumentException($"needs room for {ChannelCount} channels", nameof(channels));
+        if (!_world.CanAnswer(QueryNeeds.Nothing, "The coarse map")) return false;
         return _provider.CoarseChannelsAt(blockX, blockZ, channels);
     }
 

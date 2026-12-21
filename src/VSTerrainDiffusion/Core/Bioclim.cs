@@ -123,21 +123,6 @@ public readonly struct Bioclim
     }
 
     /// <summary>
-    /// Slope, as a rise over run, above which soil stops holding onto a hillside. Roots bind soil,
-    /// so a rainforest gorge stays green at an angle that would leave a desert canyon bare rock:
-    /// 35 degrees where nothing grows, up to 50 degrees where everything does.
-    /// </summary>
-    public float BareSlopeThreshold
-    {
-        get
-        {
-            const float arid = 0.7f;   // tan 35 degrees
-            const float humid = 1.19f; // tan 50 degrees
-            return arid + (humid - arid) * Clamp01((TreeMoisture - 0.35f) / 0.45f);
-        }
-    }
-
-    /// <summary>
     /// Fraction of the ground trees would cover, 0 to 1, before slope is taken into account.
     ///
     /// The reference implementation sorts effective moisture into five bands - none, sparse,

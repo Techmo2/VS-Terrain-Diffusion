@@ -75,7 +75,7 @@ public sealed class SpawnPlacement
     /// <param name="land">The spawn column, or null to leave the spawn alone.</param>
     /// <param name="provider">The world's terrain.</param>
     /// <param name="settings">The world's settings.</param>
-    /// <param name="water">The world's lakes and rivers, or null when it has none.</param>
+    /// <param name="water">The world's lakes, or null when it has none.</param>
     public void Record(TerrainDiffusionProvider.SpawnCandidate? land, TerrainDiffusionProvider provider,
         DiffusionWorldSettings settings, WorldWater water)
     {

@@ -41,8 +41,9 @@ public sealed partial class TerrainTileStore : IDisposable
     /// a tile goes through, how heights or climate are derived - and every world's stored tiles are
     /// emptied on the next load. Left alone, an update keeps them, so a world pregenerated on one
     /// version is still served after the mod is updated.
+    /// 4: elevation upsampled in the model's units with a cubic (<see cref="ElevationUpsampler"/>).
     /// </summary>
-    public const int TerrainVersion = 1;
+    public const int TerrainVersion = 4;
 
     /// <summary>Tiles written per transaction, at most.</summary>
     private const int WriteBatch = 16;

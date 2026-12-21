@@ -11,7 +11,8 @@
 | `climate [x z]`         | What the [climate API](other-mods.md#climate-api) returns, including the Köppen class. |
 | `column <x> <z>`        | What was generated in a column, next to what the model said. |
 | `tiles [clear]`         | The [tile database](servers.md#tile-database): file, tiles stored, size, reads and writes. `clear` empties it. |
-| `pregen <radius> [x z]` | Stores every tile within `radius` blocks of `x z` (spawn by default). See [Pregenerating](servers.md#pregenerating). |
+| `pregen [circle\|square] <radius> [x z]` | Stores every tile within `radius` blocks of `x z` (spawn by default). A bare radius is a circle. See [Pregenerating](servers.md#pregenerating). |
+| `pregen rect <north/south> <east/west> [x z]` | The same over a rectangle, with a radius for each axis. |
 | `pregen [stop]`         | Progress of the running pregeneration, or stops it after the current tile. |
 | `coast [x z]`           | The coarse model's nearest sea to `x z` (you, or spawn, by default), up to about 490 km away, and a land block on its shore. |
 | `map`                   | The debug map's address. |
@@ -33,7 +34,7 @@ world's terrain to the network. Drag to pan, scroll to zoom, hover for every lay
 
 | Group               | Layers |
 | ------------------- | ------ |
-| Coarse model input  | Requested elevation, temperature, precipitation, their seasonality and river basin conditioning |
+| Coarse model input  | Requested elevation, temperature, precipitation and their seasonality |
 | Coarse model output | Elevation, temperature, precipitation and their seasonality |
 | Full resolution     | Elevation, slope, temperature, precipitation, seasonality, Köppen class, diurnal range, rainfall byte, forest and shrub cover |
 | Vanilla             | Surface height as built, ocean map, forest map, shrub map |

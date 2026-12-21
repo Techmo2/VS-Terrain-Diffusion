@@ -4,4 +4,7 @@ dist/
 tools/
 *.user
 API_README.md
-docs/*
+docs/api/
+docs/example-relief.png
+scripts/
+.idea/

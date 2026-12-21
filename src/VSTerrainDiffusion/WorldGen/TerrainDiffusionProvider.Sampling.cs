@@ -104,48 +104,70 @@ public sealed partial class TerrainDiffusionProvider
             _ => null
         };
 
-        int y;
+        double groundY;
         if (tile == null)
         {
-            double root;
-            _scheduler.Enter();
-            try
-            {
-                root = CoarseElevationRoot(_pipeline, blockX, blockZ);
-            }
-            finally
-            {
-                _scheduler.Exit();
-            }
-            y = _settings.ElevationToBlockY((float)(Math.Sign(root) * root * root));
+            double root = CoarseElevationRoot(blockX, blockZ);
+            groundY = _settings.ElevationToBlockYExact((float)(Math.Sign(root) * root * root));
         }
         else
         {
-            y = tile.SurfaceY[tile.Index(blockX - tile.BlockX, blockZ - tile.BlockZ)];
+            groundY = ModelSurfaceY(tile, tile.Index(blockX - tile.BlockX, blockZ - tile.BlockZ));
         }
 
-        return BuiltSurfaceY(y, blockX, blockZ);
+        return BuiltSurfaceY(groundY, blockX, blockZ);
     }
 
     /// <summary>
-    /// The model's surface <paramref name="modelY"/> at a column, brought down into Rivers' valley
-    /// and channel as <see cref="GenDiffusionTerra"/> builds it: the ground the world actually has
-    /// there. The model surface itself outside a river valley, or without Rivers.
+    /// The model's ground at one of a tile's columns before it is cut to a whole block: the tile's
+    /// <see cref="TerrainTile.SurfaceY"/> is its floor. What <see cref="BuiltSurfaceY(double, int, int)"/>
+    /// takes, so that Rivers' valleys lower the ground before it is rounded, not after
+    /// (see <see cref="RiversCompat.ValleyHeight"/>).
     /// </summary>
-    public int BuiltSurfaceY(int modelY, int blockX, int blockZ) =>
+    /// <param name="tile">The tile.</param>
+    /// <param name="index">The column's index in the tile.</param>
+    public double ModelSurfaceY(TerrainTile tile, int index) =>
+        _settings.ElevationToBlockYExact(tile.ElevationMeters[index]);
+
+    /// <summary>
+    /// The model's ground <paramref name="modelY"/> at a column, brought down into Rivers' valley
+    /// and channel as <see cref="GenDiffusionTerra"/> builds it, as a whole block: the ground the world
+    /// actually has there. The model's surface block itself outside a river valley, or without Rivers.
+    /// </summary>
+    /// <param name="modelY">
+    /// The model's ground, blocks, before it is cut to a whole block (<see cref="ModelSurfaceY"/>,
+    /// <see cref="DiffusionWorldSettings.ElevationToBlockYExact"/>).
+    /// </param>
+    /// <param name="blockX">Column X.</param>
+    /// <param name="blockZ">Column Z.</param>
+    public int BuiltSurfaceY(double modelY, int blockX, int blockZ) =>
         BuiltSurfaceY(modelY, blockX, blockZ, RiversCompat.Installed ? RiversCompat.SampleAt(blockX, blockZ) : null);
 
     /// <summary>
-    /// <see cref="BuiltSurfaceY(int, int, int)"/> with Rivers' sample for the column already taken,
+    /// <see cref="BuiltSurfaceY(double, int, int)"/> at one of a tile's columns.
+    /// </summary>
+    /// <param name="tile">The tile.</param>
+    /// <param name="index">The column's index in the tile.</param>
+    /// <param name="blockX">Column X.</param>
+    /// <param name="blockZ">Column Z.</param>
+    public int BuiltSurfaceY(TerrainTile tile, int index, int blockX, int blockZ) =>
+        BuiltSurfaceY(ModelSurfaceY(tile, index), blockX, blockZ);
+
+    /// <summary>
+    /// <see cref="BuiltSurfaceY(double, int, int)"/> with Rivers' sample for the column already taken,
     /// or null where there is no river network.
     /// </summary>
-    public int BuiltSurfaceY(int modelY, int blockX, int blockZ, RiversCompat.Sample? sample)
+    /// <param name="modelY">The model's ground, blocks, before it is cut to a whole block.</param>
+    /// <param name="blockX">Column X.</param>
+    /// <param name="blockZ">Column Z.</param>
+    /// <param name="sample">Rivers' sample for the column, or null.</param>
+    public int BuiltSurfaceY(double modelY, int blockX, int blockZ, RiversCompat.Sample? sample)
     {
-        int y = modelY;
+        int y = (int)Math.Floor(modelY);
         int seaLevel = _settings.SeaLevel, mapSizeY = _settings.MapSizeY;
         if (RiversCompat.Installed && sample is { } river)
         {
-            y = Math.Clamp(RiversCompat.ValleyHeight(y, river, blockX, blockZ, seaLevel), 1, mapSizeY - 2);
+            y = Math.Clamp(RiversCompat.ValleyHeight(modelY, river, blockX, blockZ, seaLevel), 1, mapSizeY - 2);
             if (river.Distance <= 0.0) y = Math.Min(y, RiversCompat.ChannelFloorY(river, seaLevel, mapSizeY));
         }
         return Math.Clamp(y, 1, mapSizeY - 2);

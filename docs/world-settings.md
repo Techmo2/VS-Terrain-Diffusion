@@ -11,14 +11,13 @@ Every code below starts with `terraindiffusion`, which the tables leave out.
 | Code                   | Default | Effect |
 | ---------------------- | ------- | ------ |
 | `Enabled`              | on      | Off falls back to vanilla terrain. |
-| `Scale`                | 15 m    | Metres per block, horizontally and vertically. `1`–`6` = 30, 15, 10, 7.5, 6, 5 m. |
+| `Scale`                | 10 m    | Metres per block, horizontally and vertically. `1`–`6` = 30, 15, 10, 7.5, 6, 5 m. |
 | `VerticalExaggeration` | 1x      | Multiplies terrain height. |
 | `SeaLevel`             | 128     | Fixes the sea at Y 128, so a taller world adds height above it. `vanilla` puts it at 43% of world height. |
 | `CoarsePooling`        | off     | `2` or `4` packs that many times the landscape into the same distance. |
 | `CoarsePoolMode`       | average | `extreme` keeps each cell's highest peak and deepest valley. |
 | `DetailRedraw`         | 35      | Hundredths of the detail model's first pass that is redrawn. |
 | `HeightNoise`          | 0       | Random height per ~8 km cell, in hundredths of √m (200 ≈ ±100 m at 600 m). |
-| `RiverValleyDepth`     | 20%     | How far land is lowered along the Rivers mod's rivers. |
 
 ## Climate
 
@@ -34,17 +33,17 @@ Every code below starts with `terraindiffusion`, which the tables leave out.
 
 ## Water
 
-See [Lakes and rivers](how-it-works.md#lakes-and-rivers).
+See [Lakes](how-it-works.md#lakes).
 
 | Code                     | Default | Effect |
 | ------------------------ | ------- | ------ |
-| `WaterFill`              | on      | Lakes and rivers. |
-| `RiverMode`              | trunk   | How much of a box must drain through a column for a valley stream: `creek` 1.5 km², `river` 3, `trunk` 6. `off` leaves lakes only. |
-| `RiverWidth`             | x2      | Multiplies width and depth. At x1 a river is its real width and depth in blocks. |
+| `WaterFill`              | on      | Lakes. |
+| `WaterReach`             | 3       | Boxes out a box's lakes read: 1 (5 boxes), 2 (13), 3 (25). A lake reaching across box edges is seen whole only within this reach. Each step is slower. |
 
-`RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, the `Meander…` settings and `WaterThreads`
-belong to earlier water versions. They are still read and kept with the world, but water version 7 does not
-use them.
+Rivers come from other mods ([Other mods](other-mods.md)). Worlds made while this mod drew rivers of its
+own still carry their settings (`RiverMode`, `RiverWidth`, `BasinLakeDepth`, `BasinCanyonDepth`, and the
+older `RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, `Meander…` and `WaterThreads`); they
+are kept with the world and read by nothing.
 
 A world made with another water version gets a warning when it loads: its new chunks no longer
 match the water already built, so the explored edge shows a seam.
@@ -55,8 +54,8 @@ Inference settings (device, precision, GPU limit) are in the same tab. See
 ### Land and sea
 
 The model is conditioned on the world's ocean map (vanilla's or a mod's, such as Continental World),
-so a 50% world gets about 50% land. The coast follows the map to about one map cell (512
-blocks at 15 m). Islands and lakes smaller than a cell may be lost.
+so a 50% world gets about 50% land. The coast follows the map to about one map cell (768
+blocks at 10 m). Islands and lakes smaller than a cell may be lost.
 
 `worldGen.oceanMap: "output"` reverses this. The model invents the continents and the ocean map is
 rewritten to match.

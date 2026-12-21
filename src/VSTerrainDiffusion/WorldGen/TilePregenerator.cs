@@ -10,12 +10,12 @@ using static VSTerrainDiffusion.Core.IntMath;
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// Fills a world's tile database ahead of play: every terrain tile within a radius of a point,
-/// nearest first, with no chunks generated. A server can then be handed the world and its database
+/// Fills a world's tile database ahead of play: every terrain tile over an area (a circle, square or
+/// rectangle, <see cref="PregenArea"/>), nearest first, with no chunks generated. A server can then be handed the world and its database
 /// and serve that ground - chunks, Algernon's Terrain Sampler in <c>stored</c> mode, translocators
 /// with <c>TranslocatorStoredTerrainOnly</c> - without running the model.
 ///
-/// Then the coarse model's windows, over a much wider disc (<see cref="CoarseRadiusBlocks"/>): they
+/// Then the coarse model's windows, over a much wider copy of the same shape (<see cref="CoarseArea"/>): they
 /// are cheap, and with them stored a <c>stored</c> sampler query beyond the tiles, or Rivers' coarse
 /// sea test, does not run the model either.
 ///
@@ -67,21 +67,15 @@ public sealed class TilePregenerator : IDisposable
     /// <summary>Why the job failed, or null.</summary>
     private volatile string _failure;
 
-    /// <summary>Block X the job centres on.</summary>
-    public int CentreX { get; }
-
-    /// <summary>Block Z the job centres on.</summary>
-    public int CentreZ { get; }
-
-    /// <summary>Radius, in blocks, of the disc whose chunks the tiles cover.</summary>
-    public int RadiusBlocks { get; }
+    /// <summary>The area whose chunks the tiles cover.</summary>
+    public PregenArea Area { get; }
 
     /// <summary>
-    /// How far coarse windows are pregenerated: four times the tile radius, and at least 16 km past
-    /// it, up to 400 km. A 32 km window took about 2 s on a laptop RTX 3060 with TensorRT RTX, and
-    /// with Rivers there are two pipelines' worth.
+    /// Where coarse windows are pregenerated: the same shape, each radius four times the tile
+    /// area's and at least 16 km past it, up to 400 km. A 32 km window took about 2 s on a laptop
+    /// RTX 3060 with TensorRT RTX, and with Rivers there are two pipelines' worth.
     /// </summary>
-    public int CoarseRadiusBlocks { get; }
+    public PregenArea CoarseArea { get; }
 
     /// <summary>Tiles the job covers.</summary>
     public int TileCount => _tiles.Length;
@@ -111,83 +105,101 @@ public sealed class TilePregenerator : IDisposable
     /// <summary>Plans a job; nothing runs until <see cref="Start"/>.</summary>
     /// <param name="provider">The world's terrain, which stores what it generates.</param>
     /// <param name="logger">The server log.</param>
-    /// <param name="centreX">Block X to centre on.</param>
-    /// <param name="centreZ">Block Z to centre on.</param>
-    /// <param name="radiusBlocks">Radius of the disc whose chunks the tiles cover.</param>
+    /// <param name="area">The area whose chunks the tiles cover.</param>
     /// <param name="regionSize">The world's map region size in blocks, 512 in Vintage Story.</param>
-    public TilePregenerator(TerrainDiffusionProvider provider, ILogger logger, int centreX, int centreZ, int radiusBlocks,
-                            int regionSize)
+    /// <param name="water">The world's lakes, whose reads are stored too, or null.</param>
+    public TilePregenerator(TerrainDiffusionProvider provider, ILogger logger, PregenArea area, int regionSize,
+                            WorldWater water)
     {
         _provider = provider;
         _logger = logger;
-        CentreX = centreX;
-        CentreZ = centreZ;
-        RadiusBlocks = radiusBlocks;
-        _tiles = TilesFor(provider.TileSize, regionSize, centreX, centreZ, radiusBlocks);
-        CoarseRadiusBlocks = (int)Math.Min(400_000L, Math.Max(4L * radiusBlocks, radiusBlocks + 16_384L));
-        _coarse = CoarsePoints(provider.CoarseCellBlocks, centreX, centreZ, CoarseRadiusBlocks);
+        Area = area;
+        _tiles = TilesFor(provider.TileSize, regionSize, area, water);
+        CoarseArea = area.Scaled(CoarseRadius);
+        _coarse = CoarsePoints(provider.CoarseCellBlocks, CoarseArea);
         _thread = new Thread(Run) { IsBackground = true, Name = "TerrainDiffusion pregeneration" };
     }
 
     /// <summary>
-    /// Every tile that finishing a chunk within the radius can read (<see cref="TerrainFootprint"/>):
-    /// the map regions within reach of it, neighbouring columns included, and their margins. So the
-    /// stored area reaches 800 to 1,300 blocks past the radius. Nearest first, so that a job
-    /// stopped part way leaves a solid disc rather than scattered tiles - and consecutive tiles share
-    /// the pipeline's cached windows.
+    /// The coarse radius for one tile radius: four times it, and at least 16 km past it, up to 400 km.
     /// </summary>
-    private static (int X, int Z)[] TilesFor(int tileSize, int regionSize, int centreX, int centreZ, int radius)
+    private static int CoarseRadius(int radius) => (int)Math.Min(400_000L, Math.Max(4L * radius, radius + 16_384L));
+
+    /// <summary>
+    /// Every tile that finishing a chunk within the area can read (<see cref="TerrainFootprint"/>):
+    /// the map regions within reach of it, neighbouring columns included, and their margins - 800 to
+    /// 1,300 blocks past the edge. With lakes, also every tile their solver reads for those
+    /// columns (<see cref="WorldWater.TerrainReadForArea"/>), about 1,800 blocks past the edge at
+    /// water reach 3. Nearest first in the area's own terms
+    /// (<see cref="PregenArea.Rank"/>), so that a job stopped part way leaves a solid, smaller copy of
+    /// the shape rather than scattered tiles - and consecutive tiles share the pipeline's cached windows.
+    /// </summary>
+    private static (int X, int Z)[] TilesFor(int tileSize, int regionSize, PregenArea area, WorldWater water)
     {
-        int reach = radius + TerrainFootprint.NeighbourReachBlocks;
-        long reachSquared = (long)reach * reach;
+        int margin = TerrainFootprint.NeighbourReachBlocks;
+        int reachX = area.RadiusX + margin, reachZ = area.RadiusZ + margin;
+        int centreX = area.CentreX, centreZ = area.CentreZ;
         var keys = new HashSet<(int X, int Z)>();
 
-        for (int rz = FloorDiv(centreZ - reach, regionSize); rz <= FloorDiv(centreZ + reach, regionSize); rz++)
-        for (int rx = FloorDiv(centreX - reach, regionSize); rx <= FloorDiv(centreX + reach, regionSize); rx++)
+        for (int rz = FloorDiv(centreZ - reachZ, regionSize); rz <= FloorDiv(centreZ + reachZ, regionSize); rz++)
+        for (int rx = FloorDiv(centreX - reachX, regionSize); rx <= FloorDiv(centreX + reachX, regionSize); rx++)
         {
-            long nearX = Math.Clamp(centreX, rx * regionSize, (rx + 1) * regionSize - 1) - (long)centreX;
-            long nearZ = Math.Clamp(centreZ, rz * regionSize, (rz + 1) * regionSize - 1) - (long)centreZ;
-            if (nearX * nearX + nearZ * nearZ > reachSquared) continue;
+            if (!area.Reaches((long)rx * regionSize, (long)rz * regionSize,
+                    (rx + 1L) * regionSize - 1, (rz + 1L) * regionSize - 1, margin)) continue;
 
             TerrainFootprint.Regions(rx * regionSize, rz * regionSize, (rx + 1) * regionSize, (rz + 1) * regionSize,
                 regionSize, out int fromX, out int fromZ, out int toX, out int toZ);
-            for (int z = FloorDiv(fromZ, tileSize); z <= FloorDiv(toZ - 1, tileSize); z++)
-            for (int x = FloorDiv(fromX, tileSize); x <= FloorDiv(toX - 1, tileSize); x++)
-                keys.Add((x, z));
+            AddTiles(keys, tileSize, new BlockRect(fromX, fromZ, toX, toZ));
         }
 
-        var tiles = new List<(int X, int Z, long Distance)>(keys.Count);
+        if (water != null)
+        {
+            // The water is solved for every column given terrain: those within the neighbour reach.
+            var bounds = new BlockRect(centreX - reachX, centreZ - reachZ, centreX + reachX + 1, centreZ + reachZ + 1);
+            foreach (BlockRect read in water.TerrainReadForArea(bounds,
+                         box => area.Reaches(box.MinX, box.MinZ, box.MaxX - 1, box.MaxZ - 1, margin)))
+                AddTiles(keys, tileSize, read);
+        }
+
+        var tiles = new List<(int X, int Z, double Rank)>(keys.Count);
         foreach ((int x, int z) in keys)
         {
             long midX = x * (long)tileSize + tileSize / 2 - centreX;
             long midZ = z * (long)tileSize + tileSize / 2 - centreZ;
-            tiles.Add((x, z, midX * midX + midZ * midZ));
+            tiles.Add((x, z, area.Rank(midX, midZ)));
         }
 
-        tiles.Sort((a, b) => a.Distance != b.Distance ? a.Distance.CompareTo(b.Distance)
+        tiles.Sort((a, b) => a.Rank != b.Rank ? a.Rank.CompareTo(b.Rank)
             : a.Z != b.Z ? a.Z.CompareTo(b.Z) : a.X.CompareTo(b.X));
         return tiles.ConvertAll(t => (t.X, t.Z)).ToArray();
     }
 
+    /// <summary>Adds the tiles overlapping a block rectangle.</summary>
+    private static void AddTiles(HashSet<(int X, int Z)> keys, int tileSize, BlockRect rect)
+    {
+        for (int z = FloorDiv(rect.MinZ, tileSize); z <= FloorDiv(rect.MaxZ - 1, tileSize); z++)
+        for (int x = FloorDiv(rect.MinX, tileSize); x <= FloorDiv(rect.MaxX - 1, tileSize); x++)
+            keys.Add((x, z));
+    }
+
     /// <summary>
-    /// Points close enough together that every coarse window over the disc is touched: a window is
-    /// 64 cells wide on a stride of 48, so one point every 16 cells puts several in each.
+    /// Points close enough together that every coarse window over the area is touched: a window is
+    /// 64 cells wide on a stride of 48, so one point every 16 cells puts several in each. One spacing
+    /// past the edge, so the windows straddling it are touched too. Nearest first, as the tiles are.
     /// </summary>
-    private static (int X, int Z)[] CoarsePoints(int cellBlocks, int centreX, int centreZ, int radius)
+    private static (int X, int Z)[] CoarsePoints(int cellBlocks, PregenArea area)
     {
         int spacing = 16 * cellBlocks;
-        int steps = radius / spacing + 1;
-        long reach = radius + (long)spacing;
-        var points = new List<(int X, int Z, long Distance)>();
-        for (int b = -steps; b <= steps; b++)
-        for (int a = -steps; a <= steps; a++)
+        int stepsX = area.RadiusX / spacing + 1, stepsZ = area.RadiusZ / spacing + 1;
+        var points = new List<(int X, int Z, double Rank)>();
+        for (int b = -stepsZ; b <= stepsZ; b++)
+        for (int a = -stepsX; a <= stepsX; a++)
         {
             long dx = (long)a * spacing, dz = (long)b * spacing;
-            long distance = dx * dx + dz * dz;
-            if (distance > reach * reach) continue;
-            points.Add(((int)(centreX + dx), (int)(centreZ + dz), distance));
+            if (!area.Contains(dx, dz, spacing)) continue;
+            points.Add(((int)(area.CentreX + dx), (int)(area.CentreZ + dz), area.Rank(dx, dz)));
         }
-        points.Sort((p, q) => p.Distance.CompareTo(q.Distance));
+        points.Sort((p, q) => p.Rank.CompareTo(q.Rank));
         return points.ConvertAll(p => (p.X, p.Z)).ToArray();
     }
 
@@ -206,8 +218,8 @@ public sealed class TilePregenerator : IDisposable
     private void Run()
     {
         _logger.Notification(
-            "[{0}] Pregen started: {1} tiles within {2} blocks of ({3}, {4}), then coarse areas out to {5} blocks.",
-            DiffusionPaths.ModId, Count(_tiles.Length), Count(RadiusBlocks), CentreX, CentreZ, Count(CoarseRadiusBlocks));
+            "[{0}] Pregen started: {1} tiles over {2}, then coarse areas out to {3} blocks.",
+            DiffusionPaths.ModId, Count(_tiles.Length), Area.Describe(), Count(CoarseArea.MaxRadius));
 
         using var progress = new Timer(_ => RaiseProgress(), null, ProgressInterval, ProgressInterval);
         try

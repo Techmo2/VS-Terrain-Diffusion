@@ -7,6 +7,8 @@ namespace VSTerrainDiffusion.Tensors;
 /// A lazy, sliding-window "infinite" tensor backed by a <see cref="MemoryTileStore"/>.
 /// Each computed window output is stored in an LRU cache keyed by window index; overlapping
 /// windows are summed to produce the final slice. Create instances through the store only.
+/// Thread safe exactly when its store is: every read holds the store's lock, if it has one, and a
+/// dependency in another store is read under that store's lock instead.
 /// </summary>
 public sealed class InfiniteTensor
 {
@@ -75,22 +77,28 @@ public sealed class InfiniteTensor
     /// <summary>Retrieves a contiguous slice; <paramref name="start"/> inclusive, <paramref name="end"/> exclusive.</summary>
     public FloatTensor GetSlice(int[] start, int[] end)
     {
-        _store.BeginRead(_id);
+        using MemoryTileStore.Access access = _store.Enter();
+        int n = _shape.Length;
+        int[][] pixelRange = BuildRange(start, end);
+        int[] lo = _outputWindow.GetLowestIntersection(pixelRange);
+        int[] hi = _outputWindow.GetHighestIntersection(pixelRange);
+        var windows = new List<int[]>();
+        IterateWindows(lo, hi, windows.Add);
+
+        _store.BeginRead(_id, windows);
         try
         {
-            int n = _shape.Length;
-            int[][] pixelRange = BuildRange(start, end);
-
             EnsureComputed(pixelRange);
 
             var outShape = new int[n];
             for (int d = 0; d < n; d++) outShape[d] = end[d] - start[d];
             var output = new FloatTensor(outShape);
 
-            int[] lo = _outputWindow.GetLowestIntersection(pixelRange);
-            int[] hi = _outputWindow.GetHighestIntersection(pixelRange);
+            foreach (int[] windowIndex in windows) CopyWindow(windowIndex);
+            return output;
 
-            IterateWindows(lo, hi, windowIndex =>
+            // Adds the part of one window that overlaps the slice.
+            void CopyWindow(int[] windowIndex)
             {
                 FloatTensor cached = _store.GetCachedWindow(_id, windowIndex);
                 if (cached == null) return;
@@ -115,13 +123,11 @@ public sealed class InfiniteTensor
                 }
 
                 output.AddFrom(cached, dstRegion, srcRegion);
-            });
-
-            return output;
+            }
         }
         finally
         {
-            _store.EndRead(_id);
+            _store.EndRead(_id, windows);
         }
     }
 
@@ -137,6 +143,8 @@ public sealed class InfiniteTensor
     /// </summary>
     private void EnsureComputedRanges(IReadOnlyList<int[][]> pixelRanges)
     {
+        // Entered from a dependent tensor too, which may live in another store.
+        using MemoryTileStore.Access access = _store.Enter();
         var pendingSet = new HashSet<string>();
         var pending = new List<int[]>();
 
@@ -163,6 +171,49 @@ public sealed class InfiniteTensor
 
         if (_batchSize > 0 && _batchFunction != null) ComputeBatched(pending);
         else foreach (int[] windowIndex in pending) ComputeSingle(windowIndex);
+    }
+
+    /// <summary>
+    /// Finds, without computing anything, the windows a read of <paramref name="pixelRanges"/> would compute
+    /// in the tensors <paramref name="watched"/> names: the same walk as <see cref="EnsureComputedRanges"/>,
+    /// through the windows not cached and the dependency slices they read, reporting instead of computing.
+    /// For work that must be ready before a read starts, found while the read can still be put off.
+    ///
+    /// <para>Dependencies in another store are not followed: they have locks of their own, which this must
+    /// not wait on, and nothing watched lives there. The answer holds until this store's caches next change,
+    /// so the caller holds whatever serialises it (the inference scheduler for the terrain's stages).</para>
+    /// </summary>
+    /// <param name="pixelRanges">The reads, each per dimension [start, end).</param>
+    /// <param name="watched">The ids of the tensors whose windows are wanted.</param>
+    /// <param name="found">Called once per window to be computed in a watched tensor, with its id.</param>
+    internal void CollectUncomputed(IReadOnlyList<int[][]> pixelRanges, IReadOnlySet<string> watched,
+                                    Action<string, int[]> found)
+    {
+        using MemoryTileStore.Access access = _store.Enter();
+        var pendingSet = new HashSet<string>();
+        var pending = new List<int[]>();
+
+        foreach (int[][] range in pixelRanges)
+        {
+            int[] lo = _outputWindow.GetLowestIntersection(range);
+            int[] hi = _outputWindow.GetHighestIntersection(range);
+            IterateWindows(lo, hi, wi =>
+            {
+                if (_store.IsWindowCached(_id, wi)) return;
+                if (pendingSet.Add(string.Join(",", wi))) pending.Add(wi);
+            });
+        }
+
+        if (pending.Count == 0) return;
+        if (watched.Contains(_id)) foreach (int[] windowIndex in pending) found(_id, windowIndex);
+
+        for (int i = 0; i < _deps.Length; i++)
+        {
+            if (_deps[i]._store != _store) continue;
+            var depRanges = new List<int[][]>(pending.Count);
+            foreach (int[] wi in pending) depRanges.Add(_depWindows[i].GetBounds(wi));
+            _deps[i].CollectUncomputed(depRanges, watched, found);
+        }
     }
 
     /// <summary>Computes one window from its dependencies' slices and caches it.</summary>

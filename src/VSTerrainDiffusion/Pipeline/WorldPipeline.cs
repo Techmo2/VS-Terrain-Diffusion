@@ -12,7 +12,16 @@ namespace VSTerrainDiffusion.Pipeline;
 /// Three stages feed each other through <see cref="InfiniteTensor"/> caches:
 /// a coarse map (20-step DPM-Solver++), a latent map (2 flow-matching steps) and a decoder
 /// (1 flow-matching step). All pixel coordinates are in native model resolution
-/// (<see cref="WorldPipelineModelConfig.NativeResolution"/> metres per pixel).
+/// (<see cref="WorldPipelineModelConfig.NativeResolution"/> metres per pixel). With river control,
+/// the rivers other mods draw steer the latent steps (WorldPipeline.Rivers.cs).
+///
+/// <para><b>Threads.</b> The latent and decoder stages are not thread safe: their caller keeps them to
+/// one thread at a time (the provider's inference scheduler). The coarse stage is: its map lives in a
+/// cache of its own with a lock of its own (<see cref="_coarseStore"/>), so <see cref="GetCoarseSlice"/>
+/// may be called from any thread, while a tile is being generated on another. Nothing on the coarse
+/// stage's path waits on anything but the coarse model, so the lock can never close a cycle: a tile
+/// holding the scheduler takes it only for its coarse inputs, and other mods' threads that a tile waits
+/// on (Rivers building a region, Watersheds' workers) take it without the scheduler.</para>
 /// </summary>
 public sealed partial class WorldPipeline
 {
@@ -105,8 +114,15 @@ public sealed partial class WorldPipeline
     /// <summary>The decoder.</summary>
     private readonly IModelRunner _decoderModel;
 
-    /// <summary>The cache every stage's windows are kept in.</summary>
+    /// <summary>The cache the latent and decoder stages' windows are kept in; one thread at a time.</summary>
     private readonly MemoryTileStore _tileStore;
+
+    /// <summary>
+    /// The cache the coarse map's windows are kept in, thread safe (see the class remarks). Its lock is
+    /// held while a coarse window is computed, so it also keeps the coarse model and the synthetic map to
+    /// one thread at a time.
+    /// </summary>
+    private readonly MemoryTileStore _coarseStore;
 
     /// <summary>Latent windows per base-model call.</summary>
     private readonly int _latentBatchSize;
@@ -148,12 +164,6 @@ public sealed partial class WorldPipeline
     /// <summary>Where the sea goes, or null to let the model decide.</summary>
     private readonly ILandmaskSource _landmask;
 
-    /// <summary>River basins to carve into the coarse conditioning, or null.</summary>
-    private readonly IRiverBasinSource _riverBasins;
-
-    /// <summary>How deep the basins are carved, metres.</summary>
-    private readonly float _riverBasinDepth;
-
     /// <summary>How hard the land mask binds; zero without one.</summary>
     private readonly float _landmaskStrength;
 
@@ -188,8 +198,6 @@ public sealed partial class WorldPipeline
     /// polar distance says they should. Null leaves the climate unrooted, which is the reference
     /// implementation's behaviour.
     /// </param>
-    /// <param name="riverBasins">Lowers the land where a river network runs, or null for none.</param>
-    /// <param name="riverBasinDepth">How far a fully-river cell is pulled towards sea level, 0 to 1.</param>
     /// <param name="pooling">Coarse pooling; none by default.</param>
     /// <param name="baseRenoiseSigma">How much of the base model's first draw its second step redraws, as a noise level.</param>
     /// <param name="coarseHeightNoise">Noise added to the coarse elevation before the base model, signed square-root metres; 0 is off.</param>
@@ -198,7 +206,6 @@ public sealed partial class WorldPipeline
     /// <param name="coastFill">Whether sea cells take their climate from nearby land; see <see cref="CoastFill"/>.</param>
     public WorldPipeline(ulong seed, PipelineModels models, ILandmaskSource landmask = null,
                          ClimateShift climate = default, ILatitudeSource latitude = null,
-                         IRiverBasinSource riverBasins = null, float riverBasinDepth = 0f,
                          CoarsePooling pooling = default, float baseRenoiseSigma = 0.35f,
                          float coarseHeightNoise = 0f, float altitudeCooling = 1f,
                          IReadOnlyList<CoarseConditioningSite> conditioningSites = null, bool coastFill = false)
@@ -206,8 +213,6 @@ public sealed partial class WorldPipeline
         _coastFill = coastFill;
         _sites = conditioningSites;
         _pooling = pooling.Factor >= 1 ? pooling : CoarsePooling.None;
-        _riverBasins = riverBasins;
-        _riverBasinDepth = riverBasinDepth;
 
         _seed = seed;
         _config = WorldPipelineModelConfig.Instance;
@@ -275,17 +280,20 @@ public sealed partial class WorldPipeline
         _coarseModel = models.Coarse;
         _baseModel = models.Base;
         _decoderModel = models.Decoder;
+        _riverStrength = InferenceSettings.Current.RiverControlStrength;
+        // Only loaded when the world's base model carves rivers (BaseModelSpec.RiversFp16).
+        _controlledModel = models.Controlled;
 
         _syntheticMapFactory = new SyntheticMapFactory(seed, _landmask, _landmaskStrength, _climate, _latitude,
-                                                      _riverBasins, _riverBasinDepth,
                                                       SiteBasins);
         long cacheLimitBytes = Math.Max(32L, DiffusionConfig.Instance.TileCacheMegabytes) * 1024 * 1024;
         _tileStore = new MemoryTileStore(cacheLimitBytes);
+        _coarseStore = new MemoryTileStore(CoarseCacheBytes, threadSafe: true);
         _latentBatchSize = ResolveLatentBatchSize();
 
         _coarse = BuildCoarseStage();
         _latents = BuildLatentStage();
-        _residual = BuildDecoderStage();
+        _residual = BuildDecoderStage(_latents, "init_residual_map");
     }
 
     /// <summary>
@@ -310,10 +318,10 @@ public sealed partial class WorldPipeline
     public float NativeResolution => _config.NativeResolution;
 
     /// <summary>Windows computed by every stage so far.</summary>
-    public long TotalComputedWindowCount => _tileStore.TotalComputedWindowCount;
+    public long TotalComputedWindowCount => _tileStore.TotalComputedWindowCount + _coarseStore.TotalComputedWindowCount;
 
-    /// <summary>Bytes of windows held in the cache.</summary>
-    public long CachedBytes => _tileStore.CachedBytes;
+    /// <summary>Bytes of windows held in the caches.</summary>
+    public long CachedBytes => _tileStore.CachedBytes + _coarseStore.CachedBytes;
 
     /// <summary>Latent windows per base-model call.</summary>
     public int LatentBatchSize => _latentBatchSize;
@@ -322,24 +330,38 @@ public sealed partial class WorldPipeline
     public string ModelTimingSummary =>
         $"coarse [{_coarseModel.Backend}] {_coarseModel.RunCount} calls/{_coarseModel.RunItems} items/{_coarseModel.RunMilliseconds} ms, " +
         $"base [{_baseModel.Backend}] {_baseModel.RunCount} calls/{_baseModel.RunItems} items/{_baseModel.RunMilliseconds} ms, " +
-        $"decoder [{_decoderModel.Backend}] {_decoderModel.RunCount} calls/{_decoderModel.RunItems} items/{_decoderModel.RunMilliseconds} ms";
+        $"decoder [{_decoderModel.Backend}] {_decoderModel.RunCount} calls/{_decoderModel.RunItems} items/{_decoderModel.RunMilliseconds} ms" +
+        RiverTimingSummary;
 
-    /// <summary>Time spent in the three models so far.</summary>
+    /// <summary>Time spent in the models so far.</summary>
     public long TotalModelInferenceMilliseconds =>
-        _coarseModel.RunMilliseconds + _baseModel.RunMilliseconds + _decoderModel.RunMilliseconds;
+        _coarseModel.RunMilliseconds + _baseModel.RunMilliseconds + _decoderModel.RunMilliseconds +
+        (_controlledModel?.RunMilliseconds ?? 0);
 
-    /// <summary>Drops every cached window, for when the world closes.</summary>
-    public void ClearCaches() => _tileStore.ClearAllCaches();
+    /// <summary>Drops every cached window, and the river drawings, for when the world closes.</summary>
+    public void ClearCaches()
+    {
+        _tileStore.ClearAllCaches();
+        _coarseStore.ClearAllCaches();
+        ResetRivers();
+    }
 
-    /// <summary>Switches to a different world seed and drops every cached window.</summary>
+    /// <summary>
+    /// Switches to a different world seed and drops every cached window. The caller holds the latent and
+    /// decoder stages (as for any tile); the coarse stage's lock is taken here.
+    /// </summary>
     public void SetSeed(ulong newSeed)
     {
         if (newSeed == _seed) return;
-        _seed = newSeed;
-        _syntheticMapFactory = new SyntheticMapFactory(newSeed, _landmask, _landmaskStrength, _climate, _latitude,
-                                                      _riverBasins, _riverBasinDepth,
-                                                      SiteBasins);
+        using (_coarseStore.Enter())
+        {
+            _seed = newSeed;
+            _syntheticMapFactory = new SyntheticMapFactory(newSeed, _landmask, _landmaskStrength, _climate, _latitude,
+                                                          SiteBasins);
+            _coarseStore.ClearAllCaches();
+        }
         _tileStore.ClearAllCaches();
+        ResetRivers();
     }
 
     /// <summary>

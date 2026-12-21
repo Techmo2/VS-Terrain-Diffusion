@@ -23,14 +23,15 @@ the log says so. The setting itself is never changed.
 ## Inference settings
 
 These are world settings in the Terrain Diffusion tab. Each code starts with `terraindiffusion`.
-Keep the device and both precisions fixed once a world is explored. Changing them makes new terrain
-differ by a few metres from existing chunks.
+Keep the device, the base model and the decoder precision fixed once a world is explored. Changing
+the device or a precision makes new terrain differ by a few metres from existing chunks; switching
+between the original and rivers base models changes it entirely.
 
 | Code                    | Default | Effect |
 | ----------------------- | ------- | ------ |
 | `InferenceDevice`       | auto    | See [Devices](#devices). |
-| `BasePrecision`         | fp32    | `fp16` (GPU only) is the biggest speed-up. New terrain differs by ~4 m on average. |
-| `DecoderPrecision`      | fp32    | `fp16` for GPUs, `int8` for CPU and OpenVINO. |
+| `BaseModel`             | riveraware-fp16 | `riveraware-fp16` reads the rivers other mods draw at the base's own speed ([River inputs](river-inputs.md)); with no river mod it draws what `original-fp16` does. `rivers-fp16` carves valleys for the rivers other mods draw ([River inputs](river-inputs.md)), about 40 % slower. `original-fp32` is the released model; `original-fp16` (GPU only) is the biggest speed-up, its terrain differing by ~4 m on average. FP16 models need a GPU. |
+| `DecoderPrecision`      | fp16    | `fp16` needs a GPU; `fp32` is full precision (worlds made before fp16 was the default keep it); `int8` for CPU and OpenVINO. |
 | `GpuUtilizationPercent` | 100     | Share of time generation may keep the GPU busy. See [Stutter](#stutter). |
 | `CpuThreads`            | auto    | Threads for CPU inference. Auto is one per physical core. |
 | `OffloadModels`         | off     | Keeps one model on the GPU at a time, saving ~1 GB of VRAM at about 3x the tile time. |
@@ -44,10 +45,12 @@ Only the selected models are downloaded, into `TerrainDiffusionModels/`.
 | Setting                  | File                          |
 | ------------------------ | ----------------------------- |
 | `DecoderPrecision: int8` | `decoder_model.int8.onnx`     |
-| `DecoderPrecision: fp16` | `decoder_model.fp16.256.onnx` |
-| `BasePrecision: fp16`    | `base_model.fp16.onnx`        |
+| `DecoderPrecision: fp16` | `decoder_model.fp16.fusable.256.onnx` (copied by hand for now) |
+| `BaseModel: original-fp32` | `base_model.onnx`           |
+| `BaseModel: original-fp16` | `base_model.fp16.fusable.onnx` (copied by hand for now) |
+| `BaseModel: rivers-fp16` | `base_model.rivers.fp16.onnx` (copied by hand for now) |
 
-Recipes for these are in `scripts/`.
+Recipes for these are in `scripts/`. The two FP16 files are the v1 releases rewritten by terrain-diffusion's `onnx/fusable.py` (same maths, fusable by TensorRT: the decoder runs ~8 % faster); the release workflows still build v1.
 
 ## Memory
 

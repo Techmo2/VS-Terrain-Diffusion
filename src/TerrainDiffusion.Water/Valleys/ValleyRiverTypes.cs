@@ -28,6 +28,26 @@ public interface ICoarseOrder
     /// <returns>The discharge.</returns>
     double Discharge(BoxCoord box);
 
+    /// <summary>
+    /// The surface of the lake a box lies in, metres: where the coarse flood has to fill a closed basin to get out
+    /// of it, the basin holds a lake, filled no higher than a set depth above
+    /// its floor (the rest of the way out is cut: <see cref="CanyonLevel"/>). NaN for a box in no basin. Fine ground of the
+    /// box below it is lake.
+    /// </summary>
+    /// <param name="box">The box.</param>
+    /// <returns>The lake's surface, or NaN.</returns>
+    float LakeLevel(BoxCoord box) => float.NaN;
+
+    /// <summary>
+    /// The highest a box's trunk may stand, metres: the lowest lake surface (<see cref="LakeLevel"/>) of any
+    /// basin its trunk drains, the box's own included. A river cannot climb out of a lake, so on the way down from
+    /// one the ground is cut to this level wherever it stands higher. Positive infinity where no basin drains
+    /// through the box.
+    /// </summary>
+    /// <param name="box">The box.</param>
+    /// <returns>The level, or positive infinity.</returns>
+    float CanyonLevel(BoxCoord box) => float.PositiveInfinity;
+
     /// <summary>Whether one box was flooded before another: it lies nearer the sea along the drainage.</summary>
     /// <param name="box">The box asked about.</param>
     /// <param name="than">The box it is compared with (a neighbour).</param>
@@ -58,6 +78,16 @@ public sealed record ValleyRiverSettings
     /// <summary>The scale of that wandering, fine cells.</summary>
     public int WanderCells { get; init; } = 12;
 
+    /// <summary>How much more a trunk's way pays for running along a box's side, on top of the wandering: the
+    /// roughness at the side is (1 + this) times as high, falling off to none <see cref="EdgeShyCells"/> in. A way
+    /// that crosses a ridge along a side cuts next to ground the neighbour beyond does not know is cut (it
+    /// cannot see that passage), so the cut would end at the seam in a cliff.</summary>
+    public float EdgeShyness { get; init; } = 2f;
+
+    /// <summary>How far in from a box's side its trunks' ways pay for running along it, fine cells
+    /// (<see cref="EdgeShyness"/>).</summary>
+    public int EdgeShyCells { get; init; } = 16;
+
     /// <summary>Seeds the wandering.</summary>
     public ulong Seed { get; init; }
 
@@ -72,7 +102,8 @@ public sealed record ValleyRiverSettings
     /// <summary>
     /// How many boxes out a solve reads. 1: the box and its four neighbours (5 boxes); every box's trunk exit is
     /// then the one its own terrain picks. 2: their neighbours as well (13 boxes); each box then chooses its
-    /// trunk exit with its neighbours in view.
+    /// trunk exit with its neighbours in view. 3: one ring more (25 boxes); trunks then cross the lakes on the seams
+    /// along their way instead of cutting through them.
     /// </summary>
     public int Reach { get; init; } = 1;
 
@@ -106,9 +137,12 @@ public sealed class TrunkPlan
     /// <see cref="Down"/> leads to the exit from, and the sea.</summary>
     public required bool[] Joins { get; init; }
 
-    /// <summary>D8 code of the way of least effort from each cell to the nearest of <see cref="Joins"/>; null
-    /// where there is nothing to join.</summary>
-    public sbyte[]? Route { get; init; }
+    /// <summary>Whether a trunk that enters has anything to join (<see cref="Joins"/> is not empty).</summary>
+    public bool CanJoin { get; init; }
+
+    /// <summary>Per side a trunk enters by, the D8 code of the way of least effort from each cell to the nearest
+    /// of <see cref="Joins"/>, once worked out (<see cref="ValleyRivers"/> fills it as it is asked for).</summary>
+    internal sbyte[]?[] Routes { get; } = new sbyte[]?[BoxSide.Count];
 
     /// <summary>The cells of the box's own trunk: its main stem, and a forced way out.</summary>
     public int[] Stem { get; init; } = System.Array.Empty<int>();
@@ -185,9 +219,6 @@ public enum StreamOutcome
     /// <summary>Joins a stream running along a seam.</summary>
     JoinsSeamStream,
 
-    /// <summary>Joins a trunk.</summary>
-    JoinsTrunk,
-
     /// <summary>Reaches the sea.</summary>
     ReachesSea,
 
@@ -223,6 +254,20 @@ public sealed class BoxRivers
     /// are meant to lie on.
     /// </summary>
     public required float[] Ground { get; init; }
+
+    /// <summary>
+    /// <see cref="Ground"/> with a margin of <see cref="ValleyRivers.AroundMargin"/> cells of the neighbours'
+    /// terrain around it (row-major, the box's side plus twice the margin): the neighbours' as this box squeezes
+    /// them, which near a trunk crossing between the two is as the neighbour squeezes them too. For drawing what
+    /// lies along the box's edges alike on both sides.
+    /// </summary>
+    public required float[] Around { get; init; }
+
+    /// <summary>Standing water over <see cref="Around"/>'s cells as every box that reads them sees it, metres:
+    /// each box's routing level, its own flood's lakes and the lakes on its seams (not the lakes as finally drawn,
+    /// which only the box itself knows; the ground's height where none stands, NaN beyond what may be read).
+    /// </summary>
+    public required float[] AroundLevel { get; init; }
 
     /// <summary>
     /// Surface of standing water, metres: <see cref="Ground"/>, or the lake over it (the box's own lakes and
@@ -267,4 +312,13 @@ public sealed class BoxRivers
     /// <summary>How many streams leaving a gutter of this box's seams ended each way, by
     /// <see cref="StreamOutcome"/>.</summary>
     public required int[] Outcomes { get; init; }
+
+    /// <summary>River ends that did not go on and were turned aside to water that does (dead ends, loops).</summary>
+    public int Mended { get; init; }
+
+    /// <summary>River cells dropped because they went nowhere and there was no water to turn them to.</summary>
+    public int Dropped { get; init; }
+
+    /// <summary>What was done to hold the box's rivers in their banks (no water above the ground).</summary>
+    public BankStats Banks { get; init; }
 }

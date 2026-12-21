@@ -57,7 +57,11 @@ public sealed class OceanMapLandmask : ILandmaskSource
     /// <summary>Ocean-map pixel Z of the model origin.</summary>
     private readonly int _originOceanPixelZ;
 
-    /// <summary>Map layers keep mutable noise state, so only one thread may be inside one.</summary>
+    /// <summary>
+    /// Guards <see cref="ResolveLayer"/>. Reads lock the layer object itself: map layers keep mutable
+    /// noise state, so only one thread may be inside one, and the layer is the lock every other reader of
+    /// it takes too (Watersheds).
+    /// </summary>
     private readonly object _gate = new();
 
     /// <summary>The ocean map layer, once resolved.</summary>
@@ -121,7 +125,7 @@ public sealed class OceanMapLandmask : ILandmaskSource
         float perPixel = 1f / (255f * pixels * pixels);
         var totals = new float[w * h];
 
-        lock (_gate)
+        lock (layer)
         {
             try
             {
@@ -180,7 +184,7 @@ public sealed class OceanMapLandmask : ILandmaskSource
         float perSample = 1f / (255f * n * n);
         var totals = new float[w * h];
 
-        lock (_gate)
+        lock (layer)
         {
             try
             {

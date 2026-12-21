@@ -12,8 +12,6 @@ public enum SurfaceKind : byte
     Sea,
     /// <summary>Still fresh water: lakes and ponds.</summary>
     Lake,
-    /// <summary>The mod's moving river water.</summary>
-    River,
     /// <summary>Ice on water.</summary>
     Ice,
     /// <summary>Snow cover or snow blocks.</summary>
@@ -57,7 +55,6 @@ public static class SurfacePalette
         if (fluid == null || fluid.Id == 0) return SurfaceKind.Unknown;
         if (fluid.BlockMaterial == EnumBlockMaterial.Ice) return SurfaceKind.Ice;
         string path = fluid.Code?.Path ?? "";
-        if (path.StartsWith("riverwater", StringComparison.Ordinal)) return SurfaceKind.River;
         if (path.StartsWith("saltwater", StringComparison.Ordinal)) return SurfaceKind.Sea;
         return fluid.BlockMaterial == EnumBlockMaterial.Water ? SurfaceKind.Lake : SurfaceKind.Unknown;
     }
@@ -108,7 +105,6 @@ public static class SurfacePalette
         {
             SurfaceKind.Sea => Mix((70, 130, 200), (18, 45, 110), deep),
             SurfaceKind.Lake => Mix((70, 150, 225), (25, 70, 165), deep),
-            SurfaceKind.River => Mix((70, 215, 235), (15, 130, 185), deep),
             SurfaceKind.Ice => (205, 230, 245),
             SurfaceKind.Snow => Shade((240, 244, 250), shade),
             SurfaceKind.Sand => Shade((210, 195, 140), shade),

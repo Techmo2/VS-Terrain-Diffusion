@@ -26,6 +26,24 @@ public sealed partial class TerrainDiffusionProvider
     /// <summary>Set on the thread running <see cref="Pregenerate"/>.</summary>
     [ThreadStatic] private static bool _pregenerating;
 
+    /// <summary>Backs <see cref="TilesGeneratedOutsideStore"/>.</summary>
+    private long _generatedOutsideStore;
+
+    /// <summary>When the last of those was logged, in <see cref="Environment.TickCount64"/> milliseconds.</summary>
+    private long _outsideStoreLoggedMs = long.MinValue / 2;
+
+    /// <summary>The fewest milliseconds between two log lines about tiles generated outside the store.</summary>
+    private const long OutsideStoreLogIntervalMs = 60_000;
+
+    /// <summary>
+    /// Tiles the model generated this session while <c>WorldGen.ChunksStoredTerrainOnly</c> held
+    /// chunks (<see cref="StoredTerrainGate.CountsGeneration"/>), other than for <c>/tdiff pregen</c>:
+    /// what still reached the model past the stored area. A
+    /// blocking chunk load, a chunk peek, a command such as <c>/tdiff render</c> or <c>here</c>,
+    /// or another mod asking for terrain.
+    /// </summary>
+    public long TilesGeneratedOutsideStore => Interlocked.Read(ref _generatedOutsideStore);
+
     /// <summary>
     /// Keeps this world's tiles in <paramref name="store"/> from now on: a tile missing from memory
     /// is read from it before the model is asked, and every tile generated is written to it. Only
@@ -35,40 +53,24 @@ public sealed partial class TerrainDiffusionProvider
     public void AttachStore(TerrainTileStore store)
     {
         _store = store;
-        _pipeline.CoarseWindowStore = store.CoarseWindows(MainCoarseVariant);
-        lock (_seaGate)
-        {
-            if (_riverFreePipeline != null) _riverFreePipeline.CoarseWindowStore = store.CoarseWindows(RiverFreeCoarseVariant);
-        }
+        _pipeline.CoarseWindowStore = store.CoarseWindows(CoarseVariant);
 
-        foreach (KeyValuePair<long, Lazy<TerrainTile>> entry in _tiles)
+        foreach (TerrainTile tile in _tiles.MadeTiles)
         {
-            if (!entry.Value.IsValueCreated) continue;
-            TerrainTile tile = entry.Value.Value;
             store.Save(FloorDiv(tile.BlockX, _tileSize), FloorDiv(tile.BlockZ, _tileSize), tile);
         }
     }
 
-    /// <summary>Tile database key of the main coarse pipeline's windows.</summary>
-    private const int MainCoarseVariant = 0;
+    /// <summary>Tile database key of the world's coarse windows (<see cref="TerrainTileStore.CoarseWindows"/>).</summary>
+    private const int CoarseVariant = 0;
 
-    /// <summary>Tile database key of the river-free coarse pipeline's windows.</summary>
-    private const int RiverFreeCoarseVariant = 1;
-
-    /// <summary>Coarse windows the coarse model was run for this session, in either coarse pipeline.</summary>
-    public long CoarseWindowsComputed
-    {
-        get
-        {
-            WorldPipeline riverFree = _riverFreePipeline;
-            return _pipeline.CoarseWindowsComputed + (riverFree?.CoarseWindowsComputed ?? 0);
-        }
-    }
+    /// <summary>Coarse windows the coarse model was run for this session.</summary>
+    public long CoarseWindowsComputed => _pipeline.CoarseWindowsComputed;
 
     /// <summary>
-    /// Makes sure the coarse windows over a position are stored: the main pipeline's, and with
-    /// Rivers the river-free one behind its coarse sea test. Behind every player's terrain in the
-    /// queue. Returns true if the coarse model ran.
+    /// Makes sure the coarse windows over a position are stored. Takes a turn on the device behind every
+    /// player's terrain, though the coarse stage does not need one (<see cref="CoarseSlice"/>), so that
+    /// pregeneration never competes with it for the device. Returns true if the coarse model ran.
     /// </summary>
     public bool PregenerateCoarse(int blockX, int blockZ)
     {
@@ -76,8 +78,7 @@ public sealed partial class TerrainDiffusionProvider
         _pregenerating = true;
         try
         {
-            _scheduler.Run(UrgencyOf(0, 0), () => CoarseElevationRoot(_pipeline, blockX, blockZ));
-            if (RiversCompat.Installed) IsCoarseSea(blockX, blockZ);
+            _scheduler.Run(UrgencyOf(0, 0), () => CoarseElevationRoot(blockX, blockZ));
         }
         finally
         {
@@ -93,8 +94,6 @@ public sealed partial class TerrainDiffusionProvider
     public long ClearStoredTiles()
     {
         _tiles.Clear();
-        _lastAccess.Clear();
-        _peekTiles.Clear();
         return _store?.Clear(coarse: true) ?? 0;
     }
 
@@ -111,7 +110,7 @@ public sealed partial class TerrainDiffusionProvider
     public bool HasTile(int tileX, int tileZ)
     {
         long key = TileKey(tileX, tileZ);
-        if (_tiles.TryGetValue(key, out Lazy<TerrainTile> lazy) && lazy.IsValueCreated) return true;
+        if (_tiles.IsMade(key)) return true;
 
         TerrainTileStore store = _store;
         if (store == null || _absent.ContainsKey(key)) return false;
@@ -146,11 +145,7 @@ public sealed partial class TerrainDiffusionProvider
         int tileZ = FloorDiv(blockZ, _tileSize);
         long key = TileKey(tileX, tileZ);
 
-        if (_tiles.TryGetValue(key, out Lazy<TerrainTile> lazy) && lazy.IsValueCreated)
-        {
-            _lastAccess[key] = Interlocked.Increment(ref _accessClock);
-            return lazy.Value;
-        }
+        if (_tiles.TryGetMade(key, out TerrainTile cached)) return cached;
 
         TerrainTileStore store = _store;
         if (store == null || _absent.ContainsKey(key)) return null;
@@ -163,18 +158,32 @@ public sealed partial class TerrainDiffusionProvider
             return null;
         }
 
-        var loaded = new Lazy<TerrainTile>(() => stored, LazyThreadSafetyMode.ExecutionAndPublication);
-        _ = loaded.Value;
-        if (ReferenceEquals(_tiles.GetOrAdd(key, loaded), loaded))
-        {
-            _peekTiles[key] = 0;
-            TileGenerated?.Invoke(stored);
-        }
+        // If another thread cached the tile first, its copy (made or on its way) is the same tile.
+        _tiles.Add(key, new Lazy<TerrainTile>(stored), peeked: true, out bool added);
+        if (added) TileGenerated?.Invoke(stored);
 
-        // Otherwise someone else's copy may still be on its way; the stored one is the same tile.
-        _lastAccess[key] = Interlocked.Increment(ref _accessClock);
-        EvictLeastRecentlyUsed(key);
+        _tiles.Trim(key);
         return stored;
+    }
+
+    /// <summary>
+    /// The tile at a tile coordinate, as <see cref="GetTile"/> has it, but made as pregeneration makes it:
+    /// behind every player's terrain in the queue, and cached so that it is evicted first. For terrain asked
+    /// for well ahead of need (<see cref="Api.RequestPriority.Background"/>).
+    /// </summary>
+    /// <param name="tileX">Tile X.</param>
+    /// <param name="tileZ">Tile Z.</param>
+    internal TerrainTile GetTileInBackground(int tileX, int tileZ)
+    {
+        _pregenerating = true;
+        try
+        {
+            return GetTile(tileX, tileZ);
+        }
+        finally
+        {
+            _pregenerating = false;
+        }
     }
 
     /// <summary>
@@ -195,6 +204,24 @@ public sealed partial class TerrainDiffusionProvider
             _pregenerating = false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Counts a tile generated although only stored terrain was asked for, logging it at most once a
+    /// minute, so a leak is found without flooding the log.
+    /// </summary>
+    private void CountOutsideStore(int tileX, int tileZ)
+    {
+        long count = Interlocked.Increment(ref _generatedOutsideStore);
+        long now = Environment.TickCount64;
+        long last = Interlocked.Read(ref _outsideStoreLoggedMs);
+        if (now - last < OutsideStoreLogIntervalMs ||
+            Interlocked.CompareExchange(ref _outsideStoreLoggedMs, now, last) != last) return;
+
+        _logger.Warning(
+            "[{0}] Generating the tile at block {1}, {2} although ChunksStoredTerrainOnly is on ({3} this " +
+            "session): something other than a chunk asked for terrain past the stored area.",
+            Core.DiffusionPaths.ModId, tileX * _tileSize, tileZ * _tileSize, count);
     }
 
     /// <summary>
@@ -221,6 +248,8 @@ public sealed partial class TerrainDiffusionProvider
             TileGenerated?.Invoke(stored);
             return stored;
         }
+
+        if (!_pregenerating && StoredTerrainGate.CountsGeneration) CountOutsideStore(tileX, tileZ);
 
         TerrainTile tile = GenerateTile(tileX, tileZ);
         store?.Save(tileX, tileZ, tile);

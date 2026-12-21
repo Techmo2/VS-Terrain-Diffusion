@@ -10,9 +10,8 @@ namespace VSTerrainDiffusion.WorldGen;
 public sealed partial class TerrainTileStore
 {
     /// <summary>
-    /// One pipeline's coarse windows in this file. <paramref name="variant"/> keeps pipelines with
-    /// different inputs apart: 0 for the main one, 1 for the river-free one behind the coarse sea
-    /// test Rivers uses.
+    /// One coarse map's windows in this file. <paramref name="variant"/> keeps maps made from different
+    /// inputs apart; a world's own coarse map is 0.
     /// </summary>
     public ICoarseWindowStore CoarseWindows(int variant) => new CoarseWindowTable(this, variant);
 

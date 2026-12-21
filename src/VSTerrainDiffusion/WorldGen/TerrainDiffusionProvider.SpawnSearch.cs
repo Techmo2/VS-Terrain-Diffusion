@@ -80,20 +80,14 @@ public sealed partial class TerrainDiffusionProvider
         {
             int half = boxSize / 2;
             FloatTensor coarse;
-
-            _scheduler.Enter();
             try
             {
-                coarse = _pipeline.GetCoarseSlice(-half, -half, half, half);
+                coarse = CoarseSlice(-half, -half, half, half);
             }
             catch (Exception e)
             {
                 throw DiffusionFailure.Fatal(_logger,
                     "The coarse stage failed while looking for a spawn.", e);
-            }
-            finally
-            {
-                _scheduler.Exit();
             }
 
             int h = boxSize, w = boxSize;
@@ -242,7 +236,7 @@ public sealed partial class TerrainDiffusionProvider
                 int blockX = tile.BlockX + x;
                 if (!_settings.IsInsideWorld(blockX, blockZ)) continue;
 
-                int surfaceY = BuiltSurfaceY(tile.SurfaceY[index], blockX, blockZ);
+                int surfaceY = BuiltSurfaceY(tile, index, blockX, blockZ);
                 int above = surfaceY - seaLevel;
                 if (above < 0 || above > maxAbove) continue;
 

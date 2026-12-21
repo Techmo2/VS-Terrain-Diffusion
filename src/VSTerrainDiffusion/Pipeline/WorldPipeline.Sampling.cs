@@ -30,7 +30,8 @@ public sealed partial class WorldPipeline
         // cells under pooling; read the pixel at the middle of this cell.
         int n = _pooling.Factor;
         int ci = i * n + n / 2, cj = j * n + n / 2;
-        float[] synthetic = _syntheticMapFactory.Sample(cj, ci, cj + 1, ci + 1);
+        float[] synthetic;
+        using (_coarseStore.Enter()) synthetic = _syntheticMapFactory.Sample(cj, ci, cj + 1, ci + 1);
 
         // Channel 0 arrives in signed square-root space, which is not a number anyone can read.
         float e = synthetic[0];
@@ -53,6 +54,7 @@ public sealed partial class WorldPipeline
     /// <summary>
     /// The coarse map over [ci0, ci1) x [cj0, cj1): <see cref="CoarseSpec"/>'s channels, each
     /// multiplied by the blend weight, then the weight itself at <see cref="CoarseModelSpec.WeightChannel"/>.
+    /// Thread safe, from any thread, whatever else the pipeline is doing (see the class remarks).
     /// </summary>
     public FloatTensor GetCoarseSlice(int ci0, int cj0, int ci1, int cj1)
     {
@@ -88,36 +90,100 @@ public sealed partial class WorldPipeline
     /// <summary>Samples elevation (and optionally climate) over the half-open window [i1,i2) x [j1,j2).</summary>
     public Sample Get(int i1, int j1, int i2, int j2, bool withClimate)
     {
-        float[] elevation = ComputeElevation(i1, j1, i2, j2);
+        float[] elevation = ComputeElevation(_residual, _latents, i1, j1, i2, j2);
         int h = i2 - i1, w = j2 - j1;
         float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, h, w) : null;
         return new Sample(elevation, climate);
     }
 
     /// <summary>
-    /// Elevation over a window: the decoder's residual plus the latents' low-frequency channel, smoothed and
-    /// upsampled, then decoded from the model's signed square-root scale to metres.
+    /// Elevation alone, metres, over the half-open window [i1,i2) x [j1,j2): <see cref="Get"/> without the
+    /// climate. For a caller that needs the elevation of a wider window than its climate, and passes a crop of
+    /// it to <see cref="GetClimate"/> so it is worked out once.
+    /// </summary>
+    public float[] GetElevation(int i1, int j1, int i2, int j2) => ComputeElevation(_residual, _latents, i1, j1, i2, j2);
+
+    /// <summary>
+    /// The climate <see cref="Get"/> returns, over [i1,i2) x [j1,j2), for that window's elevation as
+    /// <see cref="GetElevation"/> gave it (directly or as a crop of a wider window).
     /// </summary>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>
     /// <param name="i2">Row after the last.</param>
     /// <param name="j2">Column after the last.</param>
-    /// <returns>Metres, row-major.</returns>
-    private float[] ComputeElevation(int i1, int j1, int i2, int j2)
+    /// <param name="elevation">The window's elevation, metres, row-major.</param>
+    public float[] GetClimate(int i1, int j1, int i2, int j2, float[] elevation) =>
+        ComputeClimate(i1, j1, i2, j2, elevation, i2 - i1, j2 - j1);
+
+    /// <summary>The blur, in latent pixels, the low-frequency channel is denoised against the residual with.</summary>
+    private const float LowFrequencySigma = 5.0f;
+
+    /// <summary>
+    /// The native pixels <see cref="ComputeElevation"/> reads for the window [i1,i2) x [j1,j2): the window padded
+    /// by the low-frequency smoothing's reach and widened to whole latent pixels.
+    /// </summary>
+    /// <returns>First row, first column, row after the last, column after the last.</returns>
+    private (int I1, int J1, int I2, int J2) ElevationReadRange(int i1, int j1, int i2, int j2)
     {
         int lc = _latentCompression;
-        const float sigma = 5.0f;
-        int kernelSize = ((int)(sigma * 2) / 2) * 2 + 1;
+        int kernelSize = ((int)(LowFrequencySigma * 2) / 2) * 2 + 1;
         int padLowRes = kernelSize / 2 + 1;
         int padHighRes = padLowRes * lc;
 
-        int pi1 = FloorDiv(i1 - padHighRes, lc) * lc;
-        int pj1 = FloorDiv(j1 - padHighRes, lc) * lc;
-        int pi2 = -FloorDiv(-(i2 + padHighRes), lc) * lc;
-        int pj2 = -FloorDiv(-(j2 + padHighRes), lc) * lc;
+        return (FloorDiv(i1 - padHighRes, lc) * lc, FloorDiv(j1 - padHighRes, lc) * lc,
+                -FloorDiv(-(i2 + padHighRes), lc) * lc, -FloorDiv(-(j2 + padHighRes), lc) * lc);
+    }
+
+    /// <summary>
+    /// The river windows (<see cref="Rivers.IRiverControlSource.Window"/>'s first row, first column and side) that
+    /// reading the elevation of [i1,i2) x [j1,j2) would ask to be drawn: those of the steered latent windows it
+    /// would compute, which are not cached yet. Computes nothing. Empty when the latent steps are not steered.
+    ///
+    /// <para>For drawing them before the read starts, away from the device (the provider's tile preparation).
+    /// The answer holds while the caches do, so the caller holds the scheduler, as for any read.</para>
+    /// </summary>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    internal IReadOnlyList<(int Row, int Column, int Size)> RiverWindowsToDraw(int i1, int j1, int i2, int j2)
+    {
+        if (!RiverControlOn || RiverInputs == null) return Array.Empty<(int, int, int)>();
+
+        int lc = _latentCompression;
+        (int pi1, int pj1, int pi2, int pj2) = ElevationReadRange(i1, j1, i2, j2);
+
+        // Both steps read the same windows, so a window is drawn once whichever step wants it.
+        var windows = new HashSet<(int Row, int Column, int Size)>();
+        void Found(string id, int[] windowIndex) => windows.Add(RiverWindowOf(windowIndex));
+
+        _residual.CollectUncomputed(new[] { new[] { new[] { 0, 2 }, new[] { pi1, pi2 }, new[] { pj1, pj2 } } },
+                                    SteeredLatentIds, Found);
+        _latents.CollectUncomputed(new[] { new[] { new[] { 0, 6 }, new[] { pi1 / lc, pi2 / lc }, new[] { pj1 / lc, pj2 / lc } } },
+                                   SteeredLatentIds, Found);
+        return new List<(int, int, int)>(windows);
+    }
+
+    /// <summary>
+    /// Elevation over a window: the decoder's residual plus the latents' low-frequency channel, smoothed and
+    /// upsampled, then decoded from the model's signed square-root scale to metres. The window is
+    /// padded by the smoothing's reach and cropped, so a pixel's value hardly depends on the window
+    /// (the edge extrapolation still reaches it, with a weight of about 0.002).
+    /// </summary>
+    /// <param name="residualMap">The residual map.</param>
+    /// <param name="latentMap">The latent map it was decoded from.</param>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    /// <returns>Metres, row-major.</returns>
+    private float[] ComputeElevation(InfiniteTensor residualMap, InfiniteTensor latentMap, int i1, int j1, int i2, int j2)
+    {
+        int lc = _latentCompression;
+        (int pi1, int pj1, int pi2, int pj2) = ElevationReadRange(i1, j1, i2, j2);
         int ph = pi2 - pi1, pw = pj2 - pj1;
 
-        FloatTensor residualSlice = _residual.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 });
+        FloatTensor residualSlice = residualMap.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 });
         var residual = new float[ph][];
         for (int r = 0; r < ph; r++)
         {
@@ -132,7 +198,7 @@ public sealed partial class WorldPipeline
         }
 
         int lh = ph / lc, lw = pw / lc;
-        FloatTensor latentSlice = _latents.GetSlice(
+        FloatTensor latentSlice = latentMap.GetSlice(
             new[] { 0, pi1 / lc, pj1 / lc }, new[] { 6, pi2 / lc, pj2 / lc });
         var lowFrequency = new float[lh][];
         for (int r = 0; r < lh; r++)
@@ -147,7 +213,7 @@ public sealed partial class WorldPipeline
             }
         }
 
-        float[][] newLowRes = LaplacianUtils.LaplacianDenoise(residual, lowFrequency, sigma);
+        float[][] newLowRes = LaplacianUtils.LaplacianDenoise(residual, lowFrequency, LowFrequencySigma);
         float[][] elevationPadded = LaplacianUtils.LaplacianDecode(residual, newLowRes);
 
         int oi = i1 - pi1, oj = j1 - pj1, h = i2 - i1, w2 = j2 - j1;

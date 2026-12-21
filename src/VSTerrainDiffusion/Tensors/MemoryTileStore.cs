@@ -14,14 +14,54 @@ public delegate IReadOnlyList<FloatTensor> BatchTensorFunction(
 /// <summary>
 /// In-memory factory and LRU cache for <see cref="InfiniteTensor"/> window outputs.
 /// All registered tensors share one byte budget and access-ordered eviction queue.
+///
+/// <para>Not thread safe by default: its caller keeps it to one thread at a time (the inference
+/// scheduler does, for the terrain's stages). A store made thread safe holds a lock of its own around
+/// every read of its tensors, computing included (<see cref="Enter"/>), so any number of threads may read
+/// them without anything else in common - the coarse map's store, read from other mods' threads while a
+/// tile holds the scheduler.</para>
 /// </summary>
 public sealed class MemoryTileStore
 {
+    /// <summary>
+    /// Holds a thread safe store's lock for the life of the scope; does nothing for a store without one.
+    /// A <see cref="Monitor"/> lock, so a thread already holding it can enter again, as a slice's read
+    /// does while computing the windows under it.
+    /// </summary>
+    internal readonly struct Access : IDisposable
+    {
+        /// <summary>The lock held, or null.</summary>
+        private readonly object _gate;
+
+        /// <summary>Takes <paramref name="gate"/>, if there is one.</summary>
+        /// <param name="gate">The store's lock, or null.</param>
+        public Access(object gate)
+        {
+            _gate = gate;
+            if (gate != null) Monitor.Enter(gate);
+        }
+
+        /// <summary>Releases the lock taken.</summary>
+        public void Dispose()
+        {
+            if (_gate != null) Monitor.Exit(_gate);
+        }
+    }
+
+    /// <summary>The lock around every operation of a thread safe store, or null for a store that has none.</summary>
+    private readonly object _gate;
+
     /// <summary>One tensor's cached windows, by index.</summary>
     private sealed class WindowCache
     {
         /// <summary>Window index to its node in the shared eviction order.</summary>
         public readonly Dictionary<WindowKey, LinkedListNode<CacheNode>> Map = new();
+
+        /// <summary>
+        /// Windows a slice is being read from, with how many reads: they are not evicted until the
+        /// slice has been copied out of them. A window can be pinned before it is computed.
+        /// </summary>
+        public readonly Dictionary<WindowKey, int> Pins = new();
     }
 
     /// <summary>One cached window, in the shared eviction order.</summary>
@@ -87,9 +127,6 @@ public sealed class MemoryTileStore
     /// <summary>Registered tensors, by id.</summary>
     private readonly Dictionary<string, InfiniteTensor> _tensors = new();
 
-    /// <summary>Slices being read per tensor id; their windows are not evicted meanwhile.</summary>
-    private readonly Dictionary<string, int> _activeReaders = new();
-
     /// <summary>Every cached window, least recently used first.</summary>
     private readonly LinkedList<CacheNode> _order = new();
 
@@ -104,10 +141,18 @@ public sealed class MemoryTileStore
 
     /// <summary>Creates an empty store.</summary>
     /// <param name="cacheLimitBytes">The byte budget for every tensor's windows together.</param>
-    public MemoryTileStore(long cacheLimitBytes)
+    /// <param name="threadSafe">Whether it keeps a lock of its own (see the class remarks).</param>
+    public MemoryTileStore(long cacheLimitBytes, bool threadSafe = false)
     {
         _cacheLimitBytes = cacheLimitBytes;
+        _gate = threadSafe ? new object() : null;
     }
+
+    /// <summary>
+    /// Takes the store's lock until the returned scope is disposed, if it is thread safe: around a read of
+    /// one of its tensors, or anything else that must not interleave with one.
+    /// </summary>
+    internal Access Enter() => new(_gate);
 
     // ---------------------------------------------------------------------
     // Factory
@@ -122,6 +167,7 @@ public sealed class MemoryTileStore
         InfiniteTensor[] deps,
         TensorWindow[] depWindows)
     {
+        using Access access = Enter();
         if (_tensors.TryGetValue(id, out var existing)) return existing;
 
         var tensor = new InfiniteTensor(id, shape, outputWindow, function, null, 0,
@@ -140,6 +186,7 @@ public sealed class MemoryTileStore
         TensorWindow[] depWindows,
         int batchSize)
     {
+        using Access access = Enter();
         if (_tensors.TryGetValue(id, out var existing)) return existing;
 
         var tensor = new InfiniteTensor(id, shape, outputWindow, null, batchFunction, batchSize,
@@ -158,7 +205,7 @@ public sealed class MemoryTileStore
     }
 
     // ---------------------------------------------------------------------
-    // Cache operations (called from InfiniteTensor)
+    // Cache operations (called from InfiniteTensor, inside Enter)
     // ---------------------------------------------------------------------
 
     /// <summary>Caches a computed window, or marks it recently used if already cached.</summary>
@@ -185,33 +232,51 @@ public sealed class MemoryTileStore
     /// <summary>Number of windows newly computed and cached since startup.</summary>
     public long TotalComputedWindowCount => Interlocked.Read(ref _totalComputedWindowCount);
 
-    /// <summary>Pins a tensor's windows while a slice of it is read.</summary>
+    /// <summary>
+    /// Pins the windows a slice is about to be read from, computed or not, so that computing it (and
+    /// anything its computation reads in turn) cannot evict them before the slice is copied.
+    /// </summary>
+    /// <remarks>
+    /// Only the windows under the slice are pinned, not the whole tensor. A large tensor read a part
+    /// at a time - a block at a time, say - would otherwise pin every window it ever
+    /// cached, and once those outgrew the budget every other window would be evicted straight after
+    /// each read and recomputed by the next, the coarse map's hundreds of times over.
+    /// </remarks>
     /// <param name="id">The tensor.</param>
-    internal void BeginRead(string id)
+    /// <param name="windows">The windows under the slice.</param>
+    internal void BeginRead(string id, IReadOnlyList<int[]> windows)
     {
-        _activeReaders.TryGetValue(id, out int readers);
-        _activeReaders[id] = readers + 1;
+        Dictionary<WindowKey, int> pins = _caches[id].Pins;
+        foreach (int[] window in windows)
+        {
+            var key = new WindowKey(window);
+            pins.TryGetValue(key, out int reads);
+            pins[key] = reads + 1;
+        }
     }
 
-    /// <summary>Unpins after a read, and evicts if over budget.</summary>
+    /// <summary>Unpins a read's windows, and evicts if over budget.</summary>
     /// <param name="id">The tensor.</param>
-    internal void EndRead(string id)
+    /// <param name="windows">The windows <see cref="BeginRead"/> pinned.</param>
+    internal void EndRead(string id, IReadOnlyList<int[]> windows)
     {
-        if (!_activeReaders.TryGetValue(id, out int readers))
+        Dictionary<WindowKey, int> pins = _caches[id].Pins;
+        foreach (int[] window in windows)
         {
-            EvictIfNeeded();
-            return;
+            var key = new WindowKey(window);
+            if (!pins.TryGetValue(key, out int reads)) continue;
+            if (reads <= 1) pins.Remove(key);
+            else pins[key] = reads - 1;
         }
-
-        readers--;
-        if (readers == 0) _activeReaders.Remove(id);
-        else _activeReaders[id] = readers;
         EvictIfNeeded();
     }
 
+    /// <summary>Whether a cached window is pinned by a read in progress.</summary>
+    private bool IsPinned(CacheNode node) => _caches[node.CacheId].Pins.ContainsKey(node.Key);
+
     /// <summary>
-    /// Drops least recently used windows of unpinned tensors until within budget, or until only pinned
-    /// windows are left.
+    /// Drops least recently used unpinned windows until within budget, or until only pinned windows
+    /// are left.
     /// </summary>
     private void EvictIfNeeded()
     {
@@ -220,11 +285,11 @@ public sealed class MemoryTileStore
         while (_cachedBytes > _cacheLimitBytes)
         {
             LinkedListNode<CacheNode> candidate = _order.First;
-            while (candidate != null && _activeReaders.ContainsKey(candidate.Value.CacheId))
+            while (candidate != null && IsPinned(candidate.Value))
                 candidate = candidate.Next;
 
-            // Active reads pin their tensor's windows until the requested slice has been copied.
-            // If every entry is pinned, the outermost read will trim the cache when it completes.
+            // Reads pin the windows under their slice until it has been copied. If every entry is
+            // pinned, the outermost read will trim the cache when it completes.
             if (candidate == null) break;
 
             _order.Remove(candidate);
@@ -256,6 +321,7 @@ public sealed class MemoryTileStore
     /// <summary>Removes all cached window outputs for every registered tensor.</summary>
     public void ClearAllCaches()
     {
+        using Access access = Enter();
         foreach (var cache in _caches.Values)
         {
             cache.Map.Clear();
@@ -265,5 +331,5 @@ public sealed class MemoryTileStore
     }
 
     /// <summary>Total bytes currently held across all window caches.</summary>
-    public long CachedBytes => _cachedBytes;
+    public long CachedBytes => Interlocked.Read(ref _cachedBytes);
 }

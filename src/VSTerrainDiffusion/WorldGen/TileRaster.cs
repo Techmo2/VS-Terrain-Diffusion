@@ -146,6 +146,17 @@ public static class TileRaster
     }
 
     /// <summary>
+    /// Copies an h x w window starting at (<paramref name="r0"/>, <paramref name="c0"/>) out of a row-major
+    /// raster <paramref name="sourceWidth"/> wide. The window must lie inside it.
+    /// </summary>
+    public static float[] Crop(float[] source, int sourceWidth, int r0, int c0, int h, int w)
+    {
+        var output = new float[h * w];
+        for (int r = 0; r < h; r++) Array.Copy(source, (r0 + r) * sourceWidth + c0, output, r * w, w);
+        return output;
+    }
+
+    /// <summary>
     /// Copies an h x w window starting at (<paramref name="r0"/>, <paramref name="c0"/>) out of a
     /// srcH x srcW raster into a flat array, clamping reads to the raster's edge.
     /// </summary>

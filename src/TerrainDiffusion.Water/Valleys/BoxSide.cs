@@ -83,6 +83,19 @@ public static class BoxSide
         return column == 0 ? West : East;
     }
 
+    /// <summary>How many cells in from a side a cell lies: 0 on the side itself.</summary>
+    /// <param name="side">The side.</param>
+    /// <param name="cell">A cell of the box, row-major.</param>
+    /// <param name="size">Box side, cells.</param>
+    /// <returns>Its row (north), column (west), or the count from the last row or column (south, east).</returns>
+    public static int DistanceFrom(int side, int cell, int size) => side switch
+    {
+        North => cell / size,
+        South => size - 1 - cell / size,
+        West => cell % size,
+        _ => size - 1 - cell % size,
+    };
+
     /// <summary>An edge cell's position along the side it lies on (<see cref="Of"/>).</summary>
     /// <param name="cell">An edge cell, row-major.</param>
     /// <param name="size">Box side, cells.</param>

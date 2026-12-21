@@ -122,19 +122,14 @@ public sealed partial class TerrainDiffusionProvider
     private List<(float Meters, int Row, int Col)> SurveyLandCells(int centerI, int centerJ, int half)
     {
         FloatTensor coarse;
-        _scheduler.Enter();
         try
         {
-            coarse = _pipeline.GetCoarseSlice(centerI - half, centerJ - half, centerI + half, centerJ + half);
+            coarse = CoarseSlice(centerI - half, centerJ - half, centerI + half, centerJ + half);
         }
         catch (Exception e)
         {
             throw DiffusionFailure.Fatal(_logger,
                 "The coarse stage failed during the terrain height survey.", e);
-        }
-        finally
-        {
-            _scheduler.Exit();
         }
 
         int size = 2 * half;

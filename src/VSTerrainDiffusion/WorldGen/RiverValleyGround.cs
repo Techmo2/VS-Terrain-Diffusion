@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using Vintagestory.API.Common;
 using VSTerrainDiffusion.Core;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -9,7 +11,7 @@ namespace VSTerrainDiffusion.WorldGen;
 /// </summary>
 /// <remarks>
 /// <see cref="GenDiffusionTerra"/> lowers the model's ground within a valley's width of every river
-/// (<see cref="TerrainDiffusionProvider.BuiltSurfaceY(int, int, int, RiversCompat.Sample?)"/>). Lakes
+/// (<see cref="TerrainDiffusionProvider.BuiltSurfaceY(double, int, int, RiversCompat.Sample?)"/>). Lakes
 /// worked out on the model's own heights keep the level of a rim that is no longer there, and float.
 /// Here every lowered column is given the lowest elevation of its new block, and a channel bed at or
 /// below the waterline is given 0 m, which the water library takes for sea. Lakes then drain into
@@ -17,6 +19,11 @@ namespace VSTerrainDiffusion.WorldGen;
 ///
 /// Columns are only ever lowered, and only where generation lowers them, so a lowered column still
 /// maps back to the block it is built at: <c>ElevationToBlockY(height) == BuiltSurfaceY</c>.
+///
+/// This is what keeps lakes off Rivers' rivers, so a chunk the network cannot answer for is not taken
+/// to have none: its every column is given 0 m too. No lake can then cover it, and lakes beside it drain
+/// into it, as they would into a river that might be there. That loses at most the lakes of such
+/// chunks, which should be none; the first is logged.
 /// </remarks>
 public sealed class RiverValleyGround
 {
@@ -29,6 +36,9 @@ public sealed class RiverValleyGround
     /// <summary>The world's terrain, for the built ground rule.</summary>
     private readonly TerrainDiffusionProvider _provider;
 
+    /// <summary>The world's height mapping, for each column's ground before it is cut to a whole block.</summary>
+    private readonly DiffusionWorldSettings _settings;
+
     /// <summary>The topmost block the sea fills; ground at or below it is under water.</summary>
     private readonly int _waterSurfaceY;
 
@@ -37,13 +47,22 @@ public sealed class RiverValleyGround
     /// </summary>
     private readonly float[] _lowestMeters;
 
+    /// <summary>The server log, for the first chunk the network cannot answer for.</summary>
+    private readonly ILogger _logger;
+
+    /// <summary>1 once a chunk the network could not answer for has been logged.</summary>
+    private int _unknownLogged;
+
     /// <summary>Builds the block-to-metre table for the world's height mapping.</summary>
     /// <param name="provider">The world's terrain.</param>
     /// <param name="settings">The world's settings, with the height mapping final.</param>
+    /// <param name="logger">The server log.</param>
     /// <exception cref="InvalidOperationException">If the height mapping does not rise with elevation.</exception>
-    public RiverValleyGround(TerrainDiffusionProvider provider, DiffusionWorldSettings settings)
+    public RiverValleyGround(TerrainDiffusionProvider provider, DiffusionWorldSettings settings, ILogger logger)
     {
         _provider = provider;
+        _settings = settings;
+        _logger = logger;
         _waterSurfaceY = settings.WaterSurfaceY;
         _lowestMeters = new float[settings.MapSizeY];
         Array.Fill(_lowestMeters, float.NaN);
@@ -54,14 +73,17 @@ public sealed class RiverValleyGround
 
     /// <summary>
     /// Lowers a square of heights to the ground Rivers' valleys leave, chunk by chunk. Chunks with no
-    /// river near them are left as they are without sampling a column.
+    /// river near them are left as they are without sampling a column; chunks the network cannot answer
+    /// for are made sea throughout (see the remarks).
     /// </summary>
     /// <param name="blockX0">Block X of the square's corner; a multiple of 32.</param>
     /// <param name="blockZ0">Block Z of the square's corner; a multiple of 32.</param>
     /// <param name="size">Edge of the square in blocks; a multiple of 32.</param>
-    /// <param name="heights">Elevation in metres per column, row-major; lowered in place.</param>
-    /// <param name="modelY">The model's surface block per column, laid out as <paramref name="heights"/>.</param>
-    public void Lower(int blockX0, int blockZ0, int size, float[] heights, int[] modelY)
+    /// <param name="heights">
+    /// The model's elevation in metres per column, row-major (the tiles' <see cref="TerrainTile.ElevationMeters"/>);
+    /// lowered in place.
+    /// </param>
+    public void Lower(int blockX0, int blockZ0, int size, float[] heights)
     {
         var samples = new RiversCompat.Sample[ChunkBlocks * ChunkBlocks];
         int chunks = size / ChunkBlocks;
@@ -70,21 +92,52 @@ public sealed class RiverValleyGround
         for (int cx = 0; cx < chunks; cx++)
         {
             int chunkX = (blockX0 >> 5) + cx, chunkZ = (blockZ0 >> 5) + cz;
-            if (!RiversCompat.TrySampleChunk(chunkX, chunkZ, samples)) continue;
+            RiversCompat.ChunkRivers answer = RiversCompat.SampleChunk(chunkX, chunkZ, samples);
+            if (answer == RiversCompat.ChunkRivers.None) continue;
+            if (answer == RiversCompat.ChunkRivers.Unknown)
+            {
+                MakeSea(cx, cz, size, heights);
+                LogUnknown(chunkX, chunkZ);
+                continue;
+            }
 
             for (int lz = 0; lz < ChunkBlocks; lz++)
             for (int lx = 0; lx < ChunkBlocks; lx++)
             {
                 int x = cx * ChunkBlocks + lx, z = cz * ChunkBlocks + lz;
                 int cell = z * size + x;
-                int model = modelY[cell];
-                int built = _provider.BuiltSurfaceY(model, blockX0 + x, blockZ0 + z, samples[lz * ChunkBlocks + lx]);
+                // The ground before it is cut to a whole block, which Rivers' valley lowers; its floor is the
+                // tile's surface block
+                double ground = _settings.ElevationToBlockYExact(heights[cell]);
+                int model = (int)Math.Floor(ground);
+                int built = _provider.BuiltSurfaceY(ground, blockX0 + x, blockZ0 + z, samples[lz * ChunkBlocks + lx]);
                 if (built >= model) continue;
 
                 float meters = built <= _waterSurfaceY ? SeaMeters : _lowestMeters[built];
                 if (!float.IsNaN(meters)) heights[cell] = Math.Min(heights[cell], meters);
             }
         }
+    }
+
+    /// <summary>Gives every column of one chunk of the square 0 m, which the water library takes for sea.</summary>
+    /// <param name="cx">The chunk's column within the square, in chunks.</param>
+    /// <param name="cz">The chunk's row within the square, in chunks.</param>
+    /// <param name="size">Edge of the square in blocks.</param>
+    /// <param name="heights">The square's heights; changed in place.</param>
+    private static void MakeSea(int cx, int cz, int size, float[] heights)
+    {
+        for (int lz = 0; lz < ChunkBlocks; lz++)
+            Array.Fill(heights, SeaMeters, (cz * ChunkBlocks + lz) * size + cx * ChunkBlocks, ChunkBlocks);
+    }
+
+    /// <summary>Logs the first chunk the network could not answer for.</summary>
+    /// <param name="chunkX">The chunk's X, in chunks.</param>
+    /// <param name="chunkZ">The chunk's Z, in chunks.</param>
+    private void LogUnknown(int chunkX, int chunkZ)
+    {
+        if (Interlocked.Exchange(ref _unknownLogged, 1) != 0) return;
+        _logger.Warning("[{0}] Rivers could not say where its rivers run around chunk ({1}, {2}), so no lake is " +
+            "placed there; further such chunks are not logged.", DiffusionPaths.ModId, chunkX, chunkZ);
     }
 
     /// <summary>

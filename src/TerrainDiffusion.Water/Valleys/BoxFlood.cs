@@ -112,14 +112,17 @@ public sealed class BoxFlood
     /// <param name="height">Fine heights, metres, row-major.</param>
     /// <param name="outlet">Its outlets (<see cref="OpenOutlets"/>, <see cref="RiverOutlets"/>); kept, not copied.</param>
     /// <param name="size">Box side, cells.</param>
+    /// <param name="bed">The ground under the surface flooded, where standing water has been laid over it
+    /// (basin lakes): breaks ties across a flat surface, so the way across follows the valley under it. Null for
+    /// <paramref name="height"/> itself.</param>
     /// <returns>The box's levels, directions and drainage.</returns>
-    public static BoxFlood Flood(ReadOnlySpan<float> height, sbyte[] outlet, int size)
+    public static BoxFlood Flood(ReadOnlySpan<float> height, sbyte[] outlet, int size, float[]? bed = null)
     {
         int cells = size * size;
         var level = new float[cells];
         var floodedFrom = new int[cells];
         var order = new int[cells];
-        int flooded = Raise(height, outlet, size, level, floodedFrom, order);
+        int flooded = Raise(height, bed ?? height, outlet, size, level, floodedFrom, order);
 
         var direction = new sbyte[cells];
         var area = new float[cells];
@@ -131,8 +134,8 @@ public sealed class BoxFlood
     /// The priority flood: fills <paramref name="level"/>, the cell each cell was flooded from (−1 at outlets and
     /// where the flood never came) and the order cells were flooded in. Returns how many were.
     /// </summary>
-    private static int Raise(ReadOnlySpan<float> height, sbyte[] outlet, int size, float[] level, int[] floodedFrom,
-                             int[] order)
+    private static int Raise(ReadOnlySpan<float> height, ReadOnlySpan<float> bed, sbyte[] outlet, int size,
+                             float[] level, int[] floodedFrom, int[] order)
     {
         int cells = size * size;
         Array.Fill(level, float.PositiveInfinity);
@@ -145,7 +148,7 @@ public sealed class BoxFlood
         {
             if (outlet[cell] == NotOutlet) continue;
             queued[cell] = true;
-            heap.Push(height[cell], height[cell], cell);
+            heap.Push(height[cell], bed[cell], cell);
         }
 
         int popped = 0;
@@ -163,7 +166,7 @@ public sealed class BoxFlood
                 if (queued[neighbour]) continue;
                 queued[neighbour] = true;
                 floodedFrom[neighbour] = cell;
-                heap.Push(Math.Max(height[neighbour], cellLevel), height[neighbour], neighbour);
+                heap.Push(Math.Max(height[neighbour], cellLevel), bed[neighbour], neighbour);
             }
         }
         return popped;

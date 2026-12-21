@@ -6,7 +6,10 @@ public static class CoarseChannel
     /// <summary>Elevation, signed square-root metres.</summary>
     public const int Elevation = 0;
 
-    /// <summary>Fifth percentile of elevation, signed square-root metres (the map stores elevation minus this).</summary>
+    /// <summary>
+    /// Fifth percentile of elevation, signed square-root metres. The model itself predicts elevation minus
+    /// this; the coarse stage turns it back into the percentile before the map keeps it.
+    /// </summary>
     public const int ElevationP5 = 1;
 
     /// <summary>Mean annual temperature at the cell's elevation, °C (BIO1).</summary>
