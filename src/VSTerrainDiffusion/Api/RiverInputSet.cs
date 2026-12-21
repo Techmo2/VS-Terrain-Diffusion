@@ -13,9 +13,14 @@ public sealed class RiverInputSet
 {
     /// <summary>
     /// The version of how drawings become the model's input (the canvas's grid, margin, corridor, the
-    /// width-to-order rule). Part of <see cref="Identity"/>: changing any of them regenerates stored tiles.
+    /// width-to-order rule, the levels over the sea). Part of <see cref="Identity"/>: changing any of them
+    /// regenerates stored tiles.
+    /// <list type="bullet">
+    /// <item>draw1: first.</item>
+    /// <item>draw2: rivers drawn over the coarse sea lowered to its seabed (WorldGen.SeabedLevels).</item>
+    /// </list>
     /// </summary>
-    private const string DrawingVersion = "draw1";
+    private const string DrawingVersion = "draw2";
 
     /// <summary>The sources, in id order.</summary>
     public readonly IReadOnlyList<IRiverInputSource> Sources;

@@ -69,11 +69,17 @@ public static partial class RiversCompat
     /// Makes Rivers start each river from open sea rather than from the first zone it calls sea.
     ///
     /// Rivers seeds a river at a coastal zone - a sea zone with land beside it - and grows it inland.
-    /// Both come from the ocean map, 256 blocks at a time, but the model only follows that map to
-    /// within a coarse cell, and its own shore can lie hundreds of blocks further out. A river whose
-    /// mouth is the map's coast then ends on dry land short of the model's. Starting it from the
-    /// nearest zone that is sea on every side, along its own heading, lets its first nodes run out
-    /// across that gap; Rivers allows a river's first three nodes to lie in the sea for this.
+    /// Zones are judged sea from the coarse map (<see cref="UseModelSea"/>), 256 blocks at a time, but
+    /// the model's own shore lies a median 128 blocks from the coarse coast, on either side, and further
+    /// at headlands. A river whose mouth is the coarse coast can then end on dry land short of the
+    /// model's shore: with its mouths left in place, 3 of 6 test rivers were closed off from the sea
+    /// (tools/RiverMouthCheck, 2026-12-20). Starting it from the nearest zone that is sea on every side,
+    /// along its own heading, lets its first nodes run out across that gap; Rivers allows a river's first
+    /// three nodes to lie in the sea for this.
+    ///
+    /// The stretch out at sea is drawn for the model at the coarse seabed (<see cref="SeabedLevels"/>), so
+    /// the model opens it into an estuary wherever its shore falls. Drawn at sea level, as Rivers' water
+    /// is, the same stretch made the model build land all the way out and close the mouth.
     /// Failure leaves Rivers' own mouths in place.
     /// </summary>
     private static void PatchRiverMouths(ICoreServerAPI api, object config)

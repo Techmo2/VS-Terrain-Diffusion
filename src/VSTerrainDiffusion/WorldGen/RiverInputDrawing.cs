@@ -18,7 +18,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <para><b>A window's drawing.</b> A <see cref="RiverCanvas"/> is laid over the window and its margin,
 /// each source draws on it in turn (in id order, so the drawing does not depend on load order), and each
 /// source's corridor is spread as it finishes. The canvas then measures the rivers' widths and gives the
-/// window's orders, levels and cover.</para>
+/// window's orders, levels and cover. Rivers drawn over the coarse model's sea then have their water
+/// lowered to the coarse seabed (<see cref="SeabedLevels"/>), so the model opens them into the sea rather
+/// than building land around them.</para>
 ///
 /// <para><b>Drawn ahead, off the device.</b> Drawing runs other mods' code on the CPU - Watersheds routes
 /// its streams for it, which can take seconds - and the device would sit idle if a tile drew while holding
@@ -62,6 +64,9 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 
     /// <summary>The server log.</summary>
     private readonly ILogger _logger;
+
+    /// <summary>Lowers rivers drawn over the coarse sea to its seabed; null to leave drawings as drawn.</summary>
+    private readonly SeabedLevels _seabed;
 
     /// <summary>Guards every field below it, and is what the workers wait on.</summary>
     private readonly object _gate = new();
@@ -196,11 +201,17 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     /// <param name="sources">The world's sources.</param>
     /// <param name="settings">The world's settings: its origin, scale and height mapping.</param>
     /// <param name="logger">The server log.</param>
-    public RiverInputDrawing(RiverInputSet sources, DiffusionWorldSettings settings, ILogger logger)
+    /// <param name="coarseSea">
+    /// The coarse model's elevation, for lowering rivers drawn over its sea to the seabed
+    /// (<see cref="SeabedLevels"/>); null to leave every drawing as its sources made it.
+    /// </param>
+    public RiverInputDrawing(RiverInputSet sources, DiffusionWorldSettings settings, ILogger logger,
+                             CoarseSea coarseSea = null)
     {
         _sources = sources;
         _settings = settings;
         _logger = logger;
+        _seabed = coarseSea == null ? null : new SeabedLevels(coarseSea, logger);
         // A world with no calibration to come has its heights from the start.
         _open = !settings.WantsCalibration;
     }
@@ -559,7 +570,11 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 
         int pixels = key.Size * key.Size;
         var drawing = new Drawing(new byte[pixels], new float[pixels], new byte[pixels]);
-        if (easel.Canvas.Finish(drawing.Orders, drawing.Levels, drawing.Cover)) Interlocked.Increment(ref _windowsWithRivers);
+        if (easel.Canvas.Finish(drawing.Orders, drawing.Levels, drawing.Cover))
+        {
+            Interlocked.Increment(ref _windowsWithRivers);
+            _seabed?.Apply(key.Row, key.Column, key.Size, drawing.Orders, drawing.Levels);
+        }
 
         Interlocked.Increment(ref _windowsDrawn);
         Interlocked.Add(ref _drawMilliseconds, timer.ElapsedMilliseconds);

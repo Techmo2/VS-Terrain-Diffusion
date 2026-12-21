@@ -124,9 +124,12 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
                                     int? tileSize = null, IReadOnlyList<CoarseConditioningSite> conditioningSites = null,
                                     Api.RiverInputSet riverInputs = null)
     {
-        _riverInputs = riverInputs is { IsEmpty: false } ? new RiverInputDrawing(riverInputs, settings, logger) : null;
-        // Read through CoarseSlice, which needs nothing more than the pipeline built below.
-        CoarseSea = settings.ModelSea ? new CoarseSea(CoarseSlice, CoarseCellNativePixels) : null;
+        // Read through CoarseSlice, which needs nothing more than the pipeline built below. Every world's
+        // drawing reads the coarse sea (rivers over it are lowered to its seabed); only worlds that pin it
+        // end their rivers there.
+        var coarseSea = new CoarseSea(CoarseSlice, CoarseCellNativePixels);
+        CoarseSea = settings.ModelSea ? coarseSea : null;
+        _riverInputs = riverInputs is { IsEmpty: false } ? new RiverInputDrawing(riverInputs, settings, logger, coarseSea) : null;
         _pipeline = new WorldPipeline(seed, models, landmask, settings.Climate, settings.Latitude,
                                       settings.CoarsePooling,
                                       settings.BaseRenoiseSigma, settings.CoarseHeightNoise,

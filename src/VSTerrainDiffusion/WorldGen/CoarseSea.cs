@@ -27,7 +27,8 @@ namespace VSTerrainDiffusion.WorldGen;
 /// weights are a fifth of its stream weights; its notes say "sea detection never moved". Drawing this sea
 /// instead, with no stream drawn on it, did harm: a channel Rivers runs on past this coast, no longer
 /// drawn, was left to Rivers' valley to cut 15 blocks and more into the land the model made there, with a
-/// 10-block step in the model's ground where the drawing stopped.</para>
+/// 10-block step in the model's ground where the drawing stopped. What works is drawing rivers on over
+/// it at its seabed (<see cref="SeabedLevels"/>, which reads this class in every world).</para>
 ///
 /// <para><b>Coordinates.</b> A coarse coordinate counts cells, with cell (i, j)'s centre at (i, j): a
 /// native pixel p's centre is at (p + 0.5) / cell - 0.5, as <see cref="TerrainDiffusionProvider.IsCoarseSea"/>

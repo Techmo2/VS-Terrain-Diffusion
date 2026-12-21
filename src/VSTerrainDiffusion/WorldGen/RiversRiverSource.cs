@@ -20,7 +20,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// measures each river's width from the water's shape. Rivers' channels are 28 to 100 blocks wide by
 /// default, 420 m to 1.5 km of the model's terrain at 15 m a block, so they reach the model as orders 9
 /// and 10: its largest rivers. Their level is sea level, where Rivers keeps all its water, so the valleys
-/// are brought down to the sea all the way inland. Without Watersheds, Rivers' own valley curve
+/// are brought down to the sea all the way inland. Where a channel runs on out over the coarse sea (its
+/// mouth is moved out to open water), the drawing lowers it to the seabed (<see cref="SeabedLevels"/>), so
+/// the model opens it into the sea rather than building land to hold it. Without Watersheds, Rivers' own valley curve
 /// (<see cref="RiversCompat.ValleyHeight"/>) then trims the ground to meet the channel. With Watersheds,
 /// the model's valley is all there is: Watersheds cuts the channel from just above sea level down,
 /// between absolute heights (sea level + <c>heightBoost</c> ± the bank depth, which grows with the world's

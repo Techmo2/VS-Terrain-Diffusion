@@ -24,7 +24,12 @@ matter. Then:
 - **Width becomes Strahler order**, as the model was trained on real rivers:
   `order = clamp(round(4 + log2(width_m / 12)), 4, 10)`. A 12 m stream is order 4; a 1.5 km river is 10.
   Painted water is measured by its local thickness, so a source only has to say where the water is.
-- **Levels** are metres above sea. Where sources disagree, the lowest wins.
+- **Levels** are metres above sea. Where sources disagree, the lowest wins. Over the coarse map's sea a
+  river's level is lowered to the coarse seabed (a level already below it is kept). The model reads a
+  level as height above the coarse map, so water drawn at sea level out over a seabed 40 m down reads as
+  a river 40 m above the ground, and the model builds land to hold it: a kilometre of it around a Rivers
+  mouth, closing the river off from the sea. Drawn at the seabed, the same river opens into an estuary
+  (tools/RiverMouthCheck: open at 6 of 6 test mouths, against land closing it at sea level).
 - **Cover** is where the drawing speaks. A source covers a 24 px corridor around what it paints by
   default. Inside cover, no river means "no river here". Outside it the model decides for itself,
   which is how it was trained on partly labelled tiles. A source that knows every river in an area can
@@ -134,7 +139,9 @@ Put `Routing.Identity` in your source's `Identity` if your rivers follow the sur
 Drawn when its network can be read and something cuts its channels: this mod when Rivers generates the
 world's rivers itself, or Watersheds, which takes Rivers in when both are installed. Every chunk the
 canvas covers is checked for segments. Pixels whose centre column is inside a channel are painted as
-water at sea level. Rivers' channels are 28 to 100 blocks wide, so they come out order 9 to 10. Rivers
+water at sea level. Rivers' channels are 28 to 100 blocks wide, so they come out order 9 to 10. This mod
+moves Rivers' mouths up to two zones (512 blocks) out to open sea, so a river reaches the sea wherever the
+model's shore falls; that stretch is drawn at the coarse seabed (see Levels above). Rivers
 routes from the ocean map, not from the terrain, so drawing never waits on the model.
 
 **Inside Watersheds** this matters most. Watersheds cuts Rivers' channels between absolute heights:
