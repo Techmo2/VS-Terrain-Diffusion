@@ -47,8 +47,8 @@ public sealed partial class DebugMapServer
     /// </summary>
     private float BuiltSurfaceAt(TerrainTile tile, int x, int z, Dictionary<long, object> riverContexts)
     {
-        int modelY = tile.SurfaceY[z * tile.Size + x];
-        if (!RiversCompat.Installed) return modelY;
+        int index = z * tile.Size + x;
+        if (!RiversCompat.Installed) return tile.SurfaceY[index];
 
         try
         {
@@ -59,7 +59,8 @@ public sealed partial class DebugMapServer
                 context = RiversCompat.ChunkContext(blockX >> 5, blockZ >> 5);
                 riverContexts[chunk] = context;
             }
-            return _provider.BuiltSurfaceY(modelY, blockX, blockZ, RiversCompat.SampleAt(context, blockX, blockZ));
+            return _provider.BuiltSurfaceY(_provider.ModelSurfaceY(tile, index), blockX, blockZ,
+                RiversCompat.SampleAt(context, blockX, blockZ));
         }
         catch (Exception e)
         {
@@ -68,7 +69,7 @@ public sealed partial class DebugMapServer
                 _builtSurfaceWarned = true;
                 _log.Warning("[{0}] Debug map shows the model's height without river valleys: {1}", DiffusionPaths.ModId, e.Message);
             }
-            return modelY;
+            return tile.SurfaceY[index];
         }
     }
 

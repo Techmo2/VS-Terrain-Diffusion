@@ -163,25 +163,29 @@ public sealed partial class GenDiffusionTerra
                 _provider.GetTileAt(worldX, worldZ, ref tile);
                 int tileIndex = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
 
-                // The model's ground, as the water solver left it
-                int y = tile.SurfaceY[tileIndex] + (groundShift?[index2d] ?? 0);
+                // The model's ground, as the water solver left it. Kept before it is cut to a whole block
+                // until the taper and Rivers' valley have reshaped it, then cut once: reshaping whole blocks
+                // and rounding again lays a lattice of one-block zigzags over gentle ground
+                // (see RiversCompat.ValleyHeight). Its floor is the tile's surface block plus the shift.
+                double ground = _provider.ModelSurfaceY(tile, tileIndex) + (groundShift?[index2d] ?? 0);
                 if (taperMap != null)
                 {
                     WeightedTaper taper = taperMap[index2d];
                     if (taper.Weight > 0f)
                     {
-                        int blended = (int)GameMath.Lerp(y, taper.TerrainYPos, taper.Weight);
-                        tapered[index2d] = blended != y;
-                        y = blended;
+                        double blended = ground + (taper.TerrainYPos - ground) * taper.Weight;
+                        tapered[index2d] = Math.Floor(blended) != Math.Floor(ground);
+                        ground = blended;
                     }
                 }
 
+                int y = (int)Math.Floor(ground);
                 bool inChannel = false;
                 if (riverColumn != null)
                 {
                     RiversCompat.Sample sample = RiversCompat.At(riverSamples, index2d);
                     riverColumn[index2d] = sample;
-                    y = RiversCompat.ValleyHeight(y, sample, worldX, worldZ, _seaLevel);
+                    y = RiversCompat.ValleyHeight(ground, sample, worldX, worldZ, _seaLevel);
                     inChannel = sample.Distance <= 0.0;
 
                     if (sample.Distance <= 0.0)

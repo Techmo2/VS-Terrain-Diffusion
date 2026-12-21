@@ -11,7 +11,7 @@ namespace VSTerrainDiffusion.WorldGen;
 /// </summary>
 /// <remarks>
 /// <see cref="GenDiffusionTerra"/> lowers the model's ground within a valley's width of every river
-/// (<see cref="TerrainDiffusionProvider.BuiltSurfaceY(int, int, int, RiversCompat.Sample?)"/>). Lakes
+/// (<see cref="TerrainDiffusionProvider.BuiltSurfaceY(double, int, int, RiversCompat.Sample?)"/>). Lakes
 /// worked out on the model's own heights keep the level of a rim that is no longer there, and float.
 /// Here every lowered column is given the lowest elevation of its new block, and a channel bed at or
 /// below the waterline is given 0 m, which the water library takes for sea. Lakes then drain into
@@ -36,6 +36,9 @@ public sealed class RiverValleyGround
     /// <summary>The world's terrain, for the built ground rule.</summary>
     private readonly TerrainDiffusionProvider _provider;
 
+    /// <summary>The world's height mapping, for each column's ground before it is cut to a whole block.</summary>
+    private readonly DiffusionWorldSettings _settings;
+
     /// <summary>The topmost block the sea fills; ground at or below it is under water.</summary>
     private readonly int _waterSurfaceY;
 
@@ -58,6 +61,7 @@ public sealed class RiverValleyGround
     public RiverValleyGround(TerrainDiffusionProvider provider, DiffusionWorldSettings settings, ILogger logger)
     {
         _provider = provider;
+        _settings = settings;
         _logger = logger;
         _waterSurfaceY = settings.WaterSurfaceY;
         _lowestMeters = new float[settings.MapSizeY];
@@ -75,9 +79,11 @@ public sealed class RiverValleyGround
     /// <param name="blockX0">Block X of the square's corner; a multiple of 32.</param>
     /// <param name="blockZ0">Block Z of the square's corner; a multiple of 32.</param>
     /// <param name="size">Edge of the square in blocks; a multiple of 32.</param>
-    /// <param name="heights">Elevation in metres per column, row-major; lowered in place.</param>
-    /// <param name="modelY">The model's surface block per column, laid out as <paramref name="heights"/>.</param>
-    public void Lower(int blockX0, int blockZ0, int size, float[] heights, int[] modelY)
+    /// <param name="heights">
+    /// The model's elevation in metres per column, row-major (the tiles' <see cref="TerrainTile.ElevationMeters"/>);
+    /// lowered in place.
+    /// </param>
+    public void Lower(int blockX0, int blockZ0, int size, float[] heights)
     {
         var samples = new RiversCompat.Sample[ChunkBlocks * ChunkBlocks];
         int chunks = size / ChunkBlocks;
@@ -100,8 +106,11 @@ public sealed class RiverValleyGround
             {
                 int x = cx * ChunkBlocks + lx, z = cz * ChunkBlocks + lz;
                 int cell = z * size + x;
-                int model = modelY[cell];
-                int built = _provider.BuiltSurfaceY(model, blockX0 + x, blockZ0 + z, samples[lz * ChunkBlocks + lx]);
+                // The ground before it is cut to a whole block, which Rivers' valley lowers; its floor is the
+                // tile's surface block
+                double ground = _settings.ElevationToBlockYExact(heights[cell]);
+                int model = (int)Math.Floor(ground);
+                int built = _provider.BuiltSurfaceY(ground, blockX0 + x, blockZ0 + z, samples[lz * ChunkBlocks + lx]);
                 if (built >= model) continue;
 
                 float meters = built <= _waterSurfaceY ? SeaMeters : _lowestMeters[built];

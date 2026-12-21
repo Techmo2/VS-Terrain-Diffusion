@@ -329,7 +329,12 @@ public static class WatershedsCompat
     /// own terrain would have had before any stream cut it, since Watersheds shapes Rivers' valleys into all
     /// its terrain (see the class remarks).
     /// </summary>
-    private static int GroundAt(int worldX, int worldZ) => IntoRiversValley(SurfaceAt(worldX, worldZ), worldX, worldZ);
+    private static int GroundAt(int worldX, int worldZ)
+    {
+        TerrainTile tile = _provider.GetTileAt(worldX, worldZ, ref _tile);
+        double ground = _provider.ModelSurfaceY(tile, tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ));
+        return GameMath.Clamp(IntoRiversValley(Math.Min(ground, _maxTerrainY), worldX, worldZ), 1, _maxTerrainY);
+    }
 
     /// <summary>
     /// The height Watersheds' stream network is built against: the routing surface while its streams are
@@ -359,18 +364,23 @@ public static class WatershedsCompat
     /// <param name="worldX">Column X.</param>
     /// <param name="worldZ">Column Z.</param>
     internal static int NetworkGroundY(RoutingSurface routing, int worldX, int worldZ) =>
-        IntoRiversValley(routing.BlockYAt(worldX, worldZ), worldX, worldZ);
+        IntoRiversValley(routing.ExactBlockYAt(worldX, worldZ), worldX, worldZ);
 
     /// <summary>
     /// A ground height brought down into Rivers' valley at a column, as Watersheds' column builder and height
-    /// sampler bring their own terrain down (<see cref="RiversCompat.ValleyHeightAt"/>). Unchanged without
-    /// Rivers, outside its valleys, and at or below sea level.
+    /// sampler bring their own terrain down (<see cref="RiversCompat.ValleyHeightAt"/>), and cut to a whole
+    /// block once that is done. Only cut without Rivers, outside its valleys, and at or below sea level.
     /// </summary>
-    /// <param name="y">The ground, blocks.</param>
+    /// <param name="groundY">
+    /// The ground, blocks, before it is cut to a whole block: lowering whole blocks and rounding again lays a
+    /// lattice of one-block zigzags over gentle valley sides (see <see cref="RiversCompat.ValleyHeight"/>).
+    /// </param>
     /// <param name="worldX">Column X.</param>
     /// <param name="worldZ">Column Z.</param>
-    private static int IntoRiversValley(int y, int worldX, int worldZ) =>
-        RiversCompat.CanShapeValleys ? RiversCompat.ValleyHeightAt(y, worldX, worldZ, _provider.Settings.SeaLevel) : y;
+    private static int IntoRiversValley(double groundY, int worldX, int worldZ) =>
+        RiversCompat.CanShapeValleys
+            ? RiversCompat.ValleyHeightAt(groundY, worldX, worldZ, _provider.Settings.SeaLevel)
+            : (int)Math.Floor(groundY);
 
     /// <summary>
     /// The model's ground height with a stream cut into it.

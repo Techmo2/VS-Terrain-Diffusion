@@ -151,7 +151,10 @@ Below sea level the cut fills with water. Rivers' own terrain generator, and Wat
 bring the ground down into a valley first. Here that takes two steps: the channel is drawn for the
 model, which makes the valley, and at chunk build the ground is brought down the rest of the way with
 Rivers' own valley curve (`RiversCompat.ValleyHeightAt`, the same curve used without Watersheds),
-in every height answer Watersheds asks (see Watersheds below). Without them, a channel through ground 20
+in every height answer Watersheds asks (see Watersheds below). The curve lowers the ground before it is
+cut to whole blocks (`DiffusionWorldSettings.ElevationToBlockYExact`) and the result is cut once. Lowering
+whole-block heights and rounding again laid the valley's steps across the ground's own, a lattice of
+one-block zigzags over every gentle valley side (fixed 2026-12-20). Without them, a channel through ground 20
 blocks above the sea is a 20-block sheer-walled trench (in a 512-tall world the cut reaches 46 to 68
 blocks above sea level). Rivers is routed to the coarse model's sea, so its rivers end at the model's
 coast.

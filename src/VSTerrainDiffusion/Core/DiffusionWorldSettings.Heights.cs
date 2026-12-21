@@ -281,6 +281,24 @@ public sealed partial class DiffusionWorldSettings
     }
 
     /// <summary>
+    /// <see cref="ElevationToBlockY"/> before it is cut to a whole block: on land the column's top as a
+    /// fractional block, whose floor is <see cref="ElevationToBlockY"/> exactly. At and below the waterline it
+    /// is <see cref="ElevationToBlockY"/> itself, since nothing reshapes the sea floor afterwards.
+    /// </summary>
+    /// <remarks>
+    /// <para>For anything that reshapes the ground after the fact, such as Rivers' valleys
+    /// (<see cref="WorldGen.RiversCompat.ValleyHeight"/>), which must round once, at the end. Reshaping the
+    /// whole-block heights and rounding again lays a second set of step lines across the ground's own:
+    /// where the two cross at an angle the ground breaks into a lattice of one-block zigzags.</para>
+    ///
+    /// <para>A double, so that adding the whole blocks to the fraction is exact and the floor never
+    /// rounds up past <see cref="ElevationToBlockY"/>, as a float sum near the next block would.</para>
+    /// </remarks>
+    /// <param name="meters">Model elevation, metres.</param>
+    public double ElevationToBlockYExact(float meters) =>
+        meters >= 0f ? WaterSurfaceY + (double)LandHeightBlocks(meters) : ElevationToBlockY(meters);
+
+    /// <summary>
     /// Height of land above the waterline in blocks, before it is cut to a whole block: linear up to the
     /// knee, then bent towards the ceiling by <c>u / (1 + u)</c> (see <see cref="ElevationToBlockY"/>).
     /// </summary>

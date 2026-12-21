@@ -82,7 +82,7 @@ public sealed class DiffusionClimateMapLayer : DiffusionMapLayer
         // as warmth, and the river bed - which is at sea level - read it all back: 29 C in a canyon
         // whose model temperature is 11 C. From the built height, the bed gets the model's own
         // temperature and the valley walls warm only by as much as they were lowered.
-        int surfaceY = Math.Max(Provider.BuiltSurfaceY(tile.SurfaceY[index], blockX, blockZ), _seaLevel - 1);
+        int surfaceY = Math.Max(Provider.BuiltSurfaceY(tile, index, blockX, blockZ), _seaLevel - 1);
         int distanceToSeaLevel = surfaceY - _seaLevel;
 
         // The world's global temperature setting and the config's offset are already in the tile.

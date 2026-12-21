@@ -236,7 +236,7 @@ public sealed partial class TerrainDiffusionProvider
                 int blockX = tile.BlockX + x;
                 if (!_settings.IsInsideWorld(blockX, blockZ)) continue;
 
-                int surfaceY = BuiltSurfaceY(tile.SurfaceY[index], blockX, blockZ);
+                int surfaceY = BuiltSurfaceY(tile, index, blockX, blockZ);
                 int above = surfaceY - seaLevel;
                 if (above < 0 || above > maxAbove) continue;
 

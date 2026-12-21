@@ -103,6 +103,14 @@ internal sealed class RoutingSurface
     public int BlockYAt(int blockX, int blockZ) => _settings.ElevationToBlockY(ElevationAt(blockX, blockZ));
 
     /// <summary>
+    /// <see cref="BlockYAt"/> before it is cut to a whole block, for ground that is reshaped before it is
+    /// built (Rivers' valleys, <see cref="RiversCompat.ValleyHeight"/>).
+    /// </summary>
+    /// <param name="blockX">World block X.</param>
+    /// <param name="blockZ">World block Z.</param>
+    public double ExactBlockYAt(int blockX, int blockZ) => _settings.ElevationToBlockYExact(ElevationAt(blockX, blockZ));
+
+    /// <summary>
     /// The surface's elevation at a block column's centre, metres: bilinear between the four routing
     /// cells whose centres surround it.
     /// </summary>

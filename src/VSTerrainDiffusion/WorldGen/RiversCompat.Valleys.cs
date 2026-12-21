@@ -25,14 +25,32 @@ public static partial class RiversCompat
     /// Only ever downwards. Ground already below the valley floor is sea bed, and pulling it
     /// *towards* the floor raises it: that walled every river mouth off from the ocean with a bar of
     /// sand at exactly sea level, a valley's width wide, and left the river ending in a lagoon.
+    ///
+    /// The ground comes in before it is cut to whole blocks and is cut once, here, after the valley has
+    /// lowered it. Lowering the whole-block heights instead and rounding again (as this did until
+    /// 2026-12-20) laid the steps of the valley's slope across the steps of the ground's own: on gentle
+    /// valley sides the two sets crossed at an angle and broke the ground into a lattice of one-block
+    /// zigzags, rows of short L-shaped steps a few blocks apart. Rounded down, as
+    /// <see cref="Core.DiffusionWorldSettings.ElevationToBlockY"/> does, so the valley's edge, where nothing
+    /// is kept back any more, meets the ground outside it without a step.
     /// </summary>
-    public static int ValleyHeight(int y, in Sample sample, int worldX, int worldZ, int seaLevel)
+    /// <param name="groundY">
+    /// The ground, blocks, before it is cut to a whole block
+    /// (<see cref="Core.DiffusionWorldSettings.ElevationToBlockYExact"/>).
+    /// </param>
+    /// <param name="sample">Rivers' sample for the column.</param>
+    /// <param name="worldX">Column X.</param>
+    /// <param name="worldZ">Column Z.</param>
+    /// <param name="seaLevel">The world's sea level.</param>
+    /// <returns>The column's top block; never above the floor of <paramref name="groundY"/>.</returns>
+    public static int ValleyHeight(double groundY, in Sample sample, int worldX, int worldZ, int seaLevel)
     {
+        int y = (int)Math.Floor(groundY);
         int valleyFloorY = ValleyFloorY(seaLevel);
         if (!sample.InValley(MaxValleyWidth) || y <= valleyFloorY) return y;
 
         float keep = ModelWeight(sample, worldX, worldZ);
-        return (int)Math.Round(valleyFloorY + (y - valleyFloorY) * keep);
+        return (int)Math.Floor(valleyFloorY + (groundY - valleyFloorY) * keep);
     }
 
     /// <summary>
@@ -50,19 +68,26 @@ public static partial class RiversCompat
     /// Where the network cannot say, the ground is left as it is: a channel may then be cut through it,
     /// which is visible, rather than a valley made where no river runs.
     /// </summary>
-    /// <param name="y">The ground's height, blocks.</param>
+    /// <param name="groundY">
+    /// The ground's height, blocks, before it is cut to a whole block
+    /// (<see cref="Core.DiffusionWorldSettings.ElevationToBlockYExact"/>).
+    /// </param>
     /// <param name="worldX">Column X.</param>
     /// <param name="worldZ">Column Z.</param>
     /// <param name="seaLevel">The world's sea level.</param>
-    /// <returns>The ground brought down into the valley; never higher than <paramref name="y"/>.</returns>
-    public static int ValleyHeightAt(int y, int worldX, int worldZ, int seaLevel)
+    /// <returns>
+    /// The ground brought down into the valley, as a whole block; never higher than the floor of
+    /// <paramref name="groundY"/>, which is what it is outside a valley.
+    /// </returns>
+    public static int ValleyHeightAt(double groundY, int worldX, int worldZ, int seaLevel)
     {
+        int y = (int)Math.Floor(groundY);
         if (!CanShapeValleys || y <= ValleyFloorY(seaLevel)) return y;
 
         object context = CachedChunkContext(worldX >> 5, worldZ >> 5);
         if (!HasSegments(context)) return y;
 
-        return SampleAt(context, worldX, worldZ) is { } sample ? ValleyHeight(y, sample, worldX, worldZ, seaLevel) : y;
+        return SampleAt(context, worldX, worldZ) is { } sample ? ValleyHeight(groundY, sample, worldX, worldZ, seaLevel) : y;
     }
 
     /// <summary>

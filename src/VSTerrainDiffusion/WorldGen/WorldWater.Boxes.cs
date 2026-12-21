@@ -116,7 +116,7 @@ public sealed partial class WorldWater
         var runoff = new float[_box * _box];
         if (_valleys == null)
         {
-            ReadSquare(x0, z0, _box, heights, runoff, null);
+            ReadSquare(x0, z0, _box, heights, runoff);
             return new BoxInput(heights, runoff);
         }
 
@@ -126,10 +126,9 @@ public sealed partial class WorldWater
                               FloorDiv(z0 + _box - 1, ChunkBlocks) * ChunkBlocks - cz0) / ChunkBlocks + 1) * ChunkBlocks;
         var wideHeights = new float[cover * cover];
         var wideRunoff = new float[cover * cover];
-        var modelY = new int[cover * cover];
-        ReadSquare(cx0, cz0, cover, wideHeights, wideRunoff, modelY);
+        ReadSquare(cx0, cz0, cover, wideHeights, wideRunoff);
         // The ground as built: Rivers' valleys lowered and its wet channels sea, so lakes drain into them.
-        _valleys.Lower(cx0, cz0, cover, wideHeights, modelY);
+        _valleys.Lower(cx0, cz0, cover, wideHeights);
         for (int row = 0; row < _box; row++)
         {
             int source = (row + z0 - cz0) * cover + x0 - cx0;
@@ -140,10 +139,10 @@ public sealed partial class WorldWater
     }
 
     /// <summary>
-    /// Copies a square of the terrain's heights and runoff (and, where asked, the model's surface blocks),
+    /// Copies a square of the terrain's heights and runoff,
     /// row-major, generating the terrain tiles under it that are not made yet.
     /// </summary>
-    private void ReadSquare(int x0, int z0, int size, float[] heights, float[] runoff, int[] modelY)
+    private void ReadSquare(int x0, int z0, int size, float[] heights, float[] runoff)
     {
         for (int tz = FloorDiv(z0, _terrainTile); tz <= FloorDiv(z0 + size - 1, _terrainTile); tz++)
         for (int tx = FloorDiv(x0, _terrainTile); tx <= FloorDiv(x0 + size - 1, _terrainTile); tx++)
@@ -159,7 +158,6 @@ public sealed partial class WorldWater
                 {
                     heights[target] = part.ElevationMeters[source];
                     runoff[target] = Runoff.Turc(part.PrecipitationMm[source], part.TemperatureC[source]);
-                    if (modelY != null) modelY[target] = part.SurfaceY[source];
                 }
             }
         }

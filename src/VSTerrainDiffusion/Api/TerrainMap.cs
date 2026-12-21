@@ -60,7 +60,7 @@ public sealed class TerrainMap
         {
             TerrainTile tile = provider.GetTileAt(blockX, blockZ);
             int index = tile.Index(FloorMod(blockX - tile.BlockX, tile.Size), FloorMod(blockZ - tile.BlockZ, tile.Size));
-            return new TerrainColumn(tile.ElevationMeters[index], provider.BuiltSurfaceY(tile.SurfaceY[index], blockX, blockZ));
+            return new TerrainColumn(tile.ElevationMeters[index], provider.BuiltSurfaceY(tile, index, blockX, blockZ));
         }
         catch (Exception e) when (DiffusionWorld.IsFailure(e))
         {
@@ -241,7 +241,7 @@ public sealed class TerrainMap
                         int from = tile.Index(bx - tile.BlockX, bz - tile.BlockZ);
                         int to = (bz - area.MinZ) * width + (bx - area.MinX);
                         elevations[to] = tile.ElevationMeters[from];
-                        surfaceYs[to] = provider.BuiltSurfaceY(tile.SurfaceY[from], bx, bz);
+                        surfaceYs[to] = provider.BuiltSurfaceY(tile, from, bx, bz);
                     }
                 }
             }
