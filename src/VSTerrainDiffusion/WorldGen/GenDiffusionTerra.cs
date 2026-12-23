@@ -91,8 +91,11 @@ public sealed partial class GenDiffusionTerra
         /// <summary>The ground as built: the model's, moved by the water solver, the border taper and Rivers' valleys.</summary>
         public readonly int[] SurfaceY = new int[ChunkSize * ChunkSize];
 
-        /// <summary>Whether the model put the column below sea level.</summary>
-        public readonly bool[] IsOcean = new bool[ChunkSize * ChunkSize];
+        /// <summary>
+        /// Whether the column holds the open sea's salt water (<see cref="OpenSea"/>): not merely below 0 m, but
+        /// joined to the sea, or a river's mouth.
+        /// </summary>
+        public readonly bool[] IsSea = new bool[ChunkSize * ChunkSize];
 
         /// <summary>Whether fresh water at the column's surface freezes as it is placed.</summary>
         public readonly bool[] Freezes = new bool[ChunkSize * ChunkSize];
@@ -149,8 +152,10 @@ public sealed partial class GenDiffusionTerra
         plan.RiverColumn = riverColumn;
 
         // A chunk normally sits inside a single terrain tile; threading the tile through the loop
-        // keeps that to one cache lookup instead of one per block column.
-        TerrainTile tile = null;
+        // keeps that to one cache lookup instead of one per block column. Which of its columns are the
+        // open sea's is looked up once per tile too.
+        TerrainTile tile = null, seaTile = null;
+        ColumnSea[] sea = null;
 
         for (int lz = 0; lz < ChunkSize; lz++)
         {
@@ -160,7 +165,11 @@ public sealed partial class GenDiffusionTerra
                 int worldX = chunkX * ChunkSize + lx;
                 int index2d = lz * ChunkSize + lx;
 
-                _provider.GetTileAt(worldX, worldZ, ref tile);
+                if (!ReferenceEquals(_provider.GetTileAt(worldX, worldZ, ref tile), seaTile))
+                {
+                    seaTile = tile;
+                    sea = _provider.OpenSea.For(tile);
+                }
                 int tileIndex = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
 
                 // The model's ground, as the water solver left it. Kept before it is cut to a whole block
@@ -197,7 +206,7 @@ public sealed partial class GenDiffusionTerra
 
                 y = GameMath.Clamp(y, 1, _mapSizeY - 2);
                 surfaceY[index2d] = y;
-                plan.IsOcean[index2d] = tile.ElevationMeters[tileIndex] < 0f;
+                plan.IsSea[index2d] = sea?[tileIndex] == ColumnSea.Open;
                 plan.Freezes[index2d] = tile.TemperatureC[tileIndex] < WaterFreezingTempOnGen;
 
                 // A column the border taper moved no longer has the height the lake was worked out
@@ -256,7 +265,7 @@ public sealed partial class GenDiffusionTerra
         ushort[] terrainHeightMap = mapChunk.WorldGenTerrainHeightMap;
         int[] groundY = plan.SurfaceY;
         int[] waterTop = plan.WaterTop;
-        bool[] isOcean = plan.IsOcean;
+        bool[] isSea = plan.IsSea;
         bool[] isLake = plan.IsLake;
         bool[] freezes = plan.Freezes;
         RiversCompat.Sample[] riverColumn = plan.RiverColumn;
@@ -286,7 +295,9 @@ public sealed partial class GenDiffusionTerra
                 int index2d = lz * ChunkSize + lx;
                 int surface = groundY[index2d];
                 int top = waterTop[index2d];
-                int waterId = isOcean[index2d] && !isLake[index2d] ? saltWaterId : freshWaterId;
+                // Salt only where the water is the open sea's; hollows below 0 m and rivers short of their
+                // mouths are fresh.
+                int waterId = isSea[index2d] && !isLake[index2d] ? saltWaterId : freshWaterId;
 
                 for (int y = solidTo + 1; y <= fillTop; y++)
                 {
@@ -296,13 +307,14 @@ public sealed partial class GenDiffusionTerra
                     if (y <= surface)
                     {
                         // Inside a channel the rock is left out, which is what makes the river a
-                        // river rather than a damp line on a hillside.
+                        // river rather than a damp line on a hillside. Its water is the column's: fresh,
+                        // and salt only where the river has opened into the sea.
                         if (riverColumn != null &&
                             RiversCompat.Carved(riverColumn[index2d], y, _seaLevel, _mapSizeY))
                         {
                             if (y <= top)
                             {
-                                blocks.SetFluid(index3d, freshWaterId);
+                                blocks.SetFluid(index3d, waterId);
                             }
                             continue;
                         }

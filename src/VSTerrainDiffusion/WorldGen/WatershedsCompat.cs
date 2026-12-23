@@ -436,6 +436,10 @@ public static class WatershedsCompat
     private static void BeforeChunk(int chunkX, int chunkZ)
     {
         CurrentChunk.Value = new ChunkRef { X = chunkX, Z = chunkZ };
+
+        // Which of the chunk's columns are the open sea's, worked out here once rather than by every one of
+        // Watersheds' column workers racing to be first (BeforeColumn).
+        _provider.OpenSea.For(_provider.GetTileAt(chunkX * 32, chunkZ * 32));
     }
 
     /// <summary>
@@ -463,10 +467,10 @@ public static class WatershedsCompat
         int index = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
         int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream);
 
-        // Salt below the model's own sea, fresh everywhere else, which is the rule this mod's
-        // terrain generator uses too. Watersheds turns the topmost block of a cold fresh column
-        // into lake ice on its way in, so that still happens.
-        int waterBlockId = tile.ElevationMeters[index] < 0f ? _saltWaterId : _freshWaterId;
+        // Salt where the water is the open sea's, fresh everywhere else (hollows below 0 m included),
+        // which is the rule this mod's terrain generator uses too (OpenSea). Watersheds turns the
+        // topmost block of a cold fresh column into lake ice on its way in, so that still happens.
+        int waterBlockId = _provider.OpenSea.IsOpen(tile, index) ? _saltWaterId : _freshWaterId;
 
         BitArray solid = _writeColumn(__instance, chunkIndex2d, waterBlockId);
         solid.SetAll(false);

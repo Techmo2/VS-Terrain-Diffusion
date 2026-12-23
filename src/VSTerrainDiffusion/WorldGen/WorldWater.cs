@@ -223,7 +223,7 @@ public sealed partial class WorldWater : IDisposable
         TerrainTile tile = _provider.GetTileAt(blockX, blockZ);
         int index = tile.Index(blockX - tile.BlockX, blockZ - tile.BlockZ);
         int shift = water.GroundShift?[column] ?? 0;
-        if (tile.ElevationMeters[index] < 0f) return false;   // the sea, not a lake
+        if (_provider.OpenSea.IsOpen(tile, index)) return false;   // the sea, not a lake
         int surface = _valleys != null
             ? _provider.BuiltSurfaceY(_provider.ModelSurfaceY(tile, index) + shift, blockX, blockZ)
             : tile.SurfaceY[index] + shift;

@@ -14,8 +14,8 @@ namespace VSTerrainDiffusion.WorldGen;
 public sealed partial class WorldWater
 {
     /// <summary>What the solver reads of a box.</summary>
-    /// <param name="Heights">Its heights, metres, row-major (lowered into Rivers' valleys with
-    /// <see cref="_valleys"/>).</param>
+    /// <param name="Heights">Its heights, metres, row-major: hollows raised to <see cref="HollowMeters"/>, and
+    /// lowered into Rivers' valleys with <see cref="_valleys"/>.</param>
     /// <param name="Runoff">Its runoff, mm/yr, row-major.</param>
     private sealed record BoxInput(float[] Heights, float[] Runoff);
 
@@ -139,8 +139,22 @@ public sealed partial class WorldWater
     }
 
     /// <summary>
+    /// The height a land-locked hollow (<see cref="OpenSea.HollowsWithin"/>) is given for the solver: just above
+    /// 0 m, the lowest height the water library takes for land rather than sea.
+    /// </summary>
+    /// <remarks>
+    /// The library makes every cell at or below 0 m a sea outlet, so a hollow below 0 m would drain to
+    /// nowhere and hold no lake. As land it floods to the level it spills at, which <see cref="LakeColumn"/>
+    /// turns into a lake where that is at sea level or above; the terrain pass lays the water over the
+    /// hollow's own ground. Its block (<see cref="Core.DiffusionWorldSettings.ElevationToBlockY"/>) is the
+    /// sea's surface row, so a lake must stand at least a block above that.
+    /// </remarks>
+    private static readonly float HollowMeters = MathF.BitIncrement(0f);
+
+    /// <summary>
     /// Copies a square of the terrain's heights and runoff,
-    /// row-major, generating the terrain tiles under it that are not made yet.
+    /// row-major, generating the terrain tiles under it that are not made yet. The land-locked hollows found
+    /// within the square (<see cref="OpenSea.HollowsWithin"/>) are raised to <see cref="HollowMeters"/>.
     /// </summary>
     private void ReadSquare(int x0, int z0, int size, float[] heights, float[] runoff)
     {
@@ -160,6 +174,13 @@ public sealed partial class WorldWater
                     runoff[target] = Runoff.Turc(part.PrecipitationMm[source], part.TemperatureC[source]);
                 }
             }
+        }
+
+        bool[] hollows = _provider.OpenSea.HollowsWithin(x0, z0, size, heights);
+        if (hollows == null) return;
+        for (int cell = 0; cell < hollows.Length; cell++)
+        {
+            if (hollows[cell]) heights[cell] = HollowMeters;
         }
     }
 

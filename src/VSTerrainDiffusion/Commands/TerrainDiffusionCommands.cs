@@ -176,6 +176,7 @@ public sealed class TerrainDiffusionCommands
             $"Debug map: {(debugMap?.IsRunning == true ? debugMap.Url : "off")}",
             $"Tiles generated: {provider.TilesGenerated}",
             $"Water: {(water == null ? "off" : water.Describe())}",
+            $"Open sea: {provider.OpenSea.Describe()}",
             $"Tile database: {DescribeTileStore(provider.Store)}",
             $"Pregeneration: {(pregen == null ? "none" : pregen.Describe())}",
             $"Tile size: {provider.TileSize}x{provider.TileSize} blocks",

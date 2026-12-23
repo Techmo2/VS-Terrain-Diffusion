@@ -71,7 +71,8 @@ public sealed partial class WorldWater
 
     /// <summary>
     /// What <see cref="ReadInput"/> reads of a box: the box, widened to whole chunks when Rivers'
-    /// valleys are lowered into it, since those are sampled chunk by chunk.
+    /// valleys are lowered into it, since those are sampled chunk by chunk. Its hollows are found within that
+    /// square alone (<see cref="OpenSea.HollowsWithin"/>), so they read nothing further.
     /// </summary>
     private BlockRect ReadRectangle(BoxCoord box)
     {

@@ -166,10 +166,25 @@ watershed.
   up to 48 boxes (~4.5 MB each). Evicted boxes are re-solved from the
   [tile database](servers.md#tile-database).
 
+### Salt and fresh water
+
+Only the open sea is salt (`OpenSea`). Columns below 0 m outside river zones (Rivers channels plus 96
+blocks, which covers the model's wider river valleys) form 8-connected bodies:
+
+- **Open sea.** A body at least 128 blocks across on either axis. Salt.
+- **Hollow.** A smaller body. Fresh. The lake solver reads it as land just above 0 m, so it fills to its
+  spill level, or to sea level when that is lower. A hollow cut by a box edge fills to sea level.
+- **River zones.** Fresh, except where most non-zone columns in the 385-block square around a column are
+  open sea. Rivers turn salt at the coastline.
+
+Each tile is classified over a window 320 blocks past its edges, so every column gets the same answer from
+any tile. Watersheds' water follows the same rule.
+
 ### Older worlds
 
 | Created with | Result |
 | ------------ | ------ |
+| Salt below every 0 m column (before 2026-12-22) | Generated chunks keep their salt ponds and rivers; new chunks follow the current rule. A pond crossing the edge of old ground can be half salt |
 | No lakes | Dry |
 | Earlier lake versions | Current lakes |
 | This mod's own rivers (before 2026-12-16) | Current lakes. Built rivers remain; new chunks get none. `vsterraindiffusion:riverwater-*` blocks show as unknown |
