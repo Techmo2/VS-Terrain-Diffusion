@@ -3,7 +3,7 @@
   "modid": "vsterraindiffusion",
   "name": "VS Terrain Diffusion",
   "authors": [ "Techmo" ],
-  "description": "Replaces Vintage Story's terrain and climate generation with the Terrain Diffusion neural model, producing real-world-like continents, mountain ranges, biomes and seasons. Install on clients too to keep their weather in step with the server; not required.",
+  "description": "Replaces terrain and climate generation with the Terrain Diffusion neural model: real-world-like continents, mountains, biomes and seasons. Optional on clients, where it keeps weather in step with the server.",
   "version": "0.12.0",
   "side": "universal",
   "requiredOnClient": true,
