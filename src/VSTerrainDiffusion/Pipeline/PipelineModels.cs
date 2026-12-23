@@ -57,7 +57,7 @@ public sealed class PipelineModels : IDisposable
     public IModelRunner Decoder { get; private set; }
 
     /// <summary>
-    /// The base model with the river control adapter (<see cref="BaseModelSpec.RiversFp16"/>), or null unless
+    /// The river-aware base (<see cref="BaseModelSpec.RiverAwareFp16"/>) steered along the rivers, or null unless
     /// the world's base model carves rivers. Its inputs are the base's plus the control image and its strength.
     /// </summary>
     public IModelRunner Controlled { get; private set; }
@@ -370,9 +370,9 @@ public sealed class PipelineModels : IDisposable
     }
 
     /// <summary>
-    /// Loads the world's base model. The river model (<see cref="BaseModelSpec.RiversFp16"/>) is loaded
-    /// in the base's place: its steered view becomes <see cref="Controlled"/> and its bare view, the
-    /// adapter switched off, <see cref="Base"/>, so one graph holds the base's weights, not two.
+    /// Loads the world's base model. The river model (<see cref="BaseModelSpec.RiverAwareFp16"/>) is loaded
+    /// in the base's place: its steered view becomes <see cref="Controlled"/> and its bare view, at strength 0,
+    /// <see cref="Base"/>, so one graph holds the base's weights, not two.
     /// </summary>
     /// <param name="path">The base model's file (<see cref="ModelAssetManager.ResolveBasePath"/>).</param>
     /// <param name="carvesRivers">Whether it is the river model.</param>

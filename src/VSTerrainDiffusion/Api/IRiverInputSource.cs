@@ -5,8 +5,8 @@ namespace VSTerrainDiffusion.Api;
 /// terrain is generated around them: valleys where the rivers are, at the levels they flow at.
 ///
 /// <para><b>Who reads the drawing.</b> Only a base model that takes rivers as inputs (the world's "Base
-/// model" setting: <c>rivers-fp16</c> or <c>riveraware-fp16</c>). With any other base model sources are
-/// still registered but never asked to draw.</para>
+/// model" setting: <c>riveraware-fp16</c>). With any other base model sources are still registered but
+/// never asked to draw.</para>
 ///
 /// <para><b>How to provide one.</b> Implement this and pass it to <see cref="RiverInputs.Register"/> from
 /// your mod's <c>StartServerSide</c>, or anywhere before the world's generator initialises

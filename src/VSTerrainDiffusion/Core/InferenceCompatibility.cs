@@ -26,13 +26,13 @@ public sealed class InferenceCompatibility
     public static readonly string[] AllDecoderPrecisions = { "fp32", "fp16", "int8", "fp8", "int8-w8a8", "int8w", "modelopt-3m" };
 
     /// <summary>
-    /// The quantization study's graphs (terrain-diffusion <c>onnx/quantization/</c>, 2026-12-16), for testing:
-    /// Q/DQ ONNX graphs, decoders and base models, that only a GPU provider runs at speed. "fp8" is uniform FP8
-    /// (E4M3, weights and activations); "int8-w8a8" uniform INT8 weights and activations; "int8w" INT8 weights
-    /// only; "modelopt-Nm" ModelOpt AutoQuantize's mixed plan for an RMS target of N metres.
+    /// The quantization study's decoder graphs (terrain-diffusion <c>onnx/quantization/</c>, 2026-12-16), for
+    /// testing: Q/DQ ONNX graphs that only a GPU provider runs at speed. "fp8" is uniform FP8 (E4M3, weights and
+    /// activations); "int8-w8a8" uniform INT8 weights and activations; "int8w" INT8 weights only; "modelopt-3m"
+    /// ModelOpt AutoQuantize's mixed plan for an RMS target of 3 metres. (The study's base models were in
+    /// development builds of 0.12.0 only; see <see cref="Pipeline.BaseModelSpec.RetiredCodes"/>.)
     /// </summary>
-    public static readonly string[] QuantizedPrecisions =
-        { "fp8", "int8-w8a8", "int8w", "modelopt-3m", "modelopt-5m", "modelopt-10m" };
+    public static readonly string[] QuantizedPrecisions = { "fp8", "int8-w8a8", "int8w", "modelopt-3m" };
 
     /// <summary>The providers that run on a GPU, and so the only ones FP16 models are worth running on.</summary>
     private static readonly string[] GpuDevices = { "cuda", "tensorrt-rtx", "rocm", "directml", "coreml" };
@@ -200,9 +200,16 @@ public sealed class InferenceCompatibility
     }
 
     /// <summary>Why the base model <paramref name="code"/> names cannot run here, or null when it can.</summary>
+    /// <remarks>
+    /// A model an earlier version offered gets its own reason: the world was made with it, so another model
+    /// draws different ground and an explored world would show seams where the new ground meets the old.
+    /// </remarks>
     private string BaseModelProblem(string code) => Pipeline.BaseModelSpec.TryByCode(code) is { } model
         ? PrecisionProblem(model.Precision)
-        : $"it is not one of {string.Join(", ", Pipeline.BaseModelSpec.AllCodes)}";
+        : Pipeline.BaseModelSpec.IsRetired(code)
+            ? "it was only in development builds of 0.12.0 and has been removed. Another base model draws " +
+              "different terrain, so on an explored world new chunks will not meet the old ones"
+            : $"it is not one of {string.Join(", ", Pipeline.BaseModelSpec.AllCodes)}";
 
     /// <summary>Why <paramref name="precision"/> cannot run here, or null when it can.</summary>
     private string PrecisionProblem(string precision) => precision switch

@@ -21,10 +21,10 @@ namespace VSTerrainDiffusion.Pipeline;
 /// </remarks>
 public sealed partial class WorldPipeline
 {
-    /// <summary>The base model with the river control adapter; null when river control is off.</summary>
+    /// <summary>The river-aware base, steered; null when river control is off.</summary>
     private readonly IModelRunner _controlledModel;
 
-    /// <summary>How strongly the world's adapter steers.</summary>
+    /// <summary>How strongly the world's river model follows the rivers (its <c>control_scale</c>).</summary>
     private readonly float _riverStrength;
 
     /// <summary>Whether the latent steps are steered along rivers (the world's base model reads them).</summary>
