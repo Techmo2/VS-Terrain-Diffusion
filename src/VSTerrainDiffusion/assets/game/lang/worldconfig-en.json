@@ -107,6 +107,7 @@
   "worldattribute-terraindiffusionShrubDensity-unit": "{0}%",
   "worldattribute-terraindiffusionWinterAmplification": "Winter severity",
   "worldattribute-terraindiffusionWinterAmplification-desc": "How much deeper winters get away from the equator: below the annual mean, temperatures swing further by this share at the poles, half of it halfway there. 80% matches vanilla's coldest months. Summers are unchanged; can be changed at any time.",
+  "worldattribute-terraindiffusionWinterAmplification-unit": "{0}%",
   "worldattribute-terraindiffusionBandedRainfallBias": "Banded rainfall correction",
   "worldattribute-terraindiffusionBandedRainfallBias-desc": "Asks the model for a third less rain along the latitude bands, a correction measured on the original latitude profile. Off for new worlds.",
   "worldattribute-terraindiffusionWaterFill": "Lakes",
