@@ -91,7 +91,7 @@ internal sealed class OnnxSession : IDisposable
         bool offloadProvider = ConfiguredProviderEnabled && !spec.CpuOnly && spec.Offload;
         _graphPath = spec.OptimizedPath == null
             ? spec.SourcePath
-            : OptimizeAtRuntime(spec.SourcePath, spec.OptimizedPath, spec.Name);
+            : OptimizeAtRuntime(spec.SourcePath, spec.OptimizedPath, spec.Name, CacheLevel(spec));
         _graphSize = new FileInfo(_graphPath).Length;
         _graphBytes = spec.LoadFromFile ? null : File.ReadAllBytes(_graphPath);
 
@@ -107,7 +107,7 @@ internal sealed class OnnxSession : IDisposable
         {
             WorkerLog.Warning($"Cached optimised graph for '{spec.Name}' could not be loaded ({e.Message}); rebuilding it");
             _providerUnavailable = providerUnavailableBeforeProbe;
-            _graphPath = OptimizeAtRuntime(spec.SourcePath, spec.OptimizedPath!, spec.Name, rebuild: true);
+            _graphPath = OptimizeAtRuntime(spec.SourcePath, spec.OptimizedPath!, spec.Name, CacheLevel(spec), rebuild: true);
             _graphSize = new FileInfo(_graphPath).Length;
             _graphBytes = spec.LoadFromFile ? null : File.ReadAllBytes(_graphPath);
             probe = CreateSession(configured: !offloadProvider);
@@ -431,10 +431,29 @@ internal sealed class OnnxSession : IDisposable
     }
 
     /// <summary>
+    /// How far the cached graph is optimised: the extended level for a session on the CPU, the basic
+    /// level when the game asks (<see cref="ModelSpec.BasicOptimizationsOnly"/>). The cache is written
+    /// by a session with no provider, so extended fusions in it are the CPU's, which an accelerated
+    /// provider may have no kernel for.
+    /// </summary>
+    /// <param name="spec">The model being loaded.</param>
+    /// <returns>The level to cache at.</returns>
+    private static GraphOptimizationLevel CacheLevel(ModelSpec spec) => spec.BasicOptimizationsOnly
+        ? GraphOptimizationLevel.ORT_ENABLE_BASIC
+        : GraphOptimizationLevel.ORT_ENABLE_EXTENDED;
+
+    /// <summary>
     /// Runs the graph optimiser once and caches the result on disk, so later starts skip the
     /// (slow) constant folding and fusion passes. Falls back to the raw graph on any failure.
     /// </summary>
-    private static string OptimizeAtRuntime(string sourcePath, string cachePath, string name, bool rebuild = false)
+    /// <param name="sourcePath">The graph as downloaded.</param>
+    /// <param name="cachePath">Where the optimised graph is kept.</param>
+    /// <param name="name">The model's role, for the log.</param>
+    /// <param name="level">How far to optimise (<see cref="CacheLevel"/>).</param>
+    /// <param name="rebuild">Replace a cached graph that would not load.</param>
+    /// <returns>The graph to create sessions from.</returns>
+    private static string OptimizeAtRuntime(string sourcePath, string cachePath, string name,
+                                            GraphOptimizationLevel level, bool rebuild = false)
     {
         try
         {
@@ -450,7 +469,7 @@ internal sealed class OnnxSession : IDisposable
 
             using (var options = new SessionOptions
                    {
-                       GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_EXTENDED,
+                       GraphOptimizationLevel = level,
                        OptimizedModelFilePath = tempPath,
                        LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
                    })

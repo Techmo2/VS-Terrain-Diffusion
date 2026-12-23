@@ -217,6 +217,14 @@ internal sealed class ModelSpec
     /// </summary>
     public string? OptimizedPath { get; set; }
 
+    /// <summary>
+    /// Cache only ONNX Runtime's basic optimisations in <see cref="OptimizedPath"/>, for a session on an
+    /// accelerated provider. The extended level fuses nodes by the provider each one is assigned to, and
+    /// the cache is written without a provider, so its fusions would be the CPU's (see
+    /// <c>OnnxModel.CachesExtendedOptimizations</c>). The session applies the rest as it loads.
+    /// </summary>
+    public bool BasicOptimizationsOnly { get; set; }
+
     /// <summary>Open the graph from its file rather than reading it into memory first.</summary>
     public bool LoadFromFile { get; set; }
 

@@ -65,7 +65,8 @@ public sealed class OnnxModel : IModelRunner
             // MIGraphX likewise, which compiles whole graphs and has no kernels for those ops either.
             OptimizedPath = worker.Provider is InferenceProvider.TensorRtRtx or InferenceProvider.Rocm
                 ? null
-                : OptimizedPath(modelFilePath, name, worker.Provider),
+                : OptimizedPath(modelFilePath, name, worker.Provider, logger),
+            BasicOptimizationsOnly = !CachesExtendedOptimizations(worker.Provider),
             LoadFromFile = settings.ModelLoadMode != "memory",
             Offload = settings.OffloadModels,
             CpuThreads = settings.CpuThreadsOr(0),
@@ -139,16 +140,71 @@ public sealed class OnnxModel : IModelRunner
     }
 
     /// <summary>
-    /// Where the worker caches this graph after ONNX Runtime's optimiser has run over it, keyed by
-    /// the graph's contents, the runtime version and the provider it was optimised for.
+    /// Whether the cached graph may carry ONNX Runtime's extended optimisations, or only its basic ones.
+    ///
+    /// The extended level fuses nodes according to the provider each one is assigned to, and the worker
+    /// writes the cache from a session with no provider appended, so every fusion in it is the CPU's.
+    /// That is only safe where the session runs on the CPU (OpenVINO shares the CPU cache). Anywhere
+    /// else the fused nodes may have no kernel: the river-aware base model has a convolution feeding a
+    /// Tanh, the CPU fuses the pair, the CUDA provider's fused convolution supports no Tanh, and new
+    /// worlds, which run that model by default, fell back to the CPU on "auto" on Linux. Other
+    /// providers therefore cache only the basic, provider-independent passes, such as constant
+    /// folding; their sessions still load at the full level and fuse what their own provider supports.
     /// </summary>
-    private static string OptimizedPath(string sourcePath, string name, InferenceProvider provider)
+    /// <param name="provider">The provider sessions are planned to run on.</param>
+    /// <returns>True for the CPU and OpenVINO.</returns>
+    private static bool CachesExtendedOptimizations(InferenceProvider provider) =>
+        provider is InferenceProvider.Cpu or InferenceProvider.OpenVino;
+
+    /// <summary>
+    /// Where the worker caches this graph after ONNX Runtime's optimiser has run over it, keyed by
+    /// the graph's contents, the runtime version, the provider it was optimised for and, for an
+    /// accelerated provider, "basic" (<see cref="CachesExtendedOptimizations"/>).
+    ///
+    /// Deletes the cache an accelerated provider kept under the old name, without the level: built
+    /// at the extended level, it is the one that could carry fusions the provider cannot run, and
+    /// nothing reads it any more.
+    /// </summary>
+    /// <param name="sourcePath">The graph as downloaded.</param>
+    /// <param name="name">The model's role, which starts the file name.</param>
+    /// <param name="provider">The provider sessions are planned to run on.</param>
+    /// <param name="logger">The server log, for the deletion.</param>
+    /// <returns>The cache file's path.</returns>
+    private static string OptimizedPath(string sourcePath, string name, InferenceProvider provider, ILogger logger)
     {
         string hash = ModelAssetManager.Sha256Hex(sourcePath)[..16];
         if (provider == InferenceProvider.OpenVino) provider = InferenceProvider.Cpu;
-        string fileName = $"{name}-{OnnxRuntimeBootstrap.OnnxRuntimeVersion}-{provider}-{hash}.onnx"
-            .ToLowerInvariant();
-        return Path.Combine(DiffusionPaths.OptimizedModelDirectory, fileName);
+        string stem = $"{name}-{OnnxRuntimeBootstrap.OnnxRuntimeVersion}-{provider}";
+        if (CachesExtendedOptimizations(provider))
+            return CachePath($"{stem}-{hash}.onnx");
+
+        DeleteStaleCache(CachePath($"{stem}-{hash}.onnx"), logger);
+        return CachePath($"{stem}-basic-{hash}.onnx");
+    }
+
+    /// <summary>A file in the optimised graph cache, named in lower case.</summary>
+    /// <param name="fileName">The file's name.</param>
+    /// <returns>Its path.</returns>
+    private static string CachePath(string fileName) =>
+        Path.Combine(DiffusionPaths.OptimizedModelDirectory, fileName.ToLowerInvariant());
+
+    /// <summary>Deletes an obsolete cache file if there is one. A file that will not go is left.</summary>
+    /// <param name="path">The file.</param>
+    /// <param name="logger">The server log.</param>
+    private static void DeleteStaleCache(string path, ILogger logger)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            File.Delete(path);
+            logger.Notification("[{0}] Deleted the obsolete optimised graph '{1}'.",
+                DiffusionPaths.ModId, Path.GetFileName(path));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            logger.Warning("[{0}] Could not delete the obsolete optimised graph '{1}': {2}",
+                DiffusionPaths.ModId, Path.GetFileName(path), e.Message);
+        }
     }
 
     /// <summary>Unloads the model from the worker. Safe to call twice.</summary>
