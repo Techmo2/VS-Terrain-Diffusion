@@ -1,83 +1,85 @@
 # World settings
 
-Set in the Customize screen's **Terrain Diffusion** tab and saved with the world. On a dedicated
-server, set them under `WorldConfig.WorldConfiguration` in `serverconfig.json`. To change one on an
-existing world, use `/worldconfig <code> <value>`.
+Set in the Customize screen's **Terrain Diffusion** tab and stored with the world. On a dedicated server,
+set them under `WorldConfig.WorldConfiguration` in `serverconfig.json`. On an existing world, use
+`/worldconfig <code> <value>`.
 
-Every code below starts with `terraindiffusion`, which the tables leave out.
+Codes below omit the `terraindiffusion` prefix.
 
 ## Terrain
 
 | Code                   | Default | Effect |
 | ---------------------- | ------- | ------ |
-| `Enabled`              | on      | Off falls back to vanilla terrain. |
-| `Scale`                | 10 m    | Metres per block, horizontally and vertically. `1`–`6` = 30, 15, 10, 7.5, 6, 5 m. |
-| `VerticalExaggeration` | 1x      | Multiplies terrain height. |
-| `SeaLevel`             | 128     | Fixes the sea at Y 128, so a taller world adds height above it. `vanilla` puts it at 43% of world height. |
-| `CoarsePooling`        | off     | `2` or `4` packs that many times the landscape into the same distance. |
-| `CoarsePoolMode`       | average | `extreme` keeps each cell's highest peak and deepest valley. |
-| `DetailRedraw`         | 35      | Hundredths of the detail model's first pass that is redrawn. |
-| `HeightNoise`          | 0       | Random height per ~8 km cell, in hundredths of √m (200 ≈ ±100 m at 600 m). |
+| `Enabled`              | on      | Off: vanilla terrain. |
+| `Scale`                | 10 m    | Metres per block, horizontal and vertical. `1`–`6` = 30, 15, 10, 7.5, 6, 5 m. |
+| `VerticalExaggeration` | 1×      | Height multiplier. |
+| `SeaLevel`             | 128     | Sea at Y 128 at any world height. `vanilla`: 43 % of world height. |
+| `CoarsePooling`        | off     | `2`, `4`: pools each 2 × 2 or 4 × 4 block of coarse cells into one, bringing features 2× or 4× closer and steepening relief. |
+| `CoarsePoolMode`       | average | `extreme`: each pooled cell keeps the block's highest ground and lowest valley floor. |
+| `DetailRedraw`         | 35      | Hundredths of the base model's first pass discarded and redrawn. 35 is the model author's optimum; higher varies coastlines and small valleys more. |
+| `HeightNoise`          | 0       | Random height per coarse cell (7.68 km), in hundredths of √m; none at the coast. 200 ≈ ±100 m at 600 m. |
 
 ## Climate
 
 | Code                    | Default  | Effect |
 | ----------------------- | -------- | ------ |
-| `Climate`               | full     | `off` makes terrain only. |
-| `ClimateModel`          | seasonal | `annual` is the older model, with no seasonal shape or Köppen classes. The two draw different land from one seed. |
-| `AltitudeCooling`       | 100%     | Each 100% above 100% takes another 6.5 °C/km off. |
-| `WinterAmplification`   | 80       | Deepens winters with latitude, as vanilla does. Can change any time. |
-| `BandedRainfallBias`    | off      | The older latitude rainfall plan. |
-| `ForestDensity`         | 100%     | Scales forest cover. Trees go as its square. |
-| `ShrubDensity`          | 100%     | Scales shrub cover. |
+| `Climate`               | full     | `off`: terrain only; vanilla climate. |
+| `ClimateModel`          | seasonal | `annual`: older coarse model, without seasonal shape or Köppen classes. Generates different land from the same seed. |
+| `AltitudeCooling`       | 100 %    | Each 100 % above 100 % subtracts a further 6.5 °C/km. |
+| `WinterAmplification`   | 80       | Latitude-dependent winter deepening, as in vanilla. Can change at any time. |
+| `BandedRainfallBias`    | off      | Older latitude rainfall plan. |
+| `ForestDensity`         | 100 %    | Forest cover multiplier; tree count scales with its square. |
+| `ShrubDensity`          | 100 %    | Shrub cover multiplier. |
 
 ## Water
 
-See [Lakes](how-it-works.md#lakes).
+| Code         | Default | Effect |
+| ------------ | ------- | ------ |
+| `WaterFill`  | on      | Lakes ([Lakes](how-it-works.md#lakes)). |
+| `WaterReach` | 3       | Neighbouring boxes a box's lakes read: 1 (5 boxes), 2 (13), 3 (25). A lake spanning box edges is complete only within this reach. Higher is slower. |
 
-| Code                     | Default | Effect |
-| ------------------------ | ------- | ------ |
-| `WaterFill`              | on      | Lakes. |
-| `WaterReach`             | 3       | Boxes out a box's lakes read: 1 (5 boxes), 2 (13), 3 (25). A lake reaching across box edges is seen whole only within this reach. Each step is slower. |
+Rivers come from other mods ([Other mods](other-mods.md)). Worlds created while this mod generated its
+own rivers keep their river settings (`RiverMode`, `RiverWidth`, `BasinLakeDepth`, `BasinCanyonDepth`,
+`RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, `Meander…`, `WaterThreads`); nothing reads
+them.
 
-Rivers come from other mods ([Other mods](other-mods.md)). Worlds made while this mod drew rivers of its
-own still carry their settings (`RiverMode`, `RiverWidth`, `BasinLakeDepth`, `BasinCanyonDepth`, and the
-older `RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, `Meander…` and `WaterThreads`); they
-are kept with the world and read by nothing.
+Loading a world created with a different water version logs a warning: new chunks no longer match
+existing water, leaving a seam at the explored edge.
 
-A world made with another water version gets a warning when it loads: its new chunks no longer
-match the water already built, so the explored edge shows a seam.
+## Models and inference
 
-Inference settings (device, precision, GPU limit) are in the same tab. See
-[Performance](performance.md).
+Base model, river strength, device, precision and GPU limit: see [Performance](performance.md#inference-settings)
+and [River base model](river-control.md).
+
+## Vanilla settings
 
 ### Land and sea
 
-The model is conditioned on the world's ocean map (vanilla's or a mod's, such as Continental World),
-so a 50% world gets about 50% land. The coast follows the map to about one map cell (768
-blocks at 10 m). Islands and lakes smaller than a cell may be lost.
+The model is conditioned on the world's ocean map (vanilla's or a mod's, such as Continental World), so
+50 % landcover yields ~50 % land. The coastline follows the map to within one coarse cell (768 blocks at
+10 m/block); smaller islands and lakes may be lost.
 
-`worldGen.oceanMap: "output"` reverses this. The model invents the continents and the ocean map is
-rewritten to match.
+`worldGen.oceanMap: "output"` reverses the direction: the model generates the continents and the ocean
+map is rewritten to match.
 
 ### Global temperature and precipitation
 
-These are given to the model as conditioning, so forests, soil, snow line and seasons follow. Whatever
-the model can't reach (above "Hot") is applied to its output, as vanilla does.
-`worldGen.globalClimateStrength: 0` applies everything to the output.
+Applied to the model's conditioning, so forests, soil, snow line and seasons follow. The part beyond the
+model's range (above **Hot**) is applied to its output, as in vanilla. `worldGen.globalClimateStrength: 0`
+applies all of it to the output.
 
 ### Latitude
 
-Latitude comes from the game's `polarEquatorDistance`. The model is conditioned on a real zonal
-climate: an equatorial rain belt, deserts at 25°, a storm track at 50° and cold dry poles. Poleward
-of ~80° the last few degrees of cold are added after the model runs. Hemispheres get opposite years.
+Read from the game's `polarEquatorDistance`. The model is conditioned on a zonal climate: equatorial rain
+belt, deserts at 25°, storm track at 50°, cold dry poles. Poleward of ~80° the remaining cooling is added
+after inference. Hemispheres have opposite seasons.
 
 `worldGen.latitudeStrength: 0` removes the gradient.
 
 ### Starting climate
 
-The bands are annual means: hot 28–32 °C, warm 19–23 °C, temperate 6–14 °C, cool −5 to 1 °C,
-icy −15 to −10 °C. The search prefers east–west travel and stops at the first match. If none is in
-range, you spawn at the closest temperature found.
+Bands are annual means: hot 28–32 °C, warm 19–23 °C, temperate 6–14 °C, cool −5 to 1 °C, icy −15 to
+−10 °C. The search favours east–west distance and stops at the first match. Without a match within range,
+the spawn is the closest temperature found.
 
 `worldGen.startingClimateSearch: false` spawns on the nearest land.

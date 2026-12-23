@@ -1,42 +1,44 @@
 # Commands
 
-`/terraindiffusion` or `/tdiff`. Requires the `controlserver` privilege.
+`/terraindiffusion` or `/tdiff`. Requires `controlserver`. Positions are absolute block coordinates.
 
-| Subcommand              | Shows or does |
-| ----------------------- | ------------- |
-| `status`                | Device, world scaling, tiles generated, and where tile time went, stage by stage. |
-| `gpulimit [percent]`    | The GPU limit and time given up to it. With a percentage, sets it and saves it to the world. |
-| `here`                  | Elevation, slope, bioclimate, cover and latitude diagnostics where you stand. |
-| `season <x> <z>`        | The same as `/tdiff here` at a position, plus the year's temperature and rainfall. Works from the console. |
-| `climate [x z]`         | What the [climate API](other-mods.md#climate-api) returns, including the Köppen class. |
-| `column <x> <z>`        | What was generated in a column, next to what the model said. |
-| `tiles [clear]`         | The [tile database](servers.md#tile-database): file, tiles stored, size, reads and writes. `clear` empties it. |
-| `pregen [circle\|square] <radius> [x z]` | Stores every tile within `radius` blocks of `x z` (spawn by default). A bare radius is a circle. See [Pregenerating](servers.md#pregenerating). |
-| `pregen rect <north/south> <east/west> [x z]` | The same over a rectangle, with a radius for each axis. |
-| `pregen [stop]`         | Progress of the running pregeneration, or stops it after the current tile. |
-| `coast [x z]`           | The coarse model's nearest sea to `x z` (you, or spawn, by default), up to about 490 km away, and a land block on its shore. |
-| `map`                   | The debug map's address. |
-| `render <size> [x z] [name]` | Renders the world as built, top down, over a `size`-block square centred on `x z` (spawn by default): `z1.png`, `z2.png`, … and `info.json` in `TerrainDiffusionRenders/<name>/` in the data folder. Generates what is missing first. |
-| `render [stop]`         | Progress of the running render, or stops it. |
+| Subcommand | Function |
+| ---------- | -------- |
+| `status` | Device, world scaling, tiles generated, time per pipeline stage, river input sources. |
+| `gpulimit [percent]` | Shows the GPU limit and time yielded to it; with a value, sets it and saves it to the world. |
+| `here` | Elevation, slope, bioclimate, cover and latitude at the player. |
+| `season <x> <z>` | `here` at a position, plus the annual temperature and precipitation cycle. Console-safe. |
+| `climate [x z]` | [Climate API](other-mods.md#climate-api) output, including the Köppen class. |
+| `column <x> <z>` | Generated block column against the model's values. |
+| `rivers [x z]` | Rivers network around a position. |
+| `coast [x z]` | Nearest coarse-model sea within ~490 km (64 coarse cells) and a land block on its shore. Defaults to the player, then spawn. |
+| `tiles [clear]` | [Tile database](servers.md#tile-database): file, tile count, size, reads, writes. `clear` empties it. |
+| `pregen [circle\|square] <radius> [x z]` | Stores every tile within `radius` blocks of `x z` (default spawn). Bare radius: circle. See [Pregenerating](servers.md#pregenerating). |
+| `pregen rect <north/south> <east/west> [x z]` | Rectangle with a radius per axis. |
+| `pregen [stop]` | Progress; `stop` halts after the current tile. |
+| `render <size> [x z] [name]` | Top-down render of the built world over a `size`-block square centred on `x z` (default spawn), generating missing chunks. Output: `z1.png`, `z2.png`, … and `info.json` in `TerrainDiffusionRenders/<name>/`. |
+| `render [stop]` | Progress; `stop` halts it. |
+| `map` | Debug map address. |
 
-`here` and `season` also show these.
+`here` and `season` also report:
 
-- **Latitude and hemisphere**, with the season the calendar reports there.
-- **Sea-level temperature**, with altitude taken out, and the local lapse rate.
-- **Band temperature and precipitation.** What the latitude band asked for, and how far this column
-  is from it. Single columns scatter several degrees. Consistent drift across many columns is a bug.
+- latitude, hemisphere and the calendar season there;
+- sea-level temperature (altitude removed) and local lapse rate;
+- the latitude band's target temperature and precipitation, and the column's deviation from it.
+  Individual columns deviate by several degrees; a consistent offset across many columns indicates a bug.
 
 ## Debug map
 
-Set `DebugMapPort` in the [mod config](configuration.md) to serve a live, read-only map of what the
-model produces. It listens on loopback by default. `DebugMapBindAddress: "0.0.0.0"` publishes your
-world's terrain to the network. Drag to pan, scroll to zoom, hover for every layer at a column.
+Live, read-only web map of the model output. Enabled by `DebugMapPort` in the
+[mod config](configuration.md); listens on loopback unless `DebugMapBindAddress` is changed
+(`"0.0.0.0"` exposes the world's terrain to the network). Drag to pan, scroll to zoom, hover for every
+layer at a column.
 
 | Group               | Layers |
 | ------------------- | ------ |
-| Coarse model input  | Requested elevation, temperature, precipitation and their seasonality |
-| Coarse model output | Elevation, temperature, precipitation and their seasonality |
+| Coarse model input  | Requested elevation, temperature, precipitation, seasonality |
+| Coarse model output | Elevation, temperature, precipitation, seasonality |
 | Full resolution     | Elevation, slope, temperature, precipitation, seasonality, Köppen class, diurnal range, rainfall byte, forest and shrub cover |
-| Vanilla             | Surface height as built, ocean map, forest map, shrub map |
+| Vanilla             | Built surface height, ocean map, forest map, shrub map |
 
-The map keeps its own history of `DebugMapHistoryTiles` tiles at ~28 KB each.
+The map keeps its own history of `DebugMapHistoryTiles` tiles, ~28 KB each.

@@ -1,86 +1,85 @@
 # VS Terrain Diffusion
 
-Generates Vintage Story worlds with [Terrain Diffusion](https://github.com/xandergos/terrain-diffusion),
-a diffusion model trained on Earth's topography and climate. Terrain, temperature, rainfall, forests,
-lakes, rivers and seasons all come from the model.
+Vintage Story world generator built on [Terrain Diffusion](https://github.com/xandergos/terrain-diffusion),
+a diffusion model trained on Earth elevation and WorldClim climate data. The model supplies terrain,
+temperature, precipitation, seasonality and vegetation cover. Lakes are solved from its heights. Rivers
+drawn by other mods are carved into the terrain by a river base model.
 
 ## Install
 
-Put the release zip in `Mods`. The mod is server-side. Clients may install it so their weather display
-matches the server. The models (~2.2 GB) and ONNX Runtime download on first launch, with progress on
-the loading screen.
+Place the release zip in `Mods`. Required on the server; optional on clients, where it keeps the weather
+display consistent with the server. Requires Vintage Story 1.22.
 
-It needs Vintage Story 1.22 and GPU with at least ~6 GB of memory for the fp32 models.
+ONNX Runtime and the selected models download on first launch, with progress on the loading screen. The
+fp32 base and decoder total ~2.3 GB and need ~6 GB of GPU memory. The new-world defaults, the
+`riveraware-fp16` base and `fp16` decoder ([River base model](docs/river-control.md)), total ~0.56 GB.
 
-| Platform              | Device (auto) | Needs                           |
-| --------------------- | ------------- | ------------------------------- |
-| Linux + NVIDIA        | CUDA          | CUDA 12 or 13 runtime, cuDNN 9  |
-| Windows               | DirectML      | —                               |
-| macOS (Apple silicon) | CoreML        | —                               |
-| Anything else         | CPU           | 10–20x slower than a GPU        |
+| Platform              | Device (`auto`) | Requires                        |
+| --------------------- | --------------- | ------------------------------- |
+| Linux + NVIDIA        | CUDA            | CUDA 12 or 13 runtime, cuDNN 9  |
+| Windows               | DirectML        | —                               |
+| macOS (Apple silicon) | CoreML          | —                               |
+| Other                 | CPU             | 10–20× slower than a GPU        |
 
-ROCm, OpenVINO and TensorRT RTX are opt-in. See [Performance](docs/performance.md).
+ROCm, OpenVINO and TensorRT RTX are opt-in; see [Performance](docs/performance.md).
 
 ## Quick start
 
-1. In Customize, set **World height** to 512. Shorter worlds compress the highest mountains.
-2. Set **Landcover** to 40–60% for real coastlines. Vanilla's 97.5% gives one unbroken continent.
-3. Create the world. The **Terrain Diffusion** tab's defaults work as they are.
+1. In Customize, set **World height** to 512. Lower heights compress terrain above ~1,050 m (256) or
+   ~3,200 m (512).
+2. Set **Landcover** to 40–60 %. Vanilla's 97.5 % produces a single continent.
+3. Create the world. The **Terrain Diffusion** tab defaults need no changes.
 
-## What it changes
+## Replaced systems
 
-| Part of world generation | Now comes from                                               |
-| ------------------------ | ------------------------------------------------------------ |
-| Terrain                  | The model's heightmap, conditioned on the world's ocean map   |
-| Climate map              | Model temperature and rainfall, real lapse rate, latitude bands |
-| Forest and shrub maps    | Model moisture and growing season                             |
-| Seasons                  | Each place's own seasonality, including rain                  |
-| Lakes                    | Basins filled to their spill points on the model's heights    |
-| Surface                  | Bare rock on steep slopes, glacier ice where summers freeze   |
-| Spawn                    | Land in the world's starting climate                          |
+| System                | Source                                                          |
+| --------------------- | --------------------------------------------------------------- |
+| Terrain               | Model heightmap, conditioned on the world's ocean map           |
+| Climate map           | Model temperature and precipitation, 6.5 °C/km lapse rate, latitude bands |
+| Forest and shrub maps | Model moisture and growing season                               |
+| Seasons               | Per-location temperature and precipitation seasonality          |
+| Lakes                 | Basins filled to their spill level on the model heights         |
+| Rivers                | Drawn by Rivers or Watersheds, carved by a river base model      |
+| Surface               | Bare rock on steep slopes, talus below them, glacier ice where summers stay below 0 °C |
+| Spawn                 | Land matching the world's starting climate                      |
 
-Ores, caves, rock strata, structures and temporal stability are untouched. The Landform scale and
-Upheaval rate settings have no effect, because the generator that read them is replaced.
+Ores, caves, rock strata, structures and temporal stability are unchanged. **Landform scale** and
+**Upheaval rate** have no effect: the generator that reads them is replaced.
 
 ## Documentation
 
-| Page                                        | Covers                                                       |
-| ------------------------------------------- | ------------------------------------------------------------ |
-| [World settings](docs/world-settings.md)    | The Terrain Diffusion tab, and how vanilla's settings apply  |
-| [How it works](docs/how-it-works.md)        | Scale, climate, seasons, lakes                               |
-| [Other mods](docs/other-mods.md)            | Rivers, Terrain Sampler, Watersheds and the climate API      |
-| [River inputs](docs/river-inputs.md)        | Rivers drawn for the river base models; the API for other mods |
-| [Terrain API](docs/terrain-api.md)          | Asking the model: sea, coarse map, routing ground, terrain   |
-| [Performance](docs/performance.md)          | Devices, precisions, stutter, memory                         |
-| [Servers](docs/servers.md)                  | Tile database, and pregenerating on another machine          |
-| [Commands](docs/commands.md)                | `/tdiff` and the debug map                                   |
-| [Configuration](docs/configuration.md)      | Every field of `ModConfig/vsterraindiffusion.json`           |
+| Page                                        | Contents                                                    |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| [World settings](docs/world-settings.md)    | Terrain Diffusion tab; interaction with vanilla settings    |
+| [How it works](docs/how-it-works.md)        | Height mapping, detail amplification, climate, seasons, talus, lakes |
+| [Other mods](docs/other-mods.md)            | Rivers, Terrain Sampler, Watersheds; climate API            |
+| [River base model](docs/river-control.md)   | `riveraware-fp16`: installation and cost                    |
+| [River inputs](docs/river-inputs.md)        | River input API; Rivers and Watersheds sources              |
+| [Terrain API](docs/terrain-api.md)          | Sea, coarse map, routing surface and terrain queries        |
+| [Performance](docs/performance.md)          | Devices, models, precisions, memory, stutter                |
+| [Servers](docs/servers.md)                  | Tile database; pregenerating on another machine             |
+| [Commands](docs/commands.md)                | `/tdiff`; debug map                                         |
+| [Configuration](docs/configuration.md)      | `ModConfig/vsterraindiffusion.json`                         |
 
 ## Building
 
 ```bash
-./build.sh            # Linux, macOS
-build.bat             # Windows
+./build.sh [configuration]     # Linux, macOS
+build.bat [configuration]      # Windows
+./install.sh                   # Linux: build and install into the game
 ```
 
-Both take an optional configuration (default `Release`) and write
-`dist/vsterraindiffusion_<version>.zip`. They need the .NET 10 SDK and a Vintage Story install, found
-at `/opt/vintagestory`, `~/Vintagestory` or `%APPDATA%\Vintagestory`. Set `VINTAGE_STORY` to use
-another.
-
-```bash
-./install.sh          # Linux: build, then install into the game
-```
-
-builds the same way, removes every copy of the mod from `~/.config/VintagestoryData/Mods` (any version,
-any file name: it goes by the id in `modinfo.json`), and copies the new zip in. Set `VINTAGE_STORY_DATA`
-if the game's data folder is elsewhere. A running game keeps its build until restarted.
-
-`doxygen` from the repository root builds the code documentation into `docs/api/html`.
+- Requires the .NET 10 SDK and a Vintage Story install at `/opt/vintagestory`, `~/Vintagestory` or
+  `%APPDATA%\Vintagestory`, or at `VINTAGE_STORY`.
+- Output: `dist/vsterraindiffusion_<version>.zip`. Configuration defaults to `Release`.
+- `install.sh` deletes every copy of the mod in `~/.config/VintagestoryData/Mods` (matched by the
+  `modinfo.json` id, any version or file name), then copies the new zip. `VINTAGE_STORY_DATA` overrides
+  the data folder. A running game keeps its loaded build until restarted.
+- `doxygen` in the repository root builds the code reference into `docs/api/html`.
 
 ## Credits
 
-- [xandergos](https://github.com/xandergos) made the Terrain Diffusion model, its reference
-  implementation and the original Minecraft mod.
-- The mixed-precision decoders are derived from that MIT-licensed model. Their recipes and the
-  upstream copyright notice are in [`scripts/`](scripts/).
+- [xandergos](https://github.com/xandergos): the Terrain Diffusion model, its reference implementation
+  and the original Minecraft mod.
+- The mixed-precision decoders derive from that MIT-licensed model. Recipes and the upstream copyright
+  notice are in [`scripts/`](scripts/).

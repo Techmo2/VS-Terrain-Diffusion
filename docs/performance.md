@@ -2,73 +2,86 @@
 
 ## Devices
 
-Each world runs ONNX Runtime in a worker process of its own, which exits when the world closes. A
-device change takes effect on the next world load without restarting the game. Only the runtime the
-selected device needs is downloaded.
+Each world runs ONNX Runtime in its own worker process, which exits when the world closes. Device changes
+take effect on the next world load without restarting the game. Only the runtime for the selected device
+is downloaded.
 
-| Device         | Runs on |
-| -------------- | ------- |
-| `auto`, `cpu`  | Windows or Linux on x64 or arm64, and macOS on Apple silicon |
-| `cuda`         | 64-bit Windows or Linux with an NVIDIA GPU. CUDA 12 needs compute 5.0+ and driver 525+. CUDA 13 needs compute 7.5+ and driver 580+. Linux needs the system CUDA toolkit and cuDNN 9. Windows downloads them (~1 GB) if missing. |
-| `tensorrt-rtx` | 64-bit Windows or Linux, RTX 30xx or newer (compute 8.6/8.9/12.0/12.1), driver 580+. The runtime is 105–140 MB. Builds a cached engine per model. |
-| `rocm`         | 64-bit Linux with an AMD GPU, ROCm 7 and MIGraphX, and the user in the `render` group. Compiles each model on first use (minutes), then caches it. |
-| `openvino`     | 64-bit Linux with an SSE4.2 CPU. Speeds up the decoder. The rest runs on the CPU. |
-| `directml`     | Windows 10 1903+ with a Direct3D 12 GPU |
+| Device         | Requirements |
+| -------------- | ------------ |
+| `auto`, `cpu`  | Windows or Linux on x64 or arm64; macOS on Apple silicon |
+| `cuda`         | 64-bit Windows or Linux, NVIDIA GPU. CUDA 12: compute 5.0+, driver 525+. CUDA 13: compute 7.5+, driver 580+. Linux: system CUDA toolkit and cuDNN 9. Windows: downloaded if missing (~1 GB). |
+| `tensorrt-rtx` | 64-bit Windows or Linux, RTX 30xx or newer (compute 8.6/8.9/12.0/12.1), driver 580+. Runtime 105–140 MB. Builds and caches an engine per model. |
+| `rocm`         | 64-bit Linux, AMD GPU, ROCm 7 and MIGraphX, user in the `render` group. Compiles each model on first use (minutes), then caches it. |
+| `openvino`     | 64-bit Linux, SSE4.2 CPU. Accelerates the decoder; other stages run on the CPU. |
+| `directml`     | Windows 10 1903+, Direct3D 12 GPU |
 | `coreml`       | macOS 10.15+ |
 
-A world set to a device this machine can't run stops loading and names the devices that work. If a
-supported device's runtime fails to start, that session falls back to what `auto` would pick, and
-the log says so. The setting itself is never changed.
+A world set to a device this machine cannot run stops loading and lists the usable devices. If a supported
+device's runtime fails to start, that session falls back to the `auto` choice and logs it; the setting is
+not changed.
 
 ## Inference settings
 
-These are world settings in the Terrain Diffusion tab. Each code starts with `terraindiffusion`.
-Keep the device, the base model and the decoder precision fixed once a world is explored. Changing
-the device or a precision makes new terrain differ by a few metres from existing chunks; switching
-between the original and rivers base models changes it entirely.
+World settings in the Terrain Diffusion tab; codes omit the `terraindiffusion` prefix. Fix the device,
+base model and decoder precision once a world is explored: a different device or precision shifts new
+terrain by a few metres against existing chunks; a different base model changes it entirely.
 
-| Code                    | Default | Effect |
-| ----------------------- | ------- | ------ |
-| `InferenceDevice`       | auto    | See [Devices](#devices). |
-| `BaseModel`             | riveraware-fp16 | `riveraware-fp16` reads the rivers other mods draw at the base's own speed ([River inputs](river-inputs.md)); with no river mod it draws what `original-fp16` does. `rivers-fp16` carves valleys for the rivers other mods draw ([River inputs](river-inputs.md)), about 40 % slower. `original-fp32` is the released model; `original-fp16` (GPU only) is the biggest speed-up, its terrain differing by ~4 m on average. FP16 models need a GPU. |
-| `DecoderPrecision`      | fp16    | `fp16` needs a GPU; `fp32` is full precision (worlds made before fp16 was the default keep it); `int8` for CPU and OpenVINO. |
-| `GpuUtilizationPercent` | 100     | Share of time generation may keep the GPU busy. See [Stutter](#stutter). |
-| `CpuThreads`            | auto    | Threads for CPU inference. Auto is one per physical core. |
-| `OffloadModels`         | off     | Keeps one model on the GPU at a time, saving ~1 GB of VRAM at about 3x the tile time. |
-| `ModelLoadMode`         | file    | `memory` reads graphs into RAM first (~1 GB more). |
-| `ValidateModelHashes`   | on      | Checks the SHA-256 of model files on load. |
-| `DownloadRuntime`       | on      | Downloads ONNX Runtime, OpenVINO and, on Windows, the VC++ runtime if missing. |
-| `TileDatabase`          | on      | Stores generated tiles on disk. See [Servers](servers.md#tile-database). |
+| Code                    | Default         | Effect |
+| ----------------------- | --------------- | ------ |
+| `InferenceDevice`       | auto            | See [Devices](#devices). |
+| `BaseModel`             | riveraware-fp16 | See [Models](#models). |
+| `DecoderPrecision`      | fp16            | See [Models](#models). Worlds created before fp16 became the default keep fp32. |
+| `RiverControlStrength`  | 100             | `riveraware-fp16` only ([River base model](river-control.md)). |
+| `GpuUtilizationPercent` | 100             | Share of time generation may occupy the GPU. See [Stutter](#stutter). |
+| `CpuThreads`            | auto            | CPU inference threads. Auto: one per physical core. |
+| `OffloadModels`         | off             | One model on the GPU at a time: ~1 GB less VRAM, ~3× tile time. |
+| `ModelLoadMode`         | file            | `memory`: reads graphs into RAM first (~1 GB more). |
+| `ValidateModelHashes`   | on              | Verifies model SHA-256 on load. |
+| `DownloadRuntime`       | on              | Downloads ONNX Runtime, OpenVINO and, on Windows, the VC++ runtime if missing. |
+| `TileDatabase`          | on              | Stores generated tiles on disk ([Servers](servers.md#tile-database)). |
 
-Only the selected models are downloaded, into `TerrainDiffusionModels/`.
+## Models
 
-| Setting                  | File                          |
-| ------------------------ | ----------------------------- |
-| `DecoderPrecision: int8` | `decoder_model.int8.onnx`     |
-| `DecoderPrecision: fp16` | `decoder_model.fp16.fusable.256.onnx` (copied by hand for now) |
-| `BaseModel: original-fp32` | `base_model.onnx`           |
-| `BaseModel: original-fp16` | `base_model.fp16.fusable.onnx` (copied by hand for now) |
-| `BaseModel: rivers-fp16` | `base_model.rivers.fp16.onnx` (copied by hand for now) |
+Only the selected models are fetched, into `TerrainDiffusionModels/`. FP16 and quantized models require a
+GPU device. Unpublished files must be copied by hand; a missing one fails its download and the world does
+not load.
 
-Recipes for these are in `scripts/`. The two FP16 files are the v1 releases rewritten by terrain-diffusion's `onnx/fusable.py` (same maths, fusable by TensorRT: the decoder runs ~8 % faster); the release workflows still build v1.
+| Setting | File | Notes | Source |
+| ------- | ---- | ----- | ------ |
+| `BaseModel: original-fp32` | `base_model.onnx` | Released model | Download |
+| `BaseModel: original-fp16` | `base_model.fp16.onnx` | Largest speed-up; ~4 m mean difference from fp32 | Download |
+| `BaseModel: riveraware-fp16` | `base_model.riveraware.fp16.onnx` | Reads supplied rivers at ~0.4 % over the base; without rivers matches `original-fp16` | Download |
+| `DecoderPrecision: fp32` | `decoder_model.onnx` | Full precision | Download |
+| `DecoderPrecision: fp16` | `decoder_model.fp16.fusable.256.onnx` | | Download |
+| `DecoderPrecision: int8` | `decoder_model.int8.onnx` | CPU and OpenVINO | Download |
+| `DecoderPrecision: fp8`, `int8-w8a8`, `int8w`, `modelopt-3m` | `decoder_model.<precision>.256.onnx` | Quantization study, for testing | By hand |
+| `ClimateModel: seasonal` | `coarse_model.seasonal.onnx` | | Download |
+| `ClimateModel: annual` | `coarse_model.onnx` | | Download |
+
+Quantized graphs come from terrain-diffusion `onnx/quantization/`: the FP32 model with
+QuantizeLinear/DequantizeLinear pairs; `int8w` quantizes weights only, `modelopt-*` are ModelOpt
+mixed-precision searches. Recipes for the published files are in `scripts/`. The FP16 base is the v1
+release (`base-fp16-v1`). The FP16 decoder is v1 rewritten by terrain-diffusion `onnx/fusable.py`
+(identical maths, fusable by TensorRT, ~8 % faster), published as `decoder-fp16-256-v2`; the release
+workflows still build v1. River model files and hashes:
+[River base model](river-control.md#installation).
 
 ## Memory
 
-These are set in the [mod config](configuration.md).
+[Mod config](configuration.md) keys:
 
 | Key                         | Default | Effect |
 | --------------------------- | ------- | ------ |
 | `TileCacheMegabytes`        | 256     | Decoded tensor windows across all pipeline stages. |
-| `TerrainTileCacheMegabytes` | 256     | Finished terrain tiles. Raise it if the log warns of thrashing. |
-| `TerrainTileSizeBlocks`     | 0       | Blocks per model run. 0 picks 128 on CPU and 256 on GPU. Larger tiles give better throughput but longer first-visit stalls. |
-| `LatentBatchSize`           | 0       | Base-model batch. 0 picks 1 on CPU and 4 on GPU. |
+| `TerrainTileCacheMegabytes` | 256     | Finished terrain tiles. Raise if the log warns of thrashing. |
+| `TerrainTileSizeBlocks`     | 0       | Blocks per model run. 0: 128 on CPU, 256 on GPU. Larger tiles raise throughput and first-visit latency. |
+| `LatentBatchSize`           | 0       | Base model batch. 0: 1 on CPU, 4 on GPU. |
 
 ## Stutter
 
-In single player the model shares the GPU with the renderer. A burst of chunk generation can freeze
-frames, even though the game thread isn't blocked.
+In single player the model shares the GPU with the renderer; bursts of chunk generation can drop frames
+without blocking the game thread.
 
-`GpuUtilizationPercent` below 100 leaves the GPU idle between runs. Generation slows by the inverse.
-At 50% a tile takes about twice as long. Start at 50 and lower it only as far as needed. Set it too
-low and generation falls behind a walking player. `/tdiff gpulimit <percent>` changes it live and
-saves it to the world.
+`GpuUtilizationPercent` below 100 idles the GPU between runs; generation time scales by its inverse (50 %
+doubles tile time). Start at 50 and lower only as needed; too low and generation falls behind a walking
+player. `/tdiff gpulimit <percent>` changes it live and saves it to the world.
