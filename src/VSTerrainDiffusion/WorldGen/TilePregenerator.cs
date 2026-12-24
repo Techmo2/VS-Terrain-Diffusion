@@ -318,16 +318,12 @@ public sealed class TilePregenerator : IDisposable
     };
 
     /// <summary>
-    /// Stops the job and waits for the tile it is on, so the provider is never disposed under a tile
-    /// that is still being generated.
+    /// Stops the job and waits for the tile it is on, however long that takes, so the provider is never
+    /// disposed under a tile that is still being generated.
     /// </summary>
     public void Dispose()
     {
         _stop.Cancel();
-        if (_thread.IsAlive && !_thread.Join(TimeSpan.FromMinutes(2)))
-        {
-            _logger.Warning("[{0}] Pregen: the current tile did not finish within two minutes of stopping.",
-                DiffusionPaths.ModId);
-        }
+        if (_thread.IsAlive) _thread.Join();
     }
 }

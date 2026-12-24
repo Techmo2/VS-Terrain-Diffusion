@@ -29,16 +29,15 @@ public static class SaveDatabaseBackstop
     /// <summary>The name of the server's chunk thread.</summary>
     private const string ChunkThreadName = "chunkdbthread";
 
-    /// <summary>Under the 60 s the server gives its threads, so this never outlasts a stopping server.</summary>
-    private static readonly TimeSpan ChunkThreadWait = TimeSpan.FromSeconds(55);
-
     /// <summary>How long to wait for the server to finish its final save and stop.</summary>
     private static readonly TimeSpan ExitWait = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Runs <paramref name="release"/> once the chunk thread has stopped (or after
-    /// <see cref="ChunkThreadWait"/>), then closes the save once the server has stopped if the
-    /// thread died without closing it. Returns at once; the waiting happens on its own thread.
+    /// Runs <paramref name="release"/> once the chunk thread has stopped, however long its last column
+    /// takes, then closes the save once the server has stopped if the thread died without closing it.
+    /// Returns at once; the waiting happens on its own thread. There is no deadline: releasing the
+    /// models under a column that is still being built would fail it and stop the game, so a slow
+    /// machine would crash on the way out where a fast one did not.
     /// </summary>
     public static void ReleaseAfterChunkThread(ICoreServerAPI api, Action release)
     {
@@ -69,15 +68,15 @@ public static class SaveDatabaseBackstop
     }
 
     /// <summary>
-    /// Waits for the chunk thread to stop, up to <see cref="ChunkThreadWait"/>. A thread that was
-    /// never started has nothing to wait for; Join would throw on it.
+    /// Waits for the chunk thread to stop. A thread that was never started has nothing to wait for;
+    /// Join would throw on it.
     /// </summary>
     private static void WaitFor(Thread chunkThread)
     {
         if (chunkThread == null || (chunkThread.ThreadState & System.Threading.ThreadState.Unstarted) != 0) return;
         try
         {
-            chunkThread.Join(ChunkThreadWait);
+            chunkThread.Join();
         }
         catch (ThreadStateException)
         {

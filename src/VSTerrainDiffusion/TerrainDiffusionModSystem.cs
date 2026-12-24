@@ -416,11 +416,13 @@ public class TerrainDiffusionModSystem : ModSystem
 
     /// <summary>
     /// Patches that make vanilla systems cheap or correct on modelled terrain. The translocator patch
-    /// only makes the static translocator search affordable and never changes what the world contains.
+    /// only makes the static translocator search affordable and never changes what the world contains;
+    /// the blocking area load waits for slow terrain instead of stopping the server.
     /// </summary>
     private void InstallCompatibilityPatches()
     {
         TranslocatorSearchCompat.Install(_api, _provider);
+        BlockingAreaLoadCompat.Install(_api);
         StoredTerrainGate.Install(_api, _provider, () => _water);
         StoryTeleportCompat.Install(_api, _provider);
         DryShallowsCompat.Install(_settings.DryShallowsFill, _api.Logger);
@@ -741,6 +743,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _debugMap = null;
         Render?.Stop();
         TranslocatorSearchCompat.Uninstall();
+        BlockingAreaLoadCompat.Uninstall();
         StoredTerrainGate.Uninstall();
         ConfigLibCompat.Uninstall();
         _pregeneration?.Stop(forget: false);
