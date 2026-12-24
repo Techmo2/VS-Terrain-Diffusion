@@ -16,9 +16,10 @@ is downloaded.
 | `directml`     | Windows 10 1903+, Direct3D 12 GPU |
 | `coreml`       | macOS 10.15+ |
 
-A world set to a device this machine cannot run stops loading and lists the usable devices. If a supported
-device's runtime fails to start, that session falls back to the `auto` choice and logs it; the setting is
-not changed.
+A world set to a device this machine cannot run stops loading and lists the usable devices. A device is
+never swapped for another, since each makes slightly different terrain. If the runtime cannot be prepared,
+the worker fails, or a model will not load or run, the mod tries once more, restarting the worker; a second
+failure stops the game with both causes in the log. `/tdiff status` counts restarts.
 
 ## Inference settings
 

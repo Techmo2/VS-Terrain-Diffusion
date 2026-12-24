@@ -10,9 +10,8 @@ using VSTerrainDiffusion.Native;
 namespace VSTerrainDiffusion.Pipeline;
 
 /// <summary>
-/// A single ONNX graph, run in the <see cref="InferenceWorker"/>. The session, its execution
-/// provider and the fall back to the CPU all live there; this side names the graph, sends the
-/// tensors and keeps the counts.
+/// A single ONNX graph, run in the <see cref="InferenceWorker"/>. The session and its execution
+/// provider live there; this side names the graph, sends the tensors and keeps the counts.
 /// </summary>
 public sealed class OnnxModel : IModelRunner
 {
@@ -38,8 +37,9 @@ public sealed class OnnxModel : IModelRunner
     private long _runNanoseconds;
 
     /// <summary>
-    /// Loads a graph into the worker, which creates its session on the worker's provider (or the CPU if that
-    /// fails).
+    /// Loads a graph into the worker, which creates its session on the worker's provider. A provider that
+    /// cannot take it fails the load (<see cref="InferenceWorker"/> restarts the worker once, then stops the
+    /// game).
     /// </summary>
     /// <param name="worker">The worker to load into.</param>
     /// <param name="modelFilePath">The .onnx file.</param>
@@ -82,8 +82,8 @@ public sealed class OnnxModel : IModelRunner
     }
 
     /// <summary>
-    /// The provider the latest model loaded on, which is the CPU if the requested one could not
-    /// create a session. Sizes the pipeline's batches and tiles.
+    /// The provider the latest model loaded on: the plan's, or the CPU for OpenVINO's ONNX Runtime models.
+    /// Sizes the pipeline's batches and tiles.
     /// </summary>
     public static InferenceProvider ActiveProvider => _activeProvider;
 

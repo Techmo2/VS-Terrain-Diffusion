@@ -160,6 +160,7 @@ public sealed class TerrainDiffusionCommands
             $"River inputs: {RiverInputsLine(inference)}",
             $"Runtime: {OnnxRuntimeBootstrap.ActiveRuntimeDescription}",
             $"Provider: {OnnxModel.ActiveProvider}",
+            $"Worker restarts: {PipelineModels.DescribeRestarts() ?? "none"}",
             $"Model resolution: {WorldPipelineModelConfig.Instance.NativeResolution:0.##} m per pixel",
             $"CPU threads: {(inference.CpuThreads > 0 ? inference.CpuThreadsOr(0) : "auto")}",
             $"Models resident: {(inference.OffloadModels ? "no, one at a time (terraindiffusionOffloadModels)" : "yes")}",

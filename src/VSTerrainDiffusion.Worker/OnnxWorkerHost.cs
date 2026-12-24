@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -33,13 +34,14 @@ internal static class OnnxWorkerHost
     /// <param name="requestPipe">Name of the pipe the game writes requests to.</param>
     /// <param name="replyPipe">Name of the pipe replies are written to.</param>
     /// <param name="nonce">The secret the game started the worker with, echoed in the handshake.</param>
+    /// <param name="gameProcessId">The game's process id, watched while connecting.</param>
     /// <returns>The exit code, 0.</returns>
-    internal static int Run(string requestPipe, string replyPipe, string nonce)
+    internal static int Run(string requestPipe, string replyPipe, string nonce, int gameProcessId)
     {
         using var requests = new NamedPipeClientStream(".", requestPipe, PipeDirection.In);
         using var replies = new NamedPipeClientStream(".", replyPipe, PipeDirection.Out);
-        requests.Connect(30_000);
-        replies.Connect(30_000);
+        ConnectWhileGameRuns(requests, gameProcessId);
+        ConnectWhileGameRuns(replies, gameProcessId);
 
         using var reader = new BinaryReader(new BufferedStream(requests, 64 * 1024), Encoding.UTF8);
         _writer = new BinaryWriter(new BufferedStream(replies, 64 * 1024), Encoding.UTF8);
@@ -111,6 +113,51 @@ internal static class OnnxWorkerHost
                 default:
                     throw new InvalidDataException($"Unknown request {kind}");
             }
+        }
+    }
+
+    /// <summary>
+    /// Connects to one of the game's pipes, however long that takes, unless the game exits first.
+    ///
+    /// <para>The game makes both pipes before it starts this process, so this normally connects at once.
+    /// There is no deadline: a worker that gave up on a busy machine would count as a failed start, and a
+    /// start that fails twice stops the game. Only the game exiting ends the wait, so no worker is left
+    /// behind waiting for pipes that will never open.</para>
+    /// </summary>
+    /// <param name="pipe">The pipe.</param>
+    /// <param name="gameProcessId">The game's process id.</param>
+    /// <exception cref="IOException">The game exited first.</exception>
+    private static void ConnectWhileGameRuns(NamedPipeClientStream pipe, int gameProcessId)
+    {
+        while (true)
+        {
+            try
+            {
+                // An interval to look at the game between tries, not a deadline.
+                pipe.Connect(1000);
+                return;
+            }
+            catch (TimeoutException)
+            {
+                if (!IsRunning(gameProcessId)) throw new IOException("The game exited before the worker connected");
+            }
+        }
+    }
+
+    /// <summary>Whether a process is still running.</summary>
+    /// <param name="processId">Its id.</param>
+    /// <returns>False once it has exited.</returns>
+    private static bool IsRunning(int processId)
+    {
+        try
+        {
+            using Process process = Process.GetProcessById(processId);
+            return !process.HasExited;
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        {
+            // No such process any more.
+            return false;
         }
     }
 

@@ -6,7 +6,8 @@ namespace VSTerrainDiffusion.Native;
 public enum InferenceProvider
 {
     /// <summary>
-    /// ONNX Runtime's default CPU provider. Works everywhere; the fallback for every other provider.
+    /// ONNX Runtime's default CPU provider. Works everywhere. Never stands in for another provider: each
+    /// rounds differently, so a world keeps the provider it was built with.
     /// </summary>
     Cpu,
     /// <summary>NVIDIA GPUs through ONNX Runtime's CUDA provider.</summary>

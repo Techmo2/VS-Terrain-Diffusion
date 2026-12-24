@@ -77,6 +77,19 @@ public sealed class PipelineModels : IDisposable
     /// <summary>True once the models are resident and ready to run.</summary>
     public static bool IsReady => _instance != null;
 
+    /// <summary>
+    /// How often this world's workers failed and were restarted, for the status command: the ONNX Runtime
+    /// worker, and the OpenVINO decoder's when it has one. Null until the models are loaded.
+    /// </summary>
+    public static string DescribeRestarts()
+    {
+        PipelineModels models = _instance;
+        if (models == null) return null;
+        string restarts = $"{models.Worker.Restarts}";
+        if (models.Decoder is OpenVinoModel openVino) restarts += $", OpenVINO decoder {openVino.Restarts}";
+        return restarts;
+    }
+
     /// <summary>Set when loading failed; the mod reports this instead of stalling worldgen forever.</summary>
     public static Exception LoadFailure => _loadFailure;
 
@@ -213,8 +226,7 @@ public sealed class PipelineModels : IDisposable
             WarnIfInt8OnGpu(logger);
             if (OnnxRuntimeBootstrap.Provider == InferenceProvider.OpenVino)
             {
-                loading.Decoder = LoadOpenVinoOrCpu(
-                    loading.Worker, decoderPath, decoderPath, "decoder", logger, token);
+                loading.Decoder = new OpenVinoModel(decoderPath, "decoder", logger, token);
                 token.ThrowIfCancellationRequested();
 
                 // OpenVINO is effectively tied with ONNX Runtime on the FP32 coarse and base
@@ -299,63 +311,16 @@ public sealed class PipelineModels : IDisposable
     }
 
     /// <summary>
-    /// A worker running the runtime this world asked for. A compatible provider whose runtime does
-    /// not load there - a library that will not open, a plugin that will not register - gives way
-    /// to <see cref="OnnxRuntimeBootstrap.FallbackFor"/> in a fresh worker, for this world only.
+    /// A worker running the runtime this world asked for. Preparing the runtime and starting the worker each
+    /// get a second try, and the game stops if that fails too (<see cref="RetryOnceThenStop"/>): no other
+    /// provider stands in, because each provider makes slightly different terrain.
     /// </summary>
     private static InferenceWorker StartWorker(ILogger logger, CancellationToken cancellation)
     {
         RuntimePlan plan = OnnxRuntimeBootstrap.Prepare(logger, cancellation);
-        InferenceWorker worker;
-        try
-        {
-            worker = InferenceWorker.Start(plan, logger, cancellation);
-        }
-        catch (InferenceWorkerException e) when (plan.Provider != InferenceProvider.Cpu)
-        {
-            InferenceProvider fallback = OnnxRuntimeBootstrap.FallbackFor(plan.Provider, logger);
-            OnnxRuntimeBootstrap.WarnFallback(plan.Provider, fallback, e, logger);
-            plan = OnnxRuntimeBootstrap.Prepare(fallback, logger, cancellation);
-            worker = InferenceWorker.Start(plan, logger, cancellation);
-        }
-
+        InferenceWorker worker = InferenceWorker.Start(plan, logger, cancellation);
         OnnxRuntimeBootstrap.Use(plan);
         return worker;
-    }
-
-    /// <summary>
-    /// Compiles a model with OpenVINO, falling back to ONNX Runtime on the CPU if it will not compile.
-    /// </summary>
-    /// <param name="worker">The ONNX Runtime worker.</param>
-    /// <param name="openVinoPath">The graph for OpenVINO.</param>
-    /// <param name="cpuPath">
-    /// The graph for the CPU fallback; null to reuse <paramref name="openVinoPath"/>.
-    /// </param>
-    /// <param name="name">The model's role.</param>
-    /// <param name="logger">The server log.</param>
-    /// <param name="cancellation">Abandons the load.</param>
-    private static IModelRunner LoadOpenVinoOrCpu(InferenceWorker worker, string openVinoPath, string cpuPath,
-                                                   string name, ILogger logger,
-                                                   CancellationToken cancellation)
-    {
-        try
-        {
-            return new OpenVinoModel(
-                worker, openVinoPath, cpuPath ?? openVinoPath, name, logger, cancellation);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception e)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            logger.Warning(
-                "[{0}] OpenVINO could not compile '{1}' ({2}); using ONNX Runtime CPU for this model. " +
-                "This provider change can alter newly generated terrain slightly.",
-                DiffusionPaths.ModId, name, e.Message);
-            return new OnnxModel(worker, cpuPath ?? openVinoPath, name, logger, cancellation);
-        }
     }
 
     /// <summary>Blocks until loading finishes, then returns the models or throws the load failure.</summary>

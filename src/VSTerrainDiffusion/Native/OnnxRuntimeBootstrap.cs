@@ -64,32 +64,21 @@ public static partial class OnnxRuntimeBootstrap
     public static string TensorRtRtxCacheDirectory =>
         Path.Combine(DiffusionPaths.OptimizedModelDirectory, "tensorrt-rtx", TensorRtRtxVersion);
 
-    /// <summary>The world setting code of the inference device.</summary>
-    private static string DeviceCode => InferenceSettings.Code(nameof(InferenceSettings.InferenceDevice));
-
     /// <summary>The world setting code that allows runtime downloads.</summary>
     private static string DownloadRuntimeCode => InferenceSettings.Code(nameof(InferenceSettings.DownloadRuntime));
 
     /// <summary>
     /// Works out, and downloads if needed, the runtime for this world's device. Blocking; may
-    /// download tens of megabytes (or a few hundred for CUDA). A compatible device whose files
-    /// cannot be prepared - a failed download, a missing file - gives way to
-    /// <see cref="FallbackFor"/> for this world only.
+    /// download tens of megabytes (or a few hundred for CUDA). Files that cannot be prepared - a failed
+    /// download, a missing file - get a second try, and the game stops if that fails too
+    /// (<see cref="RetryOnceThenStop"/>): another device would make different terrain.
     /// </summary>
     internal static RuntimePlan Prepare(ILogger logger, CancellationToken cancellation = default)
     {
         Downloaded = false;
         InferenceProvider provider = ResolveRequestedProvider(InferenceSettings.Current.InferenceDevice, logger);
-        try
-        {
-            return Prepare(provider, logger, cancellation);
-        }
-        catch (Exception e) when (provider != InferenceProvider.Cpu && e is not OperationCanceledException)
-        {
-            InferenceProvider fallback = FallbackFor(provider, logger);
-            WarnFallback(provider, fallback, e, logger);
-            return Prepare(fallback, logger, cancellation);
-        }
+        return RetryOnceThenStop.Run(logger, $"prepare the {DeviceName(provider)} runtime",
+            () => Prepare(provider, logger, cancellation), cancellation);
     }
 
     /// <summary>The runtime for <paramref name="provider"/>, downloading what is missing.</summary>
@@ -122,39 +111,6 @@ public static partial class OnnxRuntimeBootstrap
     {
         Provider = plan.Provider;
         _nativeDirectory = plan.OnnxRuntimeDirectory;
-    }
-
-    /// <summary>
-    /// Says that this world runs on <paramref name="fallback"/>. The machine can run the chosen
-    /// provider (<see cref="InferenceCompatibility"/> let it through), so this was a failure of the
-    /// moment; the world setting is left alone, and the next world tries it again.
-    /// </summary>
-    internal static void WarnFallback(InferenceProvider provider, InferenceProvider fallback, Exception cause,
-                                      ILogger logger)
-    {
-        logger.Warning("[{0}] Could not prepare the {1} runtime: {2}", DiffusionPaths.ModId, provider, cause.Message);
-        logger.Warning("[{0}] This world runs on {1} instead; {2} stays selected in {3}. Provider changes " +
-                       "can alter newly generated terrain slightly.",
-            DiffusionPaths.ModId, DeviceName(fallback), DeviceName(provider), DeviceCode);
-    }
-
-    /// <summary>
-    /// Where a provider goes when its runtime cannot be prepared: whatever this machine would have
-    /// picked for itself (<see cref="InferenceCompatibility.AutomaticDevice"/>), or the CPU when that
-    /// is the provider that just failed. Only this world moves; the world setting is not touched.
-    /// </summary>
-    /// <remarks>
-    /// Naming a provider here instead would assume hardware the player may not have - a fallback
-    /// fixed at CUDA lands an AMD machine on a provider it cannot run at all.
-    /// </remarks>
-    internal static InferenceProvider FallbackFor(InferenceProvider provider, ILogger logger)
-    {
-        // OpenVINO is already an ONNX Runtime CPU session everywhere except the decoder, so the
-        // CPU is where it degrades to - not a GPU the player did not ask this world to be built on.
-        if (provider == InferenceProvider.OpenVino) return InferenceProvider.Cpu;
-
-        InferenceProvider automatic = ResolveRequestedProvider("auto", logger);
-        return automatic == provider ? InferenceProvider.Cpu : automatic;
     }
 
     /// <summary>

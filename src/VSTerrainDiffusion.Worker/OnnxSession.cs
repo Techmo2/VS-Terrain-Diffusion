@@ -24,12 +24,6 @@ internal sealed class OnnxSession : IDisposable
     /// <summary>The session in the slot, or null.</summary>
     private static InferenceSession? _activeProviderSession;
 
-    /// <summary>
-    /// Set the first time an accelerated session cannot be created (a mismatched runtime, missing
-    /// device or exhausted memory). Everything falls back to CPU rather than failing world generation.
-    /// </summary>
-    private static volatile bool _providerUnavailable;
-
     /// <summary>The provider sessions are created with, from the game's plan.</summary>
     internal static InferenceProvider Provider { get; set; } = InferenceProvider.Cpu;
 
@@ -60,12 +54,6 @@ internal sealed class OnnxSession : IDisposable
     /// <summary>Whether <see cref="Dispose"/> has run.</summary>
     private bool _disposed;
 
-    /// <summary>
-    /// Set when TensorRT RTX refused this graph and its sessions run on the CUDA provider instead
-    /// (<see cref="CreateCudaInstead"/>); the other models keep TensorRT RTX.
-    /// </summary>
-    private bool _onCuda;
-
     /// <summary>Names of this graph's inputs, in declaration order.</summary>
     private readonly List<string> _inputNames = new();
 
@@ -88,7 +76,7 @@ internal sealed class OnnxSession : IDisposable
         _spec = spec;
 
         var stopwatch = Stopwatch.StartNew();
-        bool offloadProvider = ConfiguredProviderEnabled && !spec.CpuOnly && spec.Offload;
+        bool offloadProvider = UsesConfiguredProvider && spec.Offload;
         _graphPath = spec.OptimizedPath == null
             ? spec.SourcePath
             : OptimizeAtRuntime(spec.SourcePath, spec.OptimizedPath, spec.Name, CacheLevel(spec));
@@ -98,7 +86,6 @@ internal sealed class OnnxSession : IDisposable
         // Always create one session up front: it validates the graph and, for the CPU/no-offload
         // paths, is the session used for every run.
         InferenceSession probe;
-        bool providerUnavailableBeforeProbe = _providerUnavailable;
         try
         {
             probe = CreateSession(configured: !offloadProvider);
@@ -106,7 +93,6 @@ internal sealed class OnnxSession : IDisposable
         catch (Exception e) when (!SamePath(_graphPath, spec.SourcePath))
         {
             WorkerLog.Warning($"Cached optimised graph for '{spec.Name}' could not be loaded ({e.Message}); rebuilding it");
-            _providerUnavailable = providerUnavailableBeforeProbe;
             _graphPath = OptimizeAtRuntime(spec.SourcePath, spec.OptimizedPath!, spec.Name, CacheLevel(spec), rebuild: true);
             _graphSize = new FileInfo(_graphPath).Length;
             _graphBytes = spec.LoadFromFile ? null : File.ReadAllBytes(_graphPath);
@@ -135,20 +121,14 @@ internal sealed class OnnxSession : IDisposable
     }
 
     /// <summary>
-    /// Whether sessions may use the planned accelerated provider: it is not the CPU and has not failed.
+    /// Whether this model's sessions use the plan's accelerated provider: the plan names one (not the CPU, and
+    /// not OpenVINO, whose ONNX Runtime sessions run on the CPU) and the model is not held to the CPU.
     /// </summary>
-    private static bool ConfiguredProviderEnabled =>
-        Provider is not (InferenceProvider.Cpu or InferenceProvider.OpenVino) && !_providerUnavailable;
-
-    /// <summary>Whether this model's sessions use the accelerated provider.</summary>
-    private bool UsesConfiguredProvider => ConfiguredProviderEnabled && !_spec.CpuOnly;
-
-    /// <summary>The provider actually in use, which is CPU if the requested provider was unusable.</summary>
-    internal static InferenceProvider ActiveProvider => _providerUnavailable ? InferenceProvider.Cpu : Provider;
+    private bool UsesConfiguredProvider =>
+        Provider is not (InferenceProvider.Cpu or InferenceProvider.OpenVino) && !_spec.CpuOnly;
 
     /// <summary>The provider this model's sessions run on.</summary>
-    private InferenceProvider ModelProvider =>
-        !UsesConfiguredProvider ? InferenceProvider.Cpu : _onCuda ? InferenceProvider.Cuda : ActiveProvider;
+    private InferenceProvider ModelProvider => UsesConfiguredProvider ? Provider : InferenceProvider.Cpu;
 
     /// <summary>What to report to the game about this model.</summary>
     internal ModelInfo Info => new()
@@ -158,61 +138,28 @@ internal sealed class OnnxSession : IDisposable
     };
 
     /// <summary>
-    /// Creates a session, on the accelerated provider if asked and available. A provider that fails is marked
-    /// unusable for the rest of the worker's life and the session falls back to the CPU - except that a graph
-    /// TensorRT RTX refuses runs on the CUDA provider when it can (<see cref="CreateCudaInstead"/>).
+    /// Creates a session, on the plan's accelerated provider if asked and this model uses it.
+    ///
+    /// <para>A provider that cannot create the session fails the request. The game then restarts the worker
+    /// once and stops if the provider fails again. Nothing moves a model to another provider (the CPU, or CUDA
+    /// in place of TensorRT RTX): each rounds differently, so the terrain would stop matching what is already
+    /// built, and a world would carry on half made by something else with only a warning to show for it.</para>
     /// </summary>
-    /// <param name="configured">Whether to try the accelerated provider.</param>
+    /// <param name="configured">Whether to use the accelerated provider.</param>
     /// <returns>The session.</returns>
+    /// <exception cref="InvalidOperationException">The provider could not create the session.</exception>
     private InferenceSession CreateSession(bool configured)
     {
-        if (configured && UsesConfiguredProvider)
-        {
-            if (_onCuda) return CreateSessionCore(InferenceProvider.Cuda);
-            try
-            {
-                return CreateSessionCore(Provider);
-            }
-            catch (Exception e)
-            {
-                InferenceSession? cuda = Provider == InferenceProvider.TensorRtRtx ? CreateCudaInstead(e) : null;
-                if (cuda != null) return cuda;
+        if (!configured || !UsesConfiguredProvider) return CreateSessionCore(null);
 
-                _providerUnavailable = true;
-                WorkerLog.Warning(
-                    $"The {Provider} execution provider could not be initialised, so terrain generation will run on the CPU " +
-                    $"(much slower). This provider change can alter newly generated terrain slightly. Cause: {e.Message}");
-            }
-        }
-
-        return CreateSessionCore(null);
-    }
-
-    /// <summary>
-    /// TensorRT RTX builds an engine per graph, and refuses some graphs outright while running the rest:
-    /// FP8 needs an RTX 40-series or newer, and some quantized layer layouts it cannot compile at all (the
-    /// quantization study's W8A8 and block-scaled graphs). Such a graph runs on ONNX Runtime's CUDA provider
-    /// instead, which the TensorRT RTX worker's runtime build carries, still on the GPU: quantized layers are
-    /// dequantized and run in float, slower than a fused kernel but far faster than the CPU. Only this model
-    /// moves; the others keep TensorRT RTX.
-    /// </summary>
-    /// <param name="tensorRtError">Why TensorRT RTX refused the graph, for the log.</param>
-    /// <returns>The CUDA session, or null when the CUDA provider cannot run it either.</returns>
-    private InferenceSession? CreateCudaInstead(Exception tensorRtError)
-    {
         try
         {
-            InferenceSession session = CreateSessionCore(InferenceProvider.Cuda);
-            _onCuda = true;
-            WorkerLog.Warning(
-                $"TensorRT RTX could not build '{_spec.Name}', so that model runs on the CUDA provider instead (slower); " +
-                $"the other models stay on TensorRT RTX. Cause: {tensorRtError.Message}");
-            return session;
+            return CreateSessionCore(Provider);
         }
-        catch (Exception cudaError)
+        catch (Exception e)
         {
-            WorkerLog.Warning($"The CUDA provider could not run '{_spec.Name}' either: {cudaError.Message}");
-            return null;
+            throw new InvalidOperationException(
+                $"The {Provider} execution provider could not create a session for '{_spec.Name}': {e.Message}", e);
         }
     }
 
@@ -271,7 +218,7 @@ internal sealed class OnnxSession : IDisposable
     }
 
     /// <summary>Creates a session with the options for one provider.</summary>
-    /// <param name="provider">The provider: the planned one, CUDA in its place (<see cref="CreateCudaInstead"/>), or null for the CPU.</param>
+    /// <param name="provider">The planned provider, or null for the CPU.</param>
     /// <returns>The session.</returns>
     private InferenceSession CreateSessionCore(InferenceProvider? provider)
     {
@@ -355,11 +302,7 @@ internal sealed class OnnxSession : IDisposable
         lock (ProviderSlotLock)
         {
             ClaimProviderSlot();
-
-            // ClaimProviderSlot promotes the session to _residentSession if the provider turned
-            // out to be unusable, in which case there is nothing in the shared slot to run.
-            resident = _residentSession;
-            return RunWithSession(resident ?? _activeProviderSession!, inputs, out elapsedNanoseconds);
+            return RunWithSession(_activeProviderSession!, inputs, out elapsedNanoseconds);
         }
     }
 
@@ -416,17 +359,7 @@ internal sealed class OnnxSession : IDisposable
             _providerSlotHolder = null;
         }
 
-        InferenceSession session = CreateSession(configured: true);
-
-        if (_providerUnavailable)
-        {
-            // The configured provider failed and we got a CPU session instead. Keep it resident:
-            // there is no reason to tear it down and rebuild it every time another model runs.
-            _residentSession = session;
-            return;
-        }
-
-        _activeProviderSession = session;
+        _activeProviderSession = CreateSession(configured: true);
         _providerSlotHolder = this;
     }
 
