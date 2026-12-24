@@ -1,36 +1,47 @@
 #!/usr/bin/env bash
-# Builds the mod and packs it into dist/vsterraindiffusion_<version>.zip
+# Builds the mod and its Watersheds companion and packs them into
+#     dist/vsterraindiffusion_<version>.zip
+#     dist/vstdwatershedscompat_<version>.zip
 #
 # Set VINTAGE_STORY to your Vintage Story install if it is not at /opt/vintagestory.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-project="$root/src/VSTerrainDiffusion"
 configuration="${1:-Release}"
-
-version="$(python3 -c "import json;print(json.load(open('$project/modinfo.json'))['version'])")"
-output="$project/bin/$configuration"
 dist="$root/dist"
-archive="$dist/vsterraindiffusion_$version.zip"
+
+# Packs one built mod: its modinfo.json and icon, and the given files and folders.
+#     pack <project dir> <file or folder>...
+pack() {
+    local project="$1"; shift
+    local modid version archive staging
+    read -r modid version < <(python3 -c '
+import json, sys
+info = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+print(info["modid"], info["version"])' "$project/modinfo.json")
+    archive="$dist/${modid}_$version.zip"
+
+    echo "Packing $archive"
+    mkdir -p "$dist"
+    rm -f "$archive"
+    staging="$(mktemp -d)"
+    cp "$project/modinfo.json" "$staging/"
+    [ -f "$project/modicon.png" ] && cp "$project/modicon.png" "$staging/"
+    cp -r "$@" "$staging/"
+    (cd "$staging" && zip -qr "$archive" .)
+    rm -rf "$staging"
+
+    echo "Done: $archive"
+    unzip -l "$archive"
+}
 
 echo "Building $configuration..."
-dotnet build "$project" -c "$configuration" -v minimal -nologo
+dotnet build "$root/src/VSTerrainDiffusion" -c "$configuration" -v minimal -nologo
+dotnet build "$root/src/VSTDWatershedsCompat" -c "$configuration" -v minimal -nologo
 
-echo "Packing $archive"
-mkdir -p "$dist"
-rm -f "$archive"
+terrain="$root/src/VSTerrainDiffusion"
+pack "$terrain" "$terrain/bin/$configuration/VSTerrainDiffusion.dll" "$terrain/bin/$configuration/TerrainDiffusion.Water.dll" \
+    "$terrain/worldconfig.json" "$terrain/assets"
 
-staging="$(mktemp -d)"
-trap 'rm -rf "$staging"' EXIT
-
-cp "$output/VSTerrainDiffusion.dll" "$staging/"
-cp "$output/TerrainDiffusion.Water.dll" "$staging/"
-cp "$project/modinfo.json" "$staging/"
-cp "$project/worldconfig.json" "$staging/"
-[ -f "$project/modicon.png" ] && cp "$project/modicon.png" "$staging/"
-cp -r "$project/assets" "$staging/"
-
-(cd "$staging" && zip -qr "$archive" .)
-
-echo "Done: $archive"
-unzip -l "$archive"
+watersheds="$root/src/VSTDWatershedsCompat"
+pack "$watersheds" "$watersheds/bin/$configuration/VSTDWatershedsCompat.dll"

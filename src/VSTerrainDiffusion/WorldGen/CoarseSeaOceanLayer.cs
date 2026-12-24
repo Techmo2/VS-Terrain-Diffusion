@@ -6,7 +6,7 @@ namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
 /// The coarse model's sea (<see cref="CoarseSea"/>) as an ocean-map layer: what Watersheds is given to drain
-/// its streams to (<see cref="WatershedsCoarseSea"/>), so they end where the model's coast runs rather than
+/// its streams to (<c>WatershedsCoarseSea</c> in VSTDWatershedsCompat), so they end where the model's coast runs rather than
 /// where the world's ocean map has it.
 /// </summary>
 /// <remarks>

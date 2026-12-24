@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The companion mod that makes Algernon's Watersheds generate its rivers on VS Terrain Diffusion's landscape.
+    It builds against the terrain mod's own assembly, internals included (InternalsVisibleTo there), so the two are
+    built and versioned together from this repository; the game loads the terrain mod's copy, never one of ours.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>VSTDWatershedsCompat</AssemblyName>
+    <RootNamespace>VSTDWatershedsCompat</RootNamespace>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <EnableDynamicLoading>false</EnableDynamicLoading>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Version>0.1.0-dev.1</Version>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <DebugType>portable</DebugType>
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+  </PropertyGroup>
+
+  <!-- Path to the Vintage Story installation. Override with -p:VintagestoryDir=/path -->
+  <PropertyGroup>
+    <VintagestoryDir Condition="'$(VintagestoryDir)' == '' AND '$(VINTAGE_STORY)' != ''">$(VINTAGE_STORY)</VintagestoryDir>
+    <VintagestoryDir Condition="'$(VintagestoryDir)' == '' AND Exists('/opt/vintagestory/VintagestoryAPI.dll')">/opt/vintagestory</VintagestoryDir>
+    <VintagestoryDir Condition="'$(VintagestoryDir)' == '' AND Exists('$(HOME)/Vintagestory/VintagestoryAPI.dll')">$(HOME)/Vintagestory</VintagestoryDir>
+  </PropertyGroup>
+
+  <Target Name="CheckVintagestoryDir" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(VintagestoryDir)/VintagestoryAPI.dll')"
+           Text="Could not locate the Vintage Story installation. Set the VINTAGE_STORY environment variable or pass -p:VintagestoryDir=/path/to/vintagestory." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="VintagestoryAPI">
+      <HintPath>$(VintagestoryDir)/VintagestoryAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VintagestoryLib">
+      <HintPath>$(VintagestoryDir)/VintagestoryLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VSEssentials">
+      <HintPath>$(VintagestoryDir)/Mods/VSEssentials.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VSSurvivalMod">
+      <HintPath>$(VintagestoryDir)/Mods/VSSurvivalMod.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(VintagestoryDir)/Lib/Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(VintagestoryDir)/Lib/0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- The terrain mod and its water library, which the game loads from the terrain mod's own zip. -->
+  <ItemGroup>
+    <ProjectReference Include="..\VSTerrainDiffusion\VSTerrainDiffusion.csproj" Private="false" />
+    <ProjectReference Include="..\TerrainDiffusion.Water\TerrainDiffusion.Water.csproj" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="modinfo.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

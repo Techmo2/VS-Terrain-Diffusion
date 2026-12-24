@@ -3,33 +3,28 @@ using System.Numerics;
 using System.Reflection;
 using HarmonyLib;
 using Vintagestory.API.Common;
-using VSTerrainDiffusion.Core;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Terrain;
 
 /// <summary>
 /// Keeps Algernon's Watersheds (7.0.6) from dropping streams that drain into the sea.
 ///
-/// <para><b>The fault.</b> A stream map's curve is built in <c>GenerateCurvePoints</c> and stored in
-/// <c>CurvePoints</c> when that returns. On the way, its meandering asks for the coastline at the
-/// stream's mouth (<c>EnsureDrainCoastline</c>), and tracing that coast seeds its direction from the
-/// stream's heading, <c>TryHeadingTangent</c>, which reads <c>CurvePoints</c>: still null on that first
-/// pass. It throws, Watersheds logs "Failed to build ... stream map; falling back to no influence", retries
-/// the work three times, and the stream is left out: no channel, no water, no valley in the model's
-/// terrain. It happens wherever a stream reaches the sea at a mouth that may migrate along the coast,
-/// which this mod's worlds, with every river reaching the sea, have plenty of (seen in every headless test
-/// world, 2026-12-19).</para>
+/// <para><b>Fault.</b> <c>GenerateCurvePoints</c> stores the curve in <c>CurvePoints</c> only on return. Meanwhile
+/// meandering traces the coastline at the mouth (<c>EnsureDrainCoastline</c>), seeding its direction from
+/// <c>TryHeadingTangent</c>, which reads <c>CurvePoints</c>: still null. It throws; Watersheds logs "Failed to build
+/// ... stream map; falling back to no influence", retries three times and drops the stream (no channel, water or
+/// valley). Affects every stream whose mouth may migrate along the coast, common here since every river reaches the
+/// sea.</para>
 ///
-/// <para><b>The fix.</b> While <c>CurvePoints</c> is not there yet, the heading is taken the same way from
-/// the curve being meandered, the stream's base Bézier curve (<c>originalBezierPoints</c>, the same
-/// course before meandering, mouth first). Once <c>CurvePoints</c> exists Watersheds' own code runs
-/// unchanged. Should neither curve exist, the answer is "no heading", which Watersheds already handles by
-/// leaving that coastline out.</para>
+/// <para><b>Fix.</b> While <c>CurvePoints</c> is null the heading comes from the base Bézier curve
+/// (<c>originalBezierPoints</c>, the course before meandering, mouth first). Otherwise Watersheds' code runs
+/// unchanged. With neither curve the answer is "no heading", which Watersheds handles by skipping that
+/// coastline.</para>
 /// </summary>
 internal static class WatershedsCoastFix
 {
     /// <summary>The Harmony instance id, kept apart from this mod's other patches.</summary>
-    private const string HarmonyId = DiffusionPaths.ModId + ".watersheds-coast";
+    private const string HarmonyId = WatershedsCompatModSystem.ModId + ".watersheds-coast";
 
     /// <summary>The generic stream map holding the faulty method.</summary>
     private const string StreamMapTypeName = "Watersheds.WorldGen.StreamSystems.StreamMapping.StreamMapBase`1";
@@ -55,7 +50,7 @@ internal static class WatershedsCoastFix
     public static void Install(ICoreAPI api)
     {
         Uninstall();
-        if (!api.ModLoader.IsModEnabled(WatershedsCompat.WatershedsModId)) return;
+        if (!api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId)) return;
 
         _harmony = new Harmony(HarmonyId);
         Type streamMap = AccessTools.TypeByName(StreamMapTypeName);
@@ -79,19 +74,19 @@ internal static class WatershedsCoastFix
             catch (Exception e)
             {
                 api.Logger.Warning("[{0}] Could not patch Watersheds' stream heading for {1}: {2}",
-                                   DiffusionPaths.ModId, coordinateName, e.Message);
+                                   WatershedsCompatModSystem.ModId, coordinateName, e.Message);
             }
         }
 
         if (patched > 0)
         {
             api.Logger.Notification("[{0}] Watersheds' streams that drain into the sea are no longer dropped while " +
-                                    "their mouths are traced ({1} stream map kinds).", DiffusionPaths.ModId, patched);
+                                    "their mouths are traced ({1} stream map kinds).", WatershedsCompatModSystem.ModId, patched);
         }
         else
         {
             api.Logger.Notification("[{0}] Watersheds' stream heading has changed shape; left as it is.",
-                                    DiffusionPaths.ModId);
+                                    WatershedsCompatModSystem.ModId);
         }
     }
 

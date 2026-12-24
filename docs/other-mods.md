@@ -39,25 +39,38 @@ redraw pages drawn from other terrain.
 
 ## Algernon's Watersheds
 
-Watersheds replaces terrain generation; this mod supplies it the model heights. Streams and lakes are
-Watersheds'; this mod's lakes are disabled. The first load of a new world takes a few minutes while
-Watersheds surveys the area around spawn.
+Requires the companion mod `vstdwatershedscompat` (server only), released with this mod. A world with
+Watersheds but without the companion stops at start with a message naming it. The companion holds all
+Watersheds-specific code: the takeover below and the patches in the table.
+
+Watersheds replaces terrain generation; this mod supplies the model heights. Streams and lakes are
+Watersheds'; this mod's lakes are disabled. A new world's first load waits for Watersheds' survey around
+spawn.
 
 With a river base model, Watersheds' streams are drawn for the model, which shapes their valleys.
-Watersheds then routes over the routing surface instead of the finished terrain, and its stream beds are
-cut into the model ground at chunk build, with valley walls down to them where the model ground stands
-higher. Requires a new world: existing worlds keep their routed streams.
-See [River inputs](river-inputs.md#watersheds).
+Watersheds routes over the routing surface instead of the finished terrain; its stream beds are cut into
+the model ground at chunk build, with valley walls down to them where the ground stands higher. New worlds
+only: existing worlds keep their routed streams. See [River inputs](river-inputs.md#watersheds).
 
 ### Patches (Watersheds 7.0.6)
 
 | Patch | Effect |
 | ----- | ------ |
-| Private SQLite caches | Watersheds opens its databases in shared-cache mode, where connections lock whole tables and each conflict sleeps ≥ 150 ms (retrying for up to 30 s). With private caches its WAL databases allow concurrent readers and writers wait in SQLite's busy handler. Fixed multi-minute chunk-generation stalls with idle CPU and GPU. |
-| No locks on this mod's map layers | Watersheds locks a map layer while building a region from it, on the chunk thread and for Fast Map pages via Terrain Sampler. This mod's climate, forest and ocean layers read model tiles, so a distant Fast Map page could hold a lock for a full tile generation and block the chunk thread. These layers are thread safe and are no longer locked; vanilla layers still are. |
-| Sea-draining streams kept | Building a stream curve, Watersheds traced the coast at its mouth before storing the curve, read the missing curve, threw, and dropped the stream after three retries ("Failed to build ... stream map; falling back to no influence"). The heading now comes from the base curve until the curve exists. |
-| Streams drain to the coarse sea | Watersheds ends streams at the ocean map's coast, which the model shore follows only to within one coarse cell (7.68 km). New worlds read the coarse map's sea instead ([River inputs](river-inputs.md#watersheds)). |
-| Dry coasts keep their sea | Watersheds' block layer pass raises sub-sea ground in dry climates by up to 20 blocks of rock, as vanilla's does, filling the model's shallow seas. New worlds disable both raises; older worlds keep them. Measured on a desert coast: seabed a median 12 blocks above the model's, over a band 100–250 blocks offshore. |
+| Private SQLite caches | Shared-cache mode locks whole tables; each conflict sleeps ≥ 150 ms and retries for up to 30 s. With private caches the WAL databases allow concurrent readers, and writers wait in SQLite's busy handler. Removes chunk-generation stalls with idle CPU and GPU. |
+| Database locks waited for | A lock held past the command timeout failed its statement; three failed statements failed the work item, three failed items gave up the chunk, so outcomes depended on machine load. Statements now wait for their lock. Watersheds writes in `BEGIN IMMEDIATE` transactions, so waiting cannot deadlock. |
+| No locks on this mod's map layers | Watersheds locks a map layer while building a region from it (chunk thread; Fast Map via Terrain Sampler). This mod's climate, forest and ocean layers read model tiles, so a Fast Map page could block the chunk thread for a full tile generation. These layers are thread safe and no longer locked; vanilla layers still are. |
+| Sea-draining streams kept | Watersheds traced the coast at a stream's mouth before storing its curve, read the missing curve, threw, and dropped the stream after three retries ("Failed to build ... stream map; falling back to no influence"). The heading comes from the base curve until the curve exists. |
+| Streams drain to the coarse sea | Watersheds ends streams at the ocean map's coast, which the model shore follows only to within one coarse cell (7.68 km). New worlds use the coarse map's sea ([River inputs](river-inputs.md#watersheds)). |
+| Chunks pinned per work item | A work item pinned only its own chunk and its loaded neighbours. A chunk evicted mid-item was reloaded as a second copy, losing the item's writes; later items threw (`LargeMainStreamPathingData` null) until Watersheds gave up on the chunk and its dependents. Every chunk an item fetches or creates is pinned until the item ends. |
+| Reads independent of pauses | During a world generation pause, chunk requests from threads not building a chunk column returned chunks as they stood. Half-built chunk types and drain areas entered permanent caches. Work items wait through pauses; other callers (Terrain Sampler, Fast Map) get no chunk. |
+| Erosion sampling independent of process | Erosion slope sample columns came from `HashCode.Combine`, seeded per process, so eroded heights and the streams routed over them changed across server restarts. The hash has a fixed seed. |
+| Large-chunk flow independent of worker order | Flow accumulates over iterations, each from the neighbours' previous iteration. Large chunks read the neighbours' current iteration, present only if a worker had reached them. They now iterate as small chunks do. |
+| Stream paths independent of worker order | Each path step scores a few chunks ahead. Scores depend on the stream (drain, path so far) but were memoised in one cache shared by all streams. Each step has its own cache. |
+| Stream pathing waits for what it reads | The lookahead reads chunks several steps out, but the scheduler waited only for a chunk's four neighbours. Pathing waits for flow in every chunk within its lookahead, and for the large chunks above them. |
+| Stream validation independent of worker order | Streams within two chunks conflict: the weaker is truncated or removed, outright if the stronger heads a long enough conflict chain. Watersheds gathered conflicts in hash-set order from the streams still standing, compared current flows, cached chain depths as first computed, and skipped streams another worker was validating. Conflicts are settled from the streams as pathing left them, strongest first; each stronger stream is validated before comparison; validation waits for every chunk it reads. Buffer scans for coarser streams run in a fixed order. |
+| Streams combined in a fixed order | A chunk's influencing streams are kept in hash sets ordered by worker timing. A column takes its shape and water surface from the stream lowering it most; ties went to the first in the set. Ties resolve by influence, then width, bed, bank and valley weights (water: by drain). Water and bank blocks are placed in a fixed order; the block layer pass reads streams sorted by drain. |
+| Given-up chunks stop the game | A work unit failing three times made Watersheds build the chunk and its dependents from vanilla terrain, permanently. The game stops instead, with Watersheds' error in the log. |
+| Dry coasts keep their sea | Watersheds' block layer pass, like vanilla's, raises sub-sea ground in dry climates by up to 20 blocks, filling the model's shallow seas. New worlds disable both raises; older worlds keep them. |
 
 ## Terrain API
 

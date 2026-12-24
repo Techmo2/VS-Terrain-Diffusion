@@ -195,6 +195,10 @@ public sealed class TerrainDiffusionCommands
             $"Climate: {settings.ClimateMode.ToString().ToLowerInvariant()}"
         };
 
+        // A mod that fills the terrain itself reports beside the water and sea it took over.
+        if (TerrainTakeovers.For(_api) is { } takeover)
+            lines.InsertRange(lines.FindIndex(line => line.StartsWith("Tile database:")), takeover.Describe());
+
         if (!settings.Climate.IsNeutral) lines.Add($"Global climate: {settings.Climate}");
         lines.Add($"Latitude bands: {settings.Latitude.Status}");
 

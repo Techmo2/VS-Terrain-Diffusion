@@ -27,6 +27,21 @@ Device, precision, GPU limit and other performance-only settings keep the tiles.
 size its database was created with. After changing a mod that reshapes the ocean map away from the
 centre, run `/tdiff tiles clear`. Deleting a world does not delete its database.
 
+## Slow machines
+
+World generation has no time limits: each step waits for what it needs, however long that takes. A
+world that cannot make progress freezes; it never crashes on a timeout or generates different terrain
+because a step was slow.
+
+- The game's blocking area load (spawn area, a joining player's surroundings, priority loads from other
+  mods) gives up when no chunk column advances for a while: the spawn area is left half built, and any
+  other load stops the server. With extra worldgen threads (`MaxWorldgenThreads` above 1), a few tiles in
+  a row are enough. It waits instead.
+- The inference worker has no start deadline, and OpenVINO no compile or run deadline. A failed worker is
+  restarted once on the same device; a second failure stops the game ([Devices](performance.md#devices)).
+- Watersheds' database statements wait for their locks ([Other mods](other-mods.md#patches-watersheds-706)).
+- Shutdown waits for the chunk thread, pregeneration and the tile database writer to finish.
+
 ## Pregenerating
 
 A server without a fast GPU can serve terrain generated elsewhere. `/tdiff pregen` stores every tile the

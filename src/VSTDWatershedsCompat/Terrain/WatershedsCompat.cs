@@ -8,85 +8,68 @@ using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods.NoObf;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
+using VSTDWatershedsCompat.Rivers;
+using VSTDWatershedsCompat.Determinism;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Terrain;
 
 /// <summary>
-/// Makes Algernon's Watersheds generate its rivers on the diffusion model's landscape instead of
-/// its own.
+/// Makes Algernon's Watersheds generate its rivers on the model's terrain instead of its own.
 ///
-/// Watersheds is a second terrain generator: it disables vanilla <c>GenTerra</c> outright and fills
-/// every chunk column itself, so the two mods cannot simply be layered. Left alone they produce a
-/// world that is the union of both terrains with only Watersheds' heightmaps recorded, which buries
-/// the surface block layers under whatever diffusion rock stands above them.
-///
-/// Rather than evict it, this hands it our heights. The rule is that Watersheds must never learn
-/// the height of its own terrain, because a single answer coming from the wrong landscape is enough
-/// to put a stream's water somewhere its bed is not. It asks in five places, and all five are
-/// answered from the model:
-///
+/// <para>Watersheds is a second terrain generator: it disables vanilla <c>GenTerra</c> and fills every chunk column
+/// itself, so the two mods cannot be layered (the result is the union of both terrains with only Watersheds'
+/// heightmaps recorded, burying its surface layers under model rock). Instead Watersheds is given the model's
+/// heights. It must never learn its own terrain's height: one answer from the wrong landscape puts a stream's water
+/// off its bed. It asks in five places, all answered from the model:</para>
 /// <list type="bullet">
-/// <item><c>GenTerraSampler.SampleHeightWithContextCore</c> - the sole height source for the
-/// watershed analysis: flow accumulation, drainage basins, stream routing and erosion. Answering it
-/// from the model is what puts rivers in the valleys that are really there.</item>
-/// <item><c>GetPreWatershedsBlockColumnHeight</c> and <c>GetPostErosionBlockColumnHeight</c> - the
-/// ground height a stream's own longitudinal profile is laid out against, so its bed follows the
-/// modelled valley floor downhill instead of some other terrain's.</item>
-/// <item><c>CalculateColumnHeightWithStreamEffects</c> - the ground height *after* the stream has
-/// cut into it, which is what decides where the water surface and the banks go. This one keeps the
-/// carve depth Watersheds computed for the column.</item>
-/// <item><c>GenerateWorldGenTerrainForColumn</c> - which blocks of one column are solid, i.e. the
-/// terrain that actually gets built, with the same carve depth applied the same way.</item>
+/// <item><c>GenTerraSampler.SampleHeightWithContextCore</c>: the sole height source for watershed analysis (flow
+/// accumulation, basins, routing, erosion), so rivers follow the model's valleys.</item>
+/// <item><c>GetPreWatershedsBlockColumnHeight</c>, <c>GetPostErosionBlockColumnHeight</c>: the ground a stream's
+/// longitudinal profile is laid against, so its bed follows the model's valley floor.</item>
+/// <item><c>CalculateColumnHeightWithStreamEffects</c>: ground height after the stream's cut, which places the water
+/// surface and banks; keeps Watersheds' carve depth for the column.</item>
+/// <item><c>GenerateWorldGenTerrainForColumn</c>: which blocks of a column are solid, with the same carve applied the
+/// same way.</item>
+/// </list>
+/// <para>The last two share one expression, so the bed the water sits in and the bed the ground is built to are the
+/// same number; otherwise water hangs in the air at stream heads and channels run dry.</para>
+///
+/// <para>Watersheds' ridge and gully erosion filter is dropped from the terrain: it adds valley detail to fractal
+/// noise, the model already has erosion, and it is computed privately inside two of the five answers, so keeping it
+/// would reintroduce the disagreement. Its slope stage still erodes the sampler heights it routes over
+/// (<c>GenTerraSampler.ApplyErosionToHeights</c>), moving streams but no built height;
+/// <see cref="WatershedsStableHash"/> keeps that erosion process-independent.</para>
+///
+/// <para>Everything else (stream water, banks, rapids, groundwater, the block layer pass) runs unchanged, and this
+/// mod's own terrain handler stays out of the world.</para>
+///
+/// <para><b>Streams drawn into the model</b> (a river-reading base model with <see cref="WatershedsRiverSource"/> as a
+/// source): the model's terrain waits on Watersheds' streams, so Watersheds cannot route over it. Answers split by
+/// caller:</para>
+/// <list type="bullet">
+/// <item><b>Network building</b> (sampler, pre-Watersheds and post-erosion heights, asked only while routing and
+/// laying out streams): from the <see cref="RoutingSurface"/>, the roughened coarse map, which exists before any
+/// terrain.</item>
+/// <item><b>Chunk building</b> (carved height, solidity): from the model, with the stream's carve cut in, and lowered
+/// to the stream beds in bounded-slope walls where the model stands above them (<see cref="WatershedsBedValleys"/>);
+/// never raised. A bed is narrower than a model pixel, so the model's valley floor has none: the cut adds it, its own
+/// depth below its banks, and the walls hold it to Watersheds' profile where the model stayed higher
+/// (<see cref="CarvedSurfaceAt"/>).</item>
 /// </list>
 ///
-/// The last two use one expression between them, and that is the whole point: the bed the water sits
-/// in and the bed the ground is built to are the same number. Getting that wrong is not subtle -
-/// water strands itself in the air at a stream's head where the other terrain stood higher, and the
-/// channel below runs dry with pools where the two happened to cross.
+/// <para><b>Rivers' valleys.</b> With Rivers installed, Watersheds takes it in: it cuts Rivers' channels itself,
+/// between fixed heights around sea level, and lowers its own terrain into Rivers' valleys in all five answers by
+/// blending towards Rivers' river landform. Since this mod gives those answers, it lowers the ground itself with
+/// Rivers' valley curve (<see cref="RiversCompat.ValleyHeightAt"/>, as without Watersheds): the model's ground for
+/// chunk building, the routing surface (or model ground) for network building, so tributaries descend into the
+/// valley too. Without it, a channel through high ground is a sheer trench to sea level.</para>
 ///
-/// One thing is deliberately dropped: Watersheds' ridge and gully erosion filter. It exists to cut
-/// valley detail into fractal noise, the model's landscape already has erosion in it, and it is
-/// computed privately inside two of the five answers above - so keeping it would reintroduce
-/// exactly the disagreement this is here to remove.
-///
-/// Everything else in Watersheds - stream water, banks, rapids, groundwater, its block layer pass -
-/// then runs unchanged on terrain it believes it made, and this mod's own terrain handler stays out
-/// of the world entirely.
-///
-/// <para><b>When Watersheds' streams are drawn into the model</b> (the world's base model reads rivers,
-/// and <see cref="WatershedsRiverSource"/> is one of its river input sources), the model's terrain waits
-/// on Watersheds' streams, so Watersheds can no longer route over that terrain. The answers then split by
-/// what is asking:</para>
-/// <list type="bullet">
-/// <item><b>Building the stream network</b> - the sampler, and the pre-Watersheds and post-erosion heights,
-/// which Watersheds asks only while routing and laying out streams - is answered from the
-/// <see cref="RoutingSurface"/>, the roughened coarse map that exists before any terrain does.</item>
-/// <item><b>Building a chunk</b> - the carved height and the column's solidity - is answered from the
-/// model, with the stream's carve cut into it, and brought down further to the stream's beds where the
-/// model stands above them, in walls of bounded slope (<see cref="WatershedsBedValleys"/>); never raised.
-/// The model was told the bed's level, but a bed is narrower than its pixels, so its valley floor has no bed
-/// in it: the cut puts one there, its own depth below its banks, and the valley walls keep it on the profile
-/// Watersheds laid out where the model did not get down to it (see <see cref="CarvedSurfaceAt"/>).</item>
-/// </list>
-///
-/// <para><b>Rivers' valleys.</b> With Rivers installed, Watersheds takes it in. It cuts Rivers' channels
-/// itself, between fixed heights around sea level, where Rivers keeps its water, and it brings its own
-/// terrain down into Rivers' valleys in all five of the answers above, by blending each column's landforms
-/// towards Rivers' sea-level river landform the nearer the river is. This mod gives those answers instead,
-/// so it brings the ground down itself, with Rivers' own valley curve (<see cref="RiversCompat.ValleyHeightAt"/>,
-/// the same one this mod uses without Watersheds): the model's ground for building a chunk, and the routing
-/// surface (or the model's ground) for building the network, so Watersheds' tributaries come down into the
-/// valley too. Without it, a channel through high ground is a sheer trench down to sea level.</para>
-///
-/// This reaches into a closed mod's private methods, so it is written to fail loudly and safely: if
-/// any of them cannot be found the caller is told, and the sane thing to do then is to leave the
-/// world to Watersheds rather than generate a broken one.
+/// <para>This reaches into private methods of a closed mod. If any cannot be found, installation fails and the
+/// takeover stops the world rather than generate a broken one.</para>
 /// </summary>
 public static class WatershedsCompat
 {
-    /// <summary>Watersheds' mod ID.</summary>
-    public const string WatershedsModId = "watersheds";
-
     /// <summary>Watersheds' terrain generator, by full name.</summary>
     private const string GenTerraTypeName = "Watersheds.WorldGen.Terrain.WatershedsGenTerra";
 
@@ -94,7 +77,7 @@ public static class WatershedsCompat
     private const string SamplerTypeName = "Watersheds.WorldGen.Terrain.GenTerraSampler";
 
     /// <summary>Owns the patches, so <see cref="Uninstall"/> removes only these.</summary>
-    private const string HarmonyId = DiffusionPaths.ModId + ".watersheds";
+    private const string HarmonyId = WatershedsCompatModSystem.ModId + ".watersheds";
 
     /// <summary>The patcher, while installed.</summary>
     private static Harmony _harmony;
@@ -136,9 +119,9 @@ public static class WatershedsCompat
     private delegate BitArray ColumnWriter(object genTerra, int columnIndex, int waterBlockId);
 
     /// <summary>
-    /// Writes a column result (<see cref="CompileColumnWriter"/>). Compiled rather than reflected: it runs
-    /// for every column of every chunk on the chunk thread, and reflection boxed the result struct out of
-    /// the array and copied it back each time (profile 2026-12-19).
+    /// Writes a column result (<see cref="CompileColumnWriter"/>). Compiled rather than reflected: it runs for every
+    /// column of every chunk on the chunk thread, and reflection would box the result struct out of the array and
+    /// copy it back each time.
     /// </summary>
     private static ColumnWriter _writeColumn;
 
@@ -179,7 +162,7 @@ public static class WatershedsCompat
     }
 
     /// <summary>True when Watersheds is present and this world therefore needs the handover.</summary>
-    public static bool IsPresent(ICoreServerAPI api) => api.ModLoader.IsModEnabled(WatershedsModId);
+    public static bool IsPresent(ICoreServerAPI api) => api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId);
 
     /// <summary>Whether the patches are currently in place.</summary>
     public static bool Installed { get; private set; }
@@ -305,7 +288,7 @@ public static class WatershedsCompat
         catch (Exception e)
         {
             _api?.Logger.Warning("[{0}] Could not remove the Watersheds patches: {1}",
-                DiffusionPaths.ModId, e.Message);
+                WatershedsCompatModSystem.ModId, e.Message);
         }
 
         _harmony = null;
@@ -385,38 +368,28 @@ public static class WatershedsCompat
     /// <summary>
     /// The model's ground height with a stream cut into it.
     ///
-    /// The displacement is in blocks and is subtracted: Watersheds adds it to the height distortion
-    /// its landform threshold curve is sampled at, and that curve is sampled at
-    /// <c>y + distortion</c>, so a positive distortion is ground pushed <em>down</em>. Vanilla uses
-    /// the same convention - its geological upheaval term is never positive, because upheaval
-    /// raises mountains.
+    /// <para>The displacement is in blocks and subtracted: Watersheds adds it to the height distortion its landform
+    /// threshold curve is sampled at (<c>y + distortion</c>), so positive is ground pushed <em>down</em>, as with
+    /// vanilla's geological upheaval term.</para>
     ///
-    /// While the network is routed over the routing surface, the carve was worked out against that
-    /// surface, not the model's ground, and the model has made a valley down to the bed's level it was told
-    /// (<see cref="WatershedsRiverSource"/>), or near it. The column is the lower of two grounds:
+    /// <para>While the network is routed over the routing surface, the carve was computed against that surface, and
+    /// the model has made a valley at or near the bed level it was given (<see cref="WatershedsRiverSource"/>). The
+    /// column is the lower of two grounds:</para>
     /// <list type="bullet">
-    /// <item><b>The channel</b>: the carve cut into the model's own ground, as Watersheds cuts it into its own
-    /// terrain. A bed a few blocks wide is far narrower than a model pixel (30 m, three blocks at the
-    /// default scale), so the model's valley has a flat floor at about the bed's level, banks and all; only
-    /// this puts the bed below its banks. Without it a stream whose floor the model laid at or under the told
-    /// level had no bed at all, and Watersheds, finding its water level no higher than the ground, laid a
-    /// sheet of water one block deep over the floor; a floor laid a little higher got a shallow bed. Never a
-    /// lift: Watersheds' negative carve, which raises a valley's edges, is left out. Two parts of the carve
-    /// are along the stream rather than across it - its deepening where the bed is steep and its envelope
-    /// cut through rises (at most 3 blocks in Watersheds 7) - and the model's floor already followed them,
-    /// so here they deepen the bed a second time, by a few blocks at most, which Watersheds' water fills
-    /// as a pool.</item>
-    /// <item><b>The valley ceiling</b> (<see cref="WatershedsBedValleys.CeilingAt"/>): the beds' own level
-    /// on the beds, rising from them at a bounded slope. This is for where the model did not bring its valley
-    /// down to the told level, or put it beside the bed: it keeps the bed on the profile Watersheds laid out,
-    /// and brings the ground down to it in valley walls. It replaced a lowering to the stream's carved surface
-    /// across Watersheds' whole stream zone, whose influence ends in a single block, so the lowering ended
-    /// in a sheer wall as high as the model stood above the stream.</item>
+    /// <item><b>Channel</b>: the carve cut into the model's ground, as Watersheds cuts its own terrain. A bed a few
+    /// blocks wide is far narrower than a model pixel (30 m, three blocks at the default scale), so the model's valley
+    /// floor is flat near the bed level; only this puts the bed below its banks. Without it, a floor at or below the
+    /// given level had no bed and got a one-block sheet of water. Never a lift: Watersheds' negative carve, which
+    /// raises valley edges, is left out. The carve's along-stream parts (deepening on steep beds, the envelope cut
+    /// through rises, at most 3 blocks in Watersheds 7) are already in the model's floor, so they deepen the bed a
+    /// second time by a few blocks, which Watersheds' water fills as a pool.</item>
+    /// <item><b>Valley ceiling</b> (<see cref="WatershedsBedValleys.CeilingAt"/>): bed level on the beds, rising at a
+    /// bounded slope. Where the model's valley stayed above the given level or beside the bed, this keeps the bed on
+    /// Watersheds' profile and lowers the ground to it in valley walls.</item>
     /// </list>
-    /// Either way the bed sits its own depth below its banks wherever the model's floor fell.
-    ///
-    /// Both the ground and the routing surface are first brought down into Rivers' valleys, where Watersheds'
-    /// own terrain would have had them (<see cref="GroundAt"/>, <see cref="NetworkGroundY"/>).
+    /// <para>Either way the bed sits its own depth below its banks. Both the ground and the routing surface are first
+    /// lowered into Rivers' valleys, as Watersheds' own terrain would be (<see cref="GroundAt"/>,
+    /// <see cref="NetworkGroundY"/>).</para>
     /// </summary>
     /// <param name="worldX">Column X.</param>
     /// <param name="worldZ">Column Z.</param>
@@ -432,14 +405,35 @@ public static class WatershedsCompat
         return GameMath.Clamp((int)MathF.Round(Math.Min(channel, ceiling)), 1, _maxTerrainY);
     }
 
+    /// <summary>
+    /// Whether an exception escaping a chunk-build prefix (<see cref="BeforeChunk"/>, <see cref="BeforeColumn"/>,
+    /// <see cref="BeforeCarvedGroundHeight"/>) stops the game: always, except a cancellation while the server
+    /// stops. These run in Watersheds' terrain pass, where this mod's own pass wrapper
+    /// (<c>TerrainDiffusionModSystem.OnTerrainPass</c>) does not: the game catches what a pass throws, logs it
+    /// and builds the rest of the chunk anyway, part model and part not, saved for good.
+    /// </summary>
+    private static bool StopsTheGame(Exception e) =>
+        !(e is OperationCanceledException && _api?.Server.IsShuttingDown == true);
+
+    /// <summary>Stops the game for a failure building chunk column (<paramref name="chunkX"/>, <paramref name="chunkZ"/>).</summary>
+    private static Exception ChunkBuildFailed(int chunkX, int chunkZ, Exception cause) =>
+        DiffusionFailure.Fatal(_api?.Logger, $"Chunk column ({chunkX}, {chunkZ}) could not be built for Algernon's Watersheds.", cause);
+
     /// <summary>Records which chunk column the per-column work below belongs to.</summary>
     private static void BeforeChunk(int chunkX, int chunkZ)
     {
-        CurrentChunk.Value = new ChunkRef { X = chunkX, Z = chunkZ };
+        try
+        {
+            CurrentChunk.Value = new ChunkRef { X = chunkX, Z = chunkZ };
 
-        // Which of the chunk's columns are the open sea's, worked out here once rather than by every one of
-        // Watersheds' column workers racing to be first (BeforeColumn).
-        _provider.OpenSea.For(_provider.GetTileAt(chunkX * 32, chunkZ * 32));
+            // Which of the chunk's columns are the open sea's, worked out here once rather than by every one
+            // of Watersheds' column workers racing to be first (BeforeColumn).
+            _provider.OpenSea.For(_provider.GetTileAt(chunkX * 32, chunkZ * 32));
+        }
+        catch (Exception e) when (StopsTheGame(e))
+        {
+            throw ChunkBuildFailed(chunkX, chunkZ, e);
+        }
     }
 
     /// <summary>
@@ -463,18 +457,25 @@ public static class WatershedsCompat
         int worldX = chunk.X * 32 + chunkIndex2d % 32;
         int worldZ = chunk.Z * 32 + chunkIndex2d / 32;
 
-        TerrainTile tile = _provider.GetTileAt(worldX, worldZ, ref _tile);
-        int index = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
-        int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream);
+        try
+        {
+            TerrainTile tile = _provider.GetTileAt(worldX, worldZ, ref _tile);
+            int index = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
+            int surface = CarvedSurfaceAt(worldX, worldZ, heightDisplacementFromStream);
 
-        // Salt where the water is the open sea's, fresh everywhere else (hollows below 0 m included),
-        // which is the rule this mod's terrain generator uses too (OpenSea). Watersheds turns the
-        // topmost block of a cold fresh column into lake ice on its way in, so that still happens.
-        int waterBlockId = _provider.OpenSea.IsOpen(tile, index) ? _saltWaterId : _freshWaterId;
+            // Salt where the water is the open sea's, fresh everywhere else (hollows below 0 m included),
+            // which is the rule this mod's terrain generator uses too (OpenSea). Watersheds turns the
+            // topmost block of a cold fresh column into lake ice on its way in, so that still happens.
+            int waterBlockId = _provider.OpenSea.IsOpen(tile, index) ? _saltWaterId : _freshWaterId;
 
-        BitArray solid = _writeColumn(__instance, chunkIndex2d, waterBlockId);
-        solid.SetAll(false);
-        for (int y = 1; y <= surface; y++) solid[y] = true;
+            BitArray solid = _writeColumn(__instance, chunkIndex2d, waterBlockId);
+            solid.SetAll(false);
+            for (int y = 1; y <= surface; y++) solid[y] = true;
+        }
+        catch (Exception e) when (StopsTheGame(e))
+        {
+            throw ChunkBuildFailed(chunk.X, chunk.Z, e);
+        }
 
         return false;
     }
@@ -515,7 +516,14 @@ public static class WatershedsCompat
     {
         (int worldX, int worldZ) = Coordinate(__args);
         var displacement = (float)__args[_streamDisplacementArgIndex];
-        __result = CarvedSurfaceAt(worldX, worldZ, displacement);
+        try
+        {
+            __result = CarvedSurfaceAt(worldX, worldZ, displacement);
+        }
+        catch (Exception e) when (StopsTheGame(e))
+        {
+            throw ChunkBuildFailed(worldX >> 5, worldZ >> 5, e);
+        }
         return false;
     }
 

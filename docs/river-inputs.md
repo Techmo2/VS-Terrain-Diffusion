@@ -154,41 +154,40 @@ steps:
 
 ## Watersheds
 
-Watersheds routes streams over terrain heights, but here the terrain waits for its streams. While
-drawing, its network is therefore routed over the **routing surface**: the coarse map with relief added
-at 90 m cells, scaled to each 7.68 km cell's terrain roughness (the conditioning lab's "coarse" routing
-terrain), bilinear between cells.
+Implemented by the companion mod `vstdwatershedscompat`. Watersheds routes streams over terrain heights,
+but here the terrain waits for its streams, so while drawing its network is routed over the **routing
+surface**: the coarse map with relief added at 90 m cells, scaled to each 7.68 km cell's terrain
+roughness, bilinear between cells.
 
 - **Network building:** sampler, pre-Watersheds and post-erosion heights come from the routing surface,
-  lowered into Rivers' valleys where Rivers runs (as Watersheds' own sampler does), so tributaries
-  descend into Rivers valleys. The coarse stage has its own lock and never takes the inference scheduler,
-  so Watersheds' workers cannot deadlock against a tile waiting on them.
+  lowered into Rivers' valleys where Rivers runs (as Watersheds' own sampler does). The coarse stage has
+  its own lock and never takes the inference scheduler, so Watersheds' workers cannot deadlock against a
+  tile waiting on them.
 - **Drawing:** every Watersheds chunk under the canvas is advanced to the stage Watersheds reaches for the
   chunks it builds. Each bed pixel is painted as water at `routing surface − carve` metres.
-- **Pauses:** the pause menu, autosave, chunk peeks and `/wgen regen` pause world generation, during which
-  Watersheds only advances chunks for threads building a chunk column. Drawing threads carry Watersheds'
-  chunk-generation mark so their chunks proceed through pauses; otherwise a window drawn during a pause
-  loses its streams and the tile is stored without valleys. A Watersheds version without the mark is
-  logged at world load.
+- **Pauses:** during a world generation pause (pause menu, autosave, chunk peeks, `/wgen regen`),
+  Watersheds advances chunks only for threads building a chunk column. Drawing threads carry Watersheds'
+  chunk-generation mark so their chunks proceed. Without the mark (another Watersheds version),
+  Watersheds' streams are not drawn.
+- **Failed chunks:** a chunk Watersheds gives up on (a work unit failing three times) stops the game.
 - **Chunk build:** each column takes the lower of two grounds, from the model ground `F` (lowered into
   Rivers valleys) and the Watersheds carve depth `d`:
-  - **Channel:** `F − max(0, d)`. A bed a few blocks wide is narrower than a model pixel, so the model's
-    valley floor is flat at about the drawn level with no bed; this cut places the bed 6–8 blocks
-    (Watersheds defaults) below its 1-block banks.
+  - **Channel:** `F − max(0, d)`. Beds a few blocks wide are narrower than a model pixel, so the model's
+    valley floor is flat near the drawn level; this cut places the bed 6–8 blocks (Watersheds defaults)
+    below its 1-block banks.
   - **Valley ceiling:** minimum over bed pixels `p` within 64 blocks of `bed(p) + max(0, |x − p| − 3)`,
-    with `bed(p)` the drawn level: a 45° cone on each bed pixel, flat for 3 blocks, forming a continuous
-    floor along the bed. Where the model's valley stands above the stream or beside the bed (rivers are
-    conditioned to within a 240 m latent cell), this lowers the ground to the bed in valley walls.
-    Computed once per chunk from the bed pixels of the surrounding 5 × 5 chunks and cached.
+    `bed(p)` the drawn level: a 45° cone per bed pixel, flat for 3 blocks. Where the model's valley stands
+    above or beside the bed (rivers are conditioned to within a 240 m latent cell), this lowers the ground
+    to the bed in valley walls. Computed once per chunk from the bed pixels of the surrounding 5 × 5
+    chunks and cached.
 
   Neither raises the ground. Watersheds sets its water from these heights, so water sits in the bed.
 
 **Sea.** Worlds created from 2026-12-19 drain Watersheds' streams to the coarse map's sea (world value
-`terraindiffusionModelSea`, fixed at creation). The ocean map's coast is only within a coarse cell of the
-model's: on a test coast the model shore lay a median 614 blocks from the ocean map's coast and 128 from
-the coarse map's. Every sea query Watersheds makes while building its network reads the coarse sea: 0 on
-land, rising to 255 at 1 m below sea level. The stored ocean map and the model's conditioning are
-unchanged. Older worlds keep the ocean map their streams were routed to.
+`terraindiffusionModelSea`, fixed at creation); the ocean map's coast matches the model's only to within a
+coarse cell. Every sea query Watersheds makes while building its network reads the coarse sea: 0 on land,
+rising to 255 at 1 m below sea level. The stored ocean map and the model's conditioning are unchanged.
+Older worlds keep the ocean map their streams were routed to.
 
 Without a river base model, or if Watersheds' streams cannot be read, Watersheds routes over the model
 terrain.

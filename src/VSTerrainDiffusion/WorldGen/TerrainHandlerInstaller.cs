@@ -15,9 +15,10 @@ namespace VSTerrainDiffusion.WorldGen;
 /// Normally that is vanilla, and this mod's Terrain-pass handler takes the place of GenTerra's.
 /// When another mod has replaced terrain generation outright there is nowhere to stand: two
 /// generators filling the same column produce the union of both landscapes with only one mod's
-/// heightmaps recorded. So the only supported arrangement with such a mod (Algernon's Watersheds) is
-/// to hand it our heights and let it do the filling. Anything else stops the game: standing aside
-/// would leave the world's existing chunks modelled and everything after them not.
+/// heightmaps recorded. So the only supported arrangement with such a mod is to hand it our heights and
+/// let it do the filling, through a companion mod that knows how (<see cref="ITerrainTakeover"/>: Algernon's
+/// Watersheds, with VSTDWatershedsCompat). Anything else stops the game: standing aside would leave the
+/// world's existing chunks modelled and everything after them not.
 /// </remarks>
 public sealed class TerrainHandlerInstaller
 {
@@ -37,56 +38,31 @@ public sealed class TerrainHandlerInstaller
         _api = api;
     }
 
-    /// <summary>Whether Algernon's Watersheds generates this world's terrain, so heights are handed to it.</summary>
-    public bool HandsOverToWatersheds => WatershedsCompat.IsPresent(_api);
+    /// <summary>The mod that generates this world's terrain from the model's heights, or null when this one does.</summary>
+    private ITerrainTakeover Takeover => TerrainTakeovers.For(_api);
 
     /// <summary>
-    /// Installs <paramref name="handler"/> in GenTerra's place, unless Watersheds generates the world's
-    /// terrain, which <see cref="HandOverToWatersheds"/> has then already given the heights to. Safe to
-    /// call again on re-initialisation.
+    /// Installs <paramref name="handler"/> in GenTerra's place, unless another mod generates the world's
+    /// terrain, which <see cref="HandOver"/> has then already given the heights to. Safe to call again on
+    /// re-initialisation.
     /// </summary>
     /// <param name="handler">The Terrain-pass handler that fills a chunk column from the model.</param>
     public void Install(ChunkColumnGenerationDelegate handler)
     {
-        if (HandsOverToWatersheds) return;
+        if (Takeover != null) return;
         ReplaceGenTerra(handler);
     }
 
     /// <summary>
-    /// Hands the diffusion heightmap to Algernon's Watersheds and leaves the filling, the rivers and
-    /// everything downstream of them to it. See <see cref="WatershedsCompat"/> for how. Does nothing
-    /// without Watersheds. Called as soon as the world's terrain exists, before anything generates:
-    /// drawing Watersheds' streams for the model sets its network building going, which must already be
-    /// asking its heights of the routing surface.
+    /// Hands the model's heights to the mod that generates the world's terrain, if another does, and leaves
+    /// the filling and everything downstream of it to that mod (see <see cref="ITerrainTakeover.TakeOver"/>).
+    /// Called as soon as the world's terrain exists, before anything generates.
     /// </summary>
     /// <param name="provider">The world's terrain.</param>
-    /// <param name="drawnStreams">
-    /// Watersheds' streams as drawn into the model, or null when they are not: Watersheds' network is then
-    /// routed over the model's terrain, and otherwise over the provider's routing surface, with the ground
-    /// brought down to the drawn beds (<see cref="WatershedsBedValleys"/>).
-    /// </param>
-    internal void HandOverToWatersheds(TerrainDiffusionProvider provider, WatershedsRiverSource drawnStreams)
-    {
-        if (!HandsOverToWatersheds) return;
-
-        RoutingSurface routing = drawnStreams == null ? null : provider.RoutingSurface;
-        WatershedsBedValleys valleys = drawnStreams == null ? null : new WatershedsBedValleys(drawnStreams.BedsInChunk);
-        if (WatershedsCompat.TryInstall(_api, provider, routing, valleys, out string failure))
-        {
-            _api.Logger.Notification(
-                "[{0}] Algernon's Watersheds is generating this world's terrain, so the model is " +
-                "supplying its heights instead of filling chunks itself. " +
-                (routing == null
-                    ? "Its rivers and streams are routed over the modelled landscape."
-                    : "Its streams are routed over the roughened coarse map and drawn into the model, which " +
-                      "makes their valleys."), DiffusionPaths.ModId);
-            return;
-        }
-
-        throw DiffusionFailure.Fatal(_api.Logger,
-            "Algernon's Watersheds also generates terrain, and " + failure +
-            ". Remove or update one of the two mods.");
-    }
+    /// <param name="riverInputs">The world's river input sources, or null when its model reads none.</param>
+    /// <param name="settings">The world's settings.</param>
+    internal void HandOver(TerrainDiffusionProvider provider, Api.RiverInputSet riverInputs, DiffusionWorldSettings settings) =>
+        Takeover?.TakeOver(_api, provider, riverInputs, settings);
 
     /// <summary>
     /// Replaces vanilla GenTerra's Terrain-pass delegate in place, so the ordering relative to rock
@@ -131,7 +107,7 @@ public sealed class TerrainHandlerInstaller
             // every column twice, with the union of two landscapes and only one set of heightmaps.
             throw DiffusionFailure.Fatal(_api.Logger,
                 "Another mod has already replaced vanilla GenTerra, so two generators would fill " +
-                "the same columns. Remove one of them.");
+                "the same columns. Remove one of them." + TerrainTakeovers.MissingCompanionHint(_api));
         }
 
         terrainPass[vanillaIndex] = replacement;

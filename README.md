@@ -8,7 +8,8 @@ drawn by other mods are carved into the terrain by a river base model.
 ## Install
 
 Place the release zip in `Mods`. Required on the server; optional on clients, where it keeps the weather
-display consistent with the server. Requires Vintage Story 1.22.
+display consistent with the server. Requires Vintage Story 1.22. With Algernon's Watersheds, also install
+`vstdwatershedscompat` ([Other mods](docs/other-mods.md#algernons-watersheds)).
 
 ONNX Runtime and the selected models download on first launch, with progress on the loading screen. The
 fp32 base and decoder total ~2.3 GB and need ~6 GB of GPU memory. The new-world defaults, the
@@ -71,10 +72,12 @@ build.bat [configuration]      # Windows
 
 - Requires the .NET 10 SDK and a Vintage Story install at `/opt/vintagestory`, `~/Vintagestory` or
   `%APPDATA%\Vintagestory`, or at `VINTAGE_STORY`.
-- Output: `dist/vsterraindiffusion_<version>.zip`. Configuration defaults to `Release`.
+- Output: `dist/vsterraindiffusion_<version>.zip` and `dist/vstdwatershedscompat_<version>.zip`.
+  Configuration defaults to `Release`.
 - `install.sh` deletes every copy of the mod in `~/.config/VintagestoryData/Mods` (matched by the
-  `modinfo.json` id, any version or file name), then copies the new zip. `VINTAGE_STORY_DATA` overrides
-  the data folder. A running game keeps its loaded build until restarted.
+  `modinfo.json` id, any version or file name), then copies the new zip. It does the same for
+  `vstdwatershedscompat` when Watersheds is installed, and removes it otherwise. `VINTAGE_STORY_DATA`
+  overrides the data folder. A running game keeps its loaded build until restarted.
 - `doxygen` in the repository root builds the code reference into `docs/api/html`.
 
 ## Credits

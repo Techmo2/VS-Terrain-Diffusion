@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Vintagestory.API.Common;
+using Vintagestory.API.Server;
+using VSTDWatershedsCompat.Determinism;
+using VSTDWatershedsCompat.Rivers;
+using VSTDWatershedsCompat.Scheduling;
+using VSTDWatershedsCompat.Terrain;
+using VSTerrainDiffusion.Api;
+using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
+
+namespace VSTDWatershedsCompat;
+
+/// <summary>
+/// Algernon's Watersheds taking over the terrain mod's world: it fills every chunk itself, from the model's
+/// heights, and cuts its own rivers and Rivers' channels (see <see cref="ITerrainTakeover"/>).
+/// </summary>
+internal sealed class WatershedsTakeover : ITerrainTakeover
+{
+    /// <inheritdoc/>
+    public string Name => "Algernon's Watersheds";
+
+    /// <inheritdoc/>
+    public bool IsActive(ICoreAPI api) => api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId);
+
+    /// <summary>Watersheds takes Rivers in whenever both are loaded.</summary>
+    public bool TakesInRivers => true;
+
+    /// <summary>
+    /// Registers Watersheds' streams as a river input source when they can be read, routed over the routing
+    /// surface (see <see cref="WatershedsRiverSource"/>); otherwise withdraws the source and says why.
+    /// </summary>
+    public void RegisterRiverInputs(ICoreServerAPI api, Func<RoutingSurface> routing, DiffusionWorldSettings settings)
+    {
+        RiverInputs.Unregister(WatershedsRiverSource.SourceId);
+
+        WatershedsStreams streams = WatershedsStreams.TryBind(api, out string failure);
+        if (streams == null)
+        {
+            api.Logger.Warning(
+                "[{0}] Algernon's Watersheds' streams cannot be drawn for the model: {1}. It routes them over the " +
+                "modelled landscape instead, as it does for a base model that reads no rivers.",
+                WatershedsCompatModSystem.ModId, failure);
+            return;
+        }
+
+        // Without the mark, a stream read while the game pauses world generation comes back empty, so what
+        // is drawn would depend on when the pause menu was open: never drawn is the same in every run.
+        if (!streams.ReadsThroughPauses)
+        {
+            api.Logger.Warning(
+                "[{0}] Algernon's Watersheds' streams cannot be drawn for the model: this version does not mark " +
+                "chunk generation's threads the way this mod knows, so streams read while the game pauses world " +
+                "generation would come back empty. It routes them over the modelled landscape instead.",
+                WatershedsCompatModSystem.ModId);
+            return;
+        }
+        RiverInputs.Register(new WatershedsRiverSource(streams, routing, WatershedsCompat.ConfigJson(), settings));
+    }
+
+    /// <summary>
+    /// Hands Watersheds the model's heights (<see cref="WatershedsCompat"/>) and the model's sea
+    /// (<see cref="WatershedsCoarseSea"/>). With its streams drawn into the model, its network is routed over the
+    /// provider's routing surface and the ground is brought down to the drawn beds
+    /// (<see cref="WatershedsBedValleys"/>); otherwise it is routed over the model's terrain.
+    /// </summary>
+    public void TakeOver(ICoreServerAPI api, TerrainDiffusionProvider provider, RiverInputSet riverInputs,
+        DiffusionWorldSettings settings)
+    {
+        WatershedsRiverSource drawnStreams = riverInputs?.Sources.OfType<WatershedsRiverSource>().FirstOrDefault();
+        RoutingSurface routing = drawnStreams == null ? null : provider.RoutingSurface;
+        WatershedsBedValleys valleys = drawnStreams == null ? null : new WatershedsBedValleys(drawnStreams.BedsInChunk);
+        if (!WatershedsCompat.TryInstall(api, provider, routing, valleys, out string failure))
+        {
+            throw DiffusionFailure.Fatal(api.Logger,
+                "Algernon's Watersheds also generates terrain, and " + failure +
+                ". Remove or update one of the two mods, or update " + WatershedsCompatModSystem.ModId + ".");
+        }
+
+        api.Logger.Notification(
+            "[{0}] Algernon's Watersheds is generating this world's terrain, so the model is " +
+            "supplying its heights instead of filling chunks itself. " +
+            (routing == null
+                ? "Its rivers and streams are routed over the modelled landscape."
+                : "Its streams are routed over the roughened coarse map and drawn into the model, which " +
+                  "makes their valleys."), WatershedsCompatModSystem.ModId);
+
+        if (provider.CoarseSea != null)
+            WatershedsCoarseSea.Install(api, new CoarseSeaOceanLayer(api.World.Seed, provider.CoarseSea, settings));
+        else
+            WatershedsCoarseSea.Uninstall();
+    }
+
+    /// <inheritdoc/>
+    public IEnumerable<string> Describe()
+    {
+        yield return $"Watersheds chunk pins: {WatershedsChunkPins.Describe() ?? "off"}";
+        yield return $"Watersheds pause reads: {WatershedsPauseReads.Describe() ?? "off"}";
+        yield return $"Watersheds validation: {WatershedsValidation.Describe() ?? "off"}";
+    }
+}

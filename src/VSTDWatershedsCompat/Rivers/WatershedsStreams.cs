@@ -3,34 +3,36 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using HarmonyLib;
+using Vintagestory.API.Server;
 using ICoreAPI = Vintagestory.API.Common.ICoreAPI;
+using VSTDWatershedsCompat.Terrain;
+using VSTDWatershedsCompat.Scheduling;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Rivers;
 
 /// <summary>
-/// Reads Algernon's Watersheds' streams at a block column: the same question its own terrain pass asks
-/// of every column it builds (<c>TerrainGenerationLib.CalculateStreamInfluenceForCoordinate</c>), over the
-/// same three scales of stream (small, large and, when enabled, massive chunks), so what is drawn for the
-/// model is what Watersheds later carves.
+/// Reads Algernon's Watersheds' streams at a block column, asking what its own terrain pass asks of each column
+/// (<c>TerrainGenerationLib.CalculateStreamInfluenceForCoordinate</c>) over the same scales (small, large and, when
+/// enabled, massive), so what is drawn for the model is what Watersheds later carves.
 ///
-/// <para>Watersheds is a closed mod and not a build dependency, so everything here is resolved by name
-/// against 7.x (built against 7.0.6, the mod DB's latest on 2026-12-16) and compiled into direct calls
-/// once: a world's drawing asks hundreds of thousands of columns. <see cref="TryBind"/> says what is
-/// missing when Watersheds changes shape, and the caller then leaves its streams out of the model. The
-/// calls read Watersheds' generator and its stream noise afresh each time, so they follow Watersheds
-/// when it rebuilds them (<c>/wgen regen</c>).</para>
+/// <para>Watersheds is not a build dependency: everything is resolved by name against 7.x (built against 7.0.6) and
+/// compiled into direct calls once. <see cref="TryBind"/> reports what is missing when Watersheds changes shape; the
+/// caller then leaves its streams out of the model. Calls read Watersheds' generator and stream noise afresh each
+/// time, following rebuilds (<c>/wgen regen</c>).</para>
 ///
-/// <para><b>The game's pauses.</b> While the game pauses world generation (the pause menu, an autosave
-/// waiting for the chunk thread, a chunk peek, <c>/wgen regen</c>), Watersheds stops advancing its chunks
-/// for every thread that is not building a chunk column: it hands back a chunk not yet routed, or throws
-/// (<c>WorldgenPauseCoordination.ShouldBailForPause</c>). A drawing is chunk generation's work - the
-/// chunks are built from what it draws - so its threads say so with Watersheds' own mark
-/// (<see cref="AsColumnWork"/>), and Watersheds advances their chunks through a pause as it does for its
-/// own terrain pass.</para>
+/// <para><b>Pauses.</b> While world generation is paused (pause menu, autosave waiting for the chunk thread, chunk
+/// peek, <c>/wgen regen</c>), Watersheds stops advancing chunks for threads not building a chunk column, returning an
+/// unrouted chunk or throwing (<c>WorldgenPauseCoordination.ShouldBailForPause</c>). Drawing is chunk generation's
+/// work, since chunks are built from it, so its threads carry Watersheds' mark (<see cref="AsColumnWork"/>) and their
+/// chunks advance through pauses.</para>
 ///
-/// <para>Watersheds' chunk coordinates: a large chunk is 2 x 2 small ones (32 blocks each) and a massive
-/// one 2 x 2 large ones, by truncating division (<c>SmallChunkMapCoordinate.ToLargeChunkCoordinate</c>);
-/// world coordinates are never negative, so that is plain halving.</para>
+/// <para><b>Given-up chunks</b> (a work unit failing three times) come back null, like chunks outside the world. Read
+/// as "no streams", the tile would be stored without them for good, while a later run might draw them. A null chunk
+/// inside the world therefore throws (<see cref="Chunks"/>); during server shutdown it is a cancellation.</para>
+///
+/// <para>Coordinates: a large chunk is 2 x 2 small ones (32 blocks each), a massive one 2 x 2 large ones, by
+/// truncating division (<c>SmallChunkMapCoordinate.ToLargeChunkCoordinate</c>); world coordinates are never
+/// negative, so that is plain halving.</para>
 /// </summary>
 internal sealed class WatershedsStreams
 {
@@ -67,6 +69,12 @@ internal sealed class WatershedsStreams
     /// </summary>
     private readonly Action _beginColumnWork, _endColumnWork;
 
+    /// <summary>Small chunks (32 blocks) across the world on X and Z: Watersheds' chunks inside it.</summary>
+    private readonly int _smallChunksX, _smallChunksZ;
+
+    /// <summary>Whether the server is stopping, when Watersheds hands back null for every chunk.</summary>
+    private readonly Func<bool> _stopping;
+
     /// <summary>The installed Watersheds' version.</summary>
     public readonly string Version;
 
@@ -75,8 +83,11 @@ internal sealed class WatershedsStreams
                               Func<int, int, object> massiveChunk, Func<object, bool> smallInfluenced,
                               Func<object, bool> largeInfluenced, Func<object, bool> massiveInfluenced,
                               Func<int, int, object, object, object, Sample> sample,
-                              (Action Begin, Action End)? columnWork, string version)
+                              (Action Begin, Action End)? columnWork, (int X, int Z) smallChunks,
+                              Func<bool> stopping, string version)
     {
+        (_smallChunksX, _smallChunksZ) = smallChunks;
+        _stopping = stopping;
         _beginColumnWork = columnWork?.Begin;
         _endColumnWork = columnWork?.End;
         _smallChunk = smallChunk;
@@ -97,17 +108,35 @@ internal sealed class WatershedsStreams
     /// </summary>
     /// <param name="chunkX">Small chunk X (32 blocks).</param>
     /// <param name="chunkZ">Small chunk Z.</param>
-    /// <returns>The three chunks (any may be null) and whether streams reach the small one.</returns>
+    /// <returns>The three chunks (null outside the world, or massive streams off) and whether streams reach the small one.</returns>
+    /// <exception cref="InvalidOperationException">Watersheds gave up on one of the chunks.</exception>
+    /// <exception cref="OperationCanceledException">The server is stopping.</exception>
     public (object Small, object Large, object Massive, bool Influenced) Chunks(int chunkX, int chunkZ)
     {
         // In the order Watersheds' own terrain pass advances them (SetupStreamInfluence).
-        object massive = _massiveChunk?.Invoke(chunkX / 4, chunkZ / 4);
-        object small = _smallChunk(chunkX, chunkZ);
-        object large = _largeChunk(chunkX / 2, chunkZ / 2);
+        object massive = _massiveChunk == null ? null : Required(_massiveChunk(chunkX / 4, chunkZ / 4), "massive", chunkX / 4, chunkZ / 4, 4);
+        object small = Required(_smallChunk(chunkX, chunkZ), "small", chunkX, chunkZ, 1);
+        object large = Required(_largeChunk(chunkX / 2, chunkZ / 2), "large", chunkX / 2, chunkZ / 2, 2);
         bool influenced = (small != null && _smallInfluenced(small))
                           || (large != null && _largeInfluenced(large))
                           || (massive != null && _massiveInfluenced(massive));
         return (small, large, massive, influenced);
+    }
+
+    /// <summary>
+    /// <paramref name="chunk"/>, which Watersheds returned for the chunk at (<paramref name="x"/>,
+    /// <paramref name="z"/>) of a scale <paramref name="smallPerAxis"/> small chunks across: null only when that
+    /// chunk is outside the world.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Null inside the world: Watersheds gave the chunk up.</exception>
+    /// <exception cref="OperationCanceledException">Null because the server is stopping.</exception>
+    private object Required(object chunk, string scale, int x, int z, int smallPerAxis)
+    {
+        if (chunk != null) return chunk;
+        if (x < 0 || z < 0 || x >= _smallChunksX / smallPerAxis || z >= _smallChunksZ / smallPerAxis) return null;
+        if (_stopping()) throw new OperationCanceledException("The server is stopping");
+        throw new InvalidOperationException(
+            $"Algernon's Watersheds gave up on its {scale} chunk ({x}, {z}), so its streams there are unknown");
     }
 
     /// <summary>A column's streams, given the chunks <see cref="Chunks"/> returned for its small chunk.</summary>
@@ -211,46 +240,14 @@ internal sealed class WatershedsStreams
         }
 
         failure = null;
+        var server = api as ICoreServerAPI;
         return new WatershedsStreams(
             ChunkGetter(generation, ensureSmall), ChunkGetter(generation, ensureLarge),
             massiveOn ? ChunkGetter(generation, ensureMassive) : null,
-            smallInfluenced, largeInfluenced, massiveInfluenced, sample, ColumnWorkMark(),
-            api.ModLoader.GetMod(WatershedsCompat.WatershedsModId)?.Info?.Version ?? "unknown");
-    }
-
-    /// <summary>
-    /// Watersheds' mark for a thread building a chunk column: the prefix and finaliser it puts on the game's
-    /// <c>runGenerators</c>, which raise and lower a per-thread depth that its pause checks read
-    /// (<c>WorldgenPauseCoordination.CurrentThreadIsGeneratingColumn</c>). Checked once here, by setting it
-    /// and reading that back, so a Watersheds whose mark works differently is found now rather than in a
-    /// world whose streams quietly go missing.
-    /// </summary>
-    /// <returns>Set and clear, or null when they are missing or do not do that.</returns>
-    private static (Action Begin, Action End)? ColumnWorkMark()
-    {
-        Type pause = AccessTools.TypeByName("Watersheds.Patches.WorldgenPauseCoordination");
-        MethodInfo begin = pause == null ? null : AccessTools.Method(pause, "RunGeneratorsPrefix", Type.EmptyTypes);
-        MethodInfo end = pause == null ? null : AccessTools.Method(pause, "RunGeneratorsFinalizer", Type.EmptyTypes);
-        PropertyInfo marked = pause == null ? null : AccessTools.Property(pause, "CurrentThreadIsGeneratingColumn");
-        if (begin is not { IsStatic: true } || end is not { IsStatic: true } || marked?.PropertyType != typeof(bool)
-            || begin.ReturnType != typeof(void) || end.ReturnType != typeof(void))
-            return null;
-
-        var beginMark = (Action)Delegate.CreateDelegate(typeof(Action), begin);
-        var endMark = (Action)Delegate.CreateDelegate(typeof(Action), end);
-        bool before = (bool)marked.GetValue(null);
-        beginMark();
-        bool during;
-        try
-        {
-            during = (bool)marked.GetValue(null);
-        }
-        finally
-        {
-            endMark();
-        }
-        bool after = (bool)marked.GetValue(null);
-        return during && after == before ? (beginMark, endMark) : null;
+            smallInfluenced, largeInfluenced, massiveInfluenced, sample, WatershedsColumnMark.Find(),
+            (api.World.BlockAccessor.MapSizeX / 32, api.World.BlockAccessor.MapSizeZ / 32),
+            () => server?.Server.IsShuttingDown == true,
+            api.ModLoader.GetMod(WatershedsCompatModSystem.WatershedsModId)?.Info?.Version ?? "unknown");
     }
 
     /// <summary>Compiles <c>generation.Ensure*ChunkToCeiling(x, z)</c>, boxed to object.</summary>

@@ -3,9 +3,12 @@
 #
 #     ./install.sh [Configuration]      # Release by default; passed on to build.sh
 #
-# Every copy of this mod already in the game's Mods folder is removed first, whatever its version and
-# whatever it is called: a zip or folder whose modinfo.json gives this mod's id. An entry with no readable
-# modinfo.json is taken for this mod when its name starts with the mod id. The game loads one mod per id,
+# Its Watersheds companion (VSTDWatershedsCompat) is installed with it when Algernon's Watersheds is in the
+# Mods folder, and removed when it is not (it cannot load without Watersheds).
+#
+# Every copy of a mod already in the game's Mods folder is removed first, whatever its version and
+# whatever it is called: a zip or folder whose modinfo.json gives the mod's id. An entry with no readable
+# modinfo.json is taken for the mod when its name starts with the mod id. The game loads one mod per id,
 # so a copy left beside the new one could be the one it picks.
 #
 # The game reads its mods at start, so a running game keeps the build it has until it is restarted.
@@ -15,20 +18,11 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-project="$root/src/VSTerrainDiffusion"
 mods="${VINTAGE_STORY_DATA:-$HOME/.config/VintagestoryData}/Mods"
 
-# The mod's id and the zip build.sh packs, both from modinfo.json.
-read -r modid version < <(python3 -c '
-import json, sys
-info = json.load(open(sys.argv[1], encoding="utf-8-sig"))
-print(info["modid"], info["version"])' "$project/modinfo.json")
-archive="$root/dist/${modid}_$version.zip"
-
 "$root/build.sh" "$@"
-[[ -f "$archive" ]] || { echo "build.sh did not produce $archive" >&2; exit 1; }
 
-# Lists the installed copies of the mod in the Mods folder, NUL-separated.
+# Lists the installed copies of a mod in the Mods folder, NUL-separated: find_installed <mods> <modid>.
 find_installed='
 import json, os, sys, zipfile
 
@@ -62,14 +56,46 @@ for entry in sorted(os.listdir(mods)):
         sys.stdout.write(path + "\0")
 '
 
-mkdir -p "$mods"
-while IFS= read -r -d '' old; do
-    echo "Removing $old"
-    rm -rf -- "$old"
-done < <(python3 -c "$find_installed" "$mods" "$modid")
+# A mod's id and version, from its project's modinfo.json.
+mod_info() {
+    python3 -c '
+import json, sys
+info = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+print(info["modid"], info["version"])' "$1/modinfo.json"
+}
 
-cp "$archive" "$mods/"
-echo "Installed $(basename "$archive") into $mods"
+# Removes every installed copy of a mod.
+remove_installed() {
+    local old
+    while IFS= read -r -d '' old; do
+        echo "Removing $old"
+        rm -rf -- "$old"
+    done < <(python3 -c "$find_installed" "$mods" "$1")
+}
+
+# Replaces the installed copies of the mod built from a project with the zip build.sh packed.
+install_mod() {
+    local modid version archive
+    read -r modid version < <(mod_info "$1")
+    archive="$root/dist/${modid}_$version.zip"
+    [[ -f "$archive" ]] || { echo "build.sh did not produce $archive" >&2; exit 1; }
+    remove_installed "$modid"
+    cp "$archive" "$mods/"
+    echo "Installed $(basename "$archive") into $mods"
+}
+
+mkdir -p "$mods"
+install_mod "$root/src/VSTerrainDiffusion"
+
+companion="$root/src/VSTDWatershedsCompat"
+if [[ -n "$(python3 -c "$find_installed" "$mods" watersheds)" ]]; then
+    install_mod "$companion"
+else
+    read -r companion_id _ < <(mod_info "$companion")
+    remove_installed "$companion_id"
+    echo "Algernon's Watersheds is not installed, so its companion $companion_id is not either."
+fi
+
 if pgrep -x Vintagestory > /dev/null; then
     echo "The game is running: restart it to load this build."
 fi
