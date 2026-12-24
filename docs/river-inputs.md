@@ -43,12 +43,13 @@ new Watersheds worlds drain to it.
   same position once they are drawn. After 4 step-asides a tile draws the rest itself.
 - A tile keeps its windows until done; 24 further windows are cached.
 - Windows are drawn concurrently on separate canvases, so `Draw` must be thread safe.
-- A source that throws is excluded from that window and logged once.
+- A source that throws gets the window redrawn from scratch, up to 3 tries; then the game stops. A
+  window is never drawn without one of its sources: the stored tile would lack those rivers for good.
 - Nothing is drawn while a new world's height calibration can still change the block-to-metre mapping.
   Terrain generated before then (spawn search, calibration probes) is discarded and regenerated with
   rivers.
-- `/tdiff status` reports windows drawn ahead, drawing and waiting, tiles that stepped aside, and windows
-  drawn without a failed source.
+- `/tdiff status` reports windows drawn ahead, drawing and waiting, tiles that stepped aside, and source
+  failures a retry recovered.
 
 ## Writing a source
 

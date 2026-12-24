@@ -34,10 +34,12 @@ namespace VSTerrainDiffusion.WorldGen;
 /// window a tile has claimed is kept until the tile is done; besides those, the last
 /// <see cref="CachedWindows"/> drawings are kept.</para>
 ///
-/// <para><b>A source that fails</b> is dropped from that window, which is drawn again without it, and the
-/// failure is logged once per source: the terrain there is made without its rivers rather than not made
-/// at all. Such a drawing is used once and not kept, so the window is drawn in full again once the failure
-/// passes. A cancellation (the server stopping) is passed on, so a half-drawn window is never used.</para>
+/// <para><b>A source that fails</b> is given <see cref="SourceAttempts"/> tries at the window, each drawing it
+/// from the start, and then stops the game (<see cref="DiffusionFailure"/>). A window drawn without one of its
+/// sources would make terrain without those rivers, stored and built for good, where a later run - the failure
+/// need not recur - draws them: the world would depend on what happened to fail, and a regenerated chunk would
+/// not meet its neighbours. A retry that succeeds draws exactly what a first try would have. A cancellation
+/// (the server stopping) is passed on, so a half-drawn window is never used.</para>
 ///
 /// <para><b>Closed until the heights are settled.</b> A source may work in block heights
 /// (<see cref="RiverCanvas.ElevationOfBlockY"/>), and Watersheds keeps the network it routes, so nothing
@@ -86,8 +88,11 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     /// <summary>Easels not in use.</summary>
     private readonly Stack<Easel> _easels = new();
 
-    /// <summary>Sources whose failure has been logged; its own lock, as drawing threads log.</summary>
-    private readonly HashSet<string> _failuresLogged = new();
+    /// <summary>Tries a source gets at one window before its failure stops the game.</summary>
+    private const int SourceAttempts = 3;
+
+    /// <summary>Failed tries that a retry then drew, for the status line.</summary>
+    private long _sourceRetries;
 
     /// <summary>The drawing threads, started with the first window drawn ahead.</summary>
     private Thread[] _workers;
@@ -109,9 +114,6 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 
     /// <summary>Of those, the ones in which some source spoke.</summary>
     private long _windowsWithRivers;
-
-    /// <summary>Of those, the ones some source failed on, drawn without it.</summary>
-    private long _windowsIncomplete;
 
     /// <summary>Wall time spent drawing, milliseconds, summed over the windows.</summary>
     private long _drawMilliseconds;
@@ -300,10 +302,10 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
             }
 
             long drawn = Interlocked.Read(ref _windowsDrawn);
-            long incomplete = Interlocked.Read(ref _windowsIncomplete);
+            long retries = Interlocked.Read(ref _sourceRetries);
             return $"river inputs {_sources}: {drawn} windows drawn ({Interlocked.Read(ref _windowsDrawnAhead)} ahead of " +
                    $"their tiles, {Interlocked.Read(ref _windowsWithRivers)} with rivers" +
-                   (incomplete == 0 ? "" : $", {incomplete} drawn without a source that failed on them") + "), " +
+                   (retries == 0 ? "" : $", {retries} source failures drawn again") + "), " +
                    $"{(drawn == 0 ? 0 : Interlocked.Read(ref _drawMilliseconds) / drawn)} ms each, " +
                    $"{drawing} drawing now, {waiting} waiting" + SourceStatuses;
         }
@@ -507,21 +509,20 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     // ---------------------------------------------------------------- drawing
 
     /// <summary>
-    /// Draws one window (its entry already marked as being drawn) and completes it: kept when every source
-    /// drew and no tile holds it, used once and forgotten when one failed, failed when the drawing threw.
-    /// Never throws; whoever waits on the entry meets the failure.
+    /// Draws one window (its entry already marked as being drawn) and completes it: kept when no tile holds
+    /// it, failed when the drawing was cancelled. Never throws a cancellation; whoever waits on the entry
+    /// meets it. A source that keeps failing stops the game from inside <see cref="Draw"/>.
     /// </summary>
     /// <param name="entry">The window.</param>
     /// <param name="ahead">Whether a worker draws it, ahead of its tile, for the counts.</param>
     private void DrawEntry(Entry entry, bool ahead)
     {
         Drawing drawing = null;
-        bool complete = false;
         Exception failure = null;
         Easel easel = RentEasel(entry.Key.Size);
         try
         {
-            drawing = Draw(entry.Key, easel, out complete);
+            drawing = Draw(entry.Key, easel, ahead);
         }
         catch (Exception e)
         {
@@ -540,8 +541,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
             entry.State = EntryState.Done;
             if (IsCurrent(entry))
             {
-                // A drawing some source failed on is drawn again next time, in case the failure passes.
-                if (failure != null || !complete) _entries.Remove(entry.Key);
+                if (failure != null) _entries.Remove(entry.Key);
                 else if (entry.Claims == 0) Remember(entry);
             }
         }
@@ -551,22 +551,25 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     }
 
     /// <summary>
-    /// Draws one window: every source that does not fail, then the canvas's reading of it. A source that
-    /// throws is dropped and the window drawn again from the start without it, so nothing it half drew
-    /// is kept.
+    /// Draws one window: every source, then the canvas's reading of it. A source that throws gets the window
+    /// drawn again from the start, so nothing it half drew is kept, up to <see cref="SourceAttempts"/> tries;
+    /// then its failure stops the game (see the class remarks).
     /// </summary>
     /// <param name="key">The window.</param>
     /// <param name="easel">The canvas to draw it on, this drawing's alone.</param>
-    /// <param name="complete">Whether every source drew.</param>
-    private Drawing Draw((int Row, int Column, int Size) key, Easel easel, out bool complete)
+    /// <param name="ahead">Whether a worker draws it ahead of its tile, for the diagnostic dump.</param>
+    private Drawing Draw((int Row, int Column, int Size) key, Easel easel, bool ahead)
     {
         var timer = Stopwatch.StartNew();
         easel.BeginDrawing();
 
-        var dropped = new List<IRiverInputSource>();
-        while (!TryDrawSources(easel.Canvas, key, dropped)) { }
-        complete = dropped.Count == 0;
-        if (!complete) Interlocked.Increment(ref _windowsIncomplete);
+        Dictionary<IRiverInputSource, int> failures = null;
+        var sourceHashes = RiverDrawingDump.Enabled ? new System.Text.StringBuilder() : null;
+        while (!TryDrawSources(easel.Canvas, key, ref failures, sourceHashes)) { }
+        if (failures != null)
+        {
+            foreach (int count in failures.Values) Interlocked.Add(ref _sourceRetries, count);
+        }
 
         int pixels = key.Size * key.Size;
         var drawing = new Drawing(new byte[pixels], new float[pixels], new byte[pixels]);
@@ -575,6 +578,11 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
             Interlocked.Increment(ref _windowsWithRivers);
             _seabed?.Apply(key.Row, key.Column, key.Size, drawing.Orders, drawing.Levels);
         }
+        if (sourceHashes != null)
+        {
+            RiverDrawingDump.Final(key, sourceHashes.ToString().TrimEnd(), drawing.Orders, drawing.Levels, drawing.Cover,
+                ahead, _logger);
+        }
 
         Interlocked.Increment(ref _windowsDrawn);
         Interlocked.Add(ref _drawMilliseconds, timer.ElapsedMilliseconds);
@@ -582,20 +590,28 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     }
 
     /// <summary>
-    /// One attempt at drawing a window: false, with the culprit added to <paramref name="dropped"/>, when a
-    /// source fails part way.
+    /// One attempt at drawing a window: false, with the culprit's failures counted in
+    /// <paramref name="failures"/>, when a source fails part way and has tries left. Stops the game when it
+    /// has none.
     /// </summary>
-    private bool TryDrawSources(RiverCanvas canvas, (int Row, int Column, int Size) key, List<IRiverInputSource> dropped)
+    /// <param name="canvas">The window's canvas.</param>
+    /// <param name="key">The window.</param>
+    /// <param name="failures">Failed tries per source so far in this window; made on the first failure.</param>
+    /// <param name="sourceHashes">With the diagnostic dump on, receives "id=hash" per source drawn; else null.</param>
+    private bool TryDrawSources(RiverCanvas canvas, (int Row, int Column, int Size) key,
+                                ref Dictionary<IRiverInputSource, int> failures, System.Text.StringBuilder sourceHashes)
     {
         canvas.Begin(key.Row, key.Column);
+        sourceHashes?.Clear();
         foreach (IRiverInputSource source in _sources.Sources)
         {
-            if (dropped.Contains(source)) continue;
             try
             {
                 // Marks the drawing, so a question that would wait on it fails at once instead of hanging.
                 using (DrawingGuard.Enter()) source.Draw(canvas);
                 canvas.EndSource();
+                if (sourceHashes != null)
+                    sourceHashes.Append($"{source.Id}={RiverDrawingDump.Source(key, source.Id, canvas):X16} ");
             }
             catch (OperationCanceledException)
             {
@@ -603,9 +619,18 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
             }
             catch (Exception e)
             {
-                LogFailure(source, e);
-                dropped.Add(source);
-                return false;
+                failures ??= new Dictionary<IRiverInputSource, int>();
+                int failed = failures[source] = failures.GetValueOrDefault(source) + 1;
+                if (failed < SourceAttempts)
+                {
+                    _logger.Warning("[{0}] River input source \"{1}\" failed drawing window ({2}, {3}); drawing it " +
+                                    "again (try {4} of {5}): {6}", DiffusionPaths.ModId, source.Id, key.Row,
+                                    key.Column, failed + 1, SourceAttempts, e.Message);
+                    return false;
+                }
+                throw DiffusionFailure.Fatal(_logger,
+                    $"River input source \"{source.Id}\" failed {SourceAttempts} times drawing window " +
+                    $"({key.Row}, {key.Column}), so the terrain there cannot be made with its rivers.", e);
             }
         }
         return true;
@@ -628,19 +653,6 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     private void ReturnEasel(Easel easel)
     {
         lock (_gate) _easels.Push(easel);
-    }
-
-    /// <summary>Logs a source's failure, once per source.</summary>
-    private void LogFailure(IRiverInputSource source, Exception e)
-    {
-        lock (_failuresLogged)
-        {
-            if (!_failuresLogged.Add(source.Id)) return;
-        }
-        _logger.Error(
-            "[{0}] River input source \"{1}\" failed while drawing; the terrain there is made without its " +
-            "rivers. Later failures of this source are not logged; /tdiff status counts them. {2}",
-            DiffusionPaths.ModId, source.Id, e);
     }
 
     /// <summary>
