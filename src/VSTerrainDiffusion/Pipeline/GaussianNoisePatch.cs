@@ -1,4 +1,5 @@
 using System;
+using VSTerrainDiffusion.Core;
 using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.Pipeline;
@@ -14,9 +15,18 @@ public static class GaussianNoisePatch
     /// consistent no matter which window asks for it.
     /// </summary>
     public static float[] Generate(ulong baseSeed, int y0, int x0, int h, int w,
-                                   int channels, int tileH, int tileW)
+                                   int channels, int tileH, int tileW) =>
+        Generate(baseSeed, y0, x0, h, w, channels, tileH, tileW, Scratch.Unpooled);
+
+    /// <summary>
+    /// <see cref="Generate(ulong, int, int, int, int, int, int, int)"/> with the patch borrowed from
+    /// <paramref name="scratch"/>.
+    /// </summary>
+    public static float[] Generate(ulong baseSeed, int y0, int x0, int h, int w,
+                                   int channels, int tileH, int tileW, Scratch scratch)
     {
-        var output = new float[channels * h * w];
+        float[] output = scratch.Floats(channels * h * w);
+        using var work = new Scratch();
 
         int ty0 = FloorDiv(y0, tileH);
         int ty1 = FloorDiv(y0 + h - 1, tileH);
@@ -24,7 +34,7 @@ public static class GaussianNoisePatch
         int tx1 = FloorDiv(x0 + w - 1, tileW);
 
         int tileLen = channels * tileH * tileW;
-        var tileFlat = new float[tileLen];
+        float[] tileFlat = work.Floats(tileLen);
 
         for (int ty = ty0; ty <= ty1; ty++)
         {

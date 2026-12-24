@@ -77,6 +77,10 @@ workflows still build v1. River model files and hashes:
 | `TerrainTileSizeBlocks`     | 0       | Blocks per model run. 0: 128 on CPU, 256 on GPU. Larger tiles raise throughput and first-visit latency. |
 | `LatentBatchSize`           | 0       | Base model batch. 0: 1 on CPU, 4 on GPU. |
 
+Building a tile needs large temporary arrays. They are kept and reused for the next tile (at most 384 MB,
+released when the world closes) instead of being left to the garbage collector, whose pauses stop every
+thread, the renderer included. `/tdiff status` shows them under "Scratch arrays".
+
 ## Stutter
 
 In single player the model shares the GPU with the renderer; bursts of chunk generation can drop frames

@@ -183,6 +183,7 @@ public sealed class TerrainDiffusionCommands
             $"Average tile time: {provider.AverageTileMillis} ms",
             $"Model inference: {provider.ModelTimingSummary}",
             $"Inference share of tile time: {provider.InferenceSharePercent}%",
+            $"Scratch arrays: {ScratchArrays.Describe()}",
             "",
             $"Horizontal scale: {settings.MetersPerBlock:0.##} m per block (scale {settings.Scale})",
             $"Vertical scale: {settings.DescribeHeight()}",

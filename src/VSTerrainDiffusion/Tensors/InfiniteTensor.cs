@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using VSTerrainDiffusion.Core;
 
 namespace VSTerrainDiffusion.Tensors;
 
@@ -75,7 +76,13 @@ public sealed class InfiniteTensor
     }
 
     /// <summary>Retrieves a contiguous slice; <paramref name="start"/> inclusive, <paramref name="end"/> exclusive.</summary>
-    public FloatTensor GetSlice(int[] start, int[] end)
+    public FloatTensor GetSlice(int[] start, int[] end) => GetSlice(start, end, Scratch.Unpooled);
+
+    /// <summary>
+    /// <see cref="GetSlice(int[], int[])"/> with the slice's values borrowed from <paramref name="scratch"/>: for a
+    /// slice read and dropped within the caller's work, which most are.
+    /// </summary>
+    public FloatTensor GetSlice(int[] start, int[] end, Scratch scratch)
     {
         using MemoryTileStore.Access access = _store.Enter();
         int n = _shape.Length;
@@ -92,7 +99,7 @@ public sealed class InfiniteTensor
 
             var outShape = new int[n];
             for (int d = 0; d < n; d++) outShape[d] = end[d] - start[d];
-            var output = new FloatTensor(outShape);
+            var output = new FloatTensor(outShape, scratch);
 
             foreach (int[] windowIndex in windows) CopyWindow(windowIndex);
             return output;
@@ -216,12 +223,17 @@ public sealed class InfiniteTensor
         }
     }
 
-    /// <summary>Computes one window from its dependencies' slices and caches it.</summary>
+    /// <summary>
+    /// Computes one window from its dependencies' slices and caches it. The slices are borrowed for the call and
+    /// given back after it: a window function reads its arguments and returns a result of its own
+    /// (<see cref="TensorFunction"/>).
+    /// </summary>
     /// <param name="windowIndex">The window.</param>
     private void ComputeSingle(int[] windowIndex)
     {
+        using var slices = new Scratch();
         var args = new List<FloatTensor>(_deps.Length);
-        for (int i = 0; i < _deps.Length; i++) args.Add(SliceDep(i, windowIndex));
+        for (int i = 0; i < _deps.Length; i++) args.Add(SliceDep(i, windowIndex, slices));
 
         FloatTensor result = _function(windowIndex, args);
         ValidateOutputShape(result, windowIndex);
@@ -247,11 +259,13 @@ public sealed class InfiniteTensor
             int real = batch.Count;
             while (batch.Count < _batchSize) batch.Add(batch[real - 1]);
 
+            // Borrowed for the call, as in ComputeSingle.
+            using var slices = new Scratch();
             var args = new List<IReadOnlyList<FloatTensor>>(_deps.Length);
             for (int i = 0; i < _deps.Length; i++)
             {
                 var depArgs = new List<FloatTensor>(batch.Count);
-                foreach (int[] windowIndex in batch) depArgs.Add(SliceDep(i, windowIndex));
+                foreach (int[] windowIndex in batch) depArgs.Add(SliceDep(i, windowIndex, slices));
                 args.Add(depArgs);
             }
 
@@ -270,8 +284,9 @@ public sealed class InfiniteTensor
     /// <summary>The slice of a dependency a window reads.</summary>
     /// <param name="depIndex">Which dependency.</param>
     /// <param name="windowIndex">The window.</param>
+    /// <param name="scratch">Where the slice's values come from.</param>
     /// <returns>The slice.</returns>
-    private FloatTensor SliceDep(int depIndex, int[] windowIndex)
+    private FloatTensor SliceDep(int depIndex, int[] windowIndex, Scratch scratch)
     {
         int[][] bounds = _depWindows[depIndex].GetBounds(windowIndex);
         var depStart = new int[bounds.Length];
@@ -281,7 +296,7 @@ public sealed class InfiniteTensor
             depStart[d] = bounds[d][0];
             depEnd[d] = bounds[d][1];
         }
-        return _deps[depIndex].GetSlice(depStart, depEnd);
+        return _deps[depIndex].GetSlice(depStart, depEnd, scratch);
     }
 
     /// <summary>Checks a computed window has the window's shape.</summary>

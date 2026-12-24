@@ -1,4 +1,5 @@
 using System;
+using VSTerrainDiffusion.Core;
 using System.Collections.Generic;
 using VSTerrainDiffusion.Pipeline.Rivers;
 using VSTerrainDiffusion.Tensors;
@@ -83,9 +84,11 @@ public sealed partial class WorldPipeline
         int batch = windowIndices.Count;
         float cosT = (float)Math.Cos(t), sinT = (float)Math.Sin(t);
 
+        // The model's inputs and each item's noisy sample; the results, kept by the tile store, are new.
+        using var work = new Scratch();
         var xTPerItem = new float[batch][];
-        var modelInBatch = new float[batch * 5 * plane];
-        var condInputBatch = new float[batch * 58];
+        float[] modelInBatch = work.Floats(batch * 5 * plane);
+        float[] condInputBatch = work.Floats(batch * 58);
 
         for (int b = 0; b < batch; b++)
         {
@@ -98,7 +101,9 @@ public sealed partial class WorldPipeline
             float[] cond58 = BuildLatentConditioning(coarseSlices[b]);
             Array.Copy(cond58, 0, condInputBatch, b * 58, 58);
 
-            var sample = new float[5 * plane];
+            // The item's clean sample and its noise are needed only until its noisy sample is made
+            using var itemWork = new Scratch();
+            float[] sample = itemWork.Floats(5 * plane);
             if (previousSamples != null)
             {
                 FloatTensor previous = previousSamples[b];
@@ -112,8 +117,8 @@ public sealed partial class WorldPipeline
                 }
             }
 
-            float[] noise = GaussianNoisePatch.Generate(_seed + (ulong)seedOffset, i1, j1, s, s, 5, s, s);
-            var xT = new float[5 * plane];
+            float[] noise = GaussianNoisePatch.Generate(_seed + (ulong)seedOffset, i1, j1, s, s, 5, s, s, itemWork);
+            float[] xT = work.Floats(5 * plane);
             for (int k = 0; k < 5 * plane; k++)
             {
                 xT[k] = cosT * sample[k] + sinT * (noise[k] * SigmaData);
@@ -130,7 +135,7 @@ public sealed partial class WorldPipeline
         {
             // The rivers first. A tile asks for its windows to be drawn before it takes the device
             // (RiverWindowsToDraw), so they are normally waiting; one that is not is drawn here.
-            (float[] control, float[] scale) = RiverControlBatch(windowIndices);
+            (float[] control, float[] scale) = RiverControlBatch(windowIndices, work);
             InferencePreemption.ThrowIfPreempted();
             int c = s * _latentCompression;
             predictionBatch = _controlledModel.RunModel(

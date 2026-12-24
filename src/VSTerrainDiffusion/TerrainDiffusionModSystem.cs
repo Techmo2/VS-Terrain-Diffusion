@@ -324,7 +324,10 @@ public class TerrainDiffusionModSystem : ModSystem
         }
     }
 
-    /// <summary>Stops and drops what a previous initialisation built: the pregen job, the water and the terrain.</summary>
+    /// <summary>
+    /// Stops and drops what a previous initialisation built: the pregen job, the water, the terrain and the
+    /// scratch arrays kept for building it.
+    /// </summary>
     private void ReleaseWorldState()
     {
         Api.TerrainDiffusion.End();
@@ -334,6 +337,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _water?.Dispose();
         _water = null;
         _provider?.Dispose();
+        ScratchArrays.Release();
     }
 
     /// <summary>
@@ -786,6 +790,7 @@ public class TerrainDiffusionModSystem : ModSystem
             ClimateScale.Uninstall();
             provider?.Dispose();
             PipelineModels.Shutdown();
+            ScratchArrays.Release();
         }
 
         if (_api == null) Release();

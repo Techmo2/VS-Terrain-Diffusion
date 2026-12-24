@@ -1,4 +1,5 @@
 using System;
+using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Pipeline;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -7,6 +8,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// Raster operations that turn the pipeline's native-resolution output into a block-resolution
 /// terrain tile: reshaping, upsampling, cropping, slope and slope detail. All arrays are row-major
 /// with rows along Z.
+///
+/// <para>A method that returns a raster takes the <see cref="Scratch"/> to borrow it from, so a tile's rasters are
+/// the previous tile's; null gives an ordinary array, for callers that keep the result.</para>
 /// </summary>
 public static class TileRaster
 {
@@ -84,11 +88,12 @@ public static class TileRaster
     /// <param name="h">Rows of the result.</param>
     /// <param name="w">Columns of the result.</param>
     /// <param name="pixelSizeMeters">Metres between neighbouring cells.</param>
+    /// <param name="scratch">Where the result comes from; null for an ordinary array.</param>
     /// <returns>h x w slopes.</returns>
-    public static float[] SobelSlope(float[] padded, int h, int w, float pixelSizeMeters)
+    public static float[] SobelSlope(float[] padded, int h, int w, float pixelSizeMeters, Scratch scratch = null)
     {
         int pw = w + 2;
-        var slope = new float[h * w];
+        float[] slope = (scratch ?? Scratch.Unpooled).Floats(h * w);
         for (int r = 0; r < h; r++)
         {
             for (int c = 0; c < w; c++)
@@ -118,28 +123,30 @@ public static class TileRaster
     /// <param name="w">Tile columns.</param>
     /// <param name="upH">Upsampled rows.</param>
     /// <param name="upW">Upsampled columns.</param>
+    /// <param name="scratch">Where the result comes from; null for an ordinary array.</param>
     /// <returns>Channel-major h x w planes, or null when <paramref name="climateNative"/> is.</returns>
     public static float[] UpsampleClimate(float[] climateNative, int nh, int nw,
-                                          int cropI, int cropJ, int h, int w, int upH, int upW)
+                                          int cropI, int cropJ, int h, int w, int upH, int upW,
+                                          Scratch scratch = null)
     {
         if (climateNative == null) return null;
 
-        var result = new float[ClimateChannels * h * w];
+        float[] result = (scratch ?? Scratch.Unpooled).Floats(ClimateChannels * h * w);
         int nativePlane = nh * nw;
+
+        // One channel at a time, each through the previous channel's planes
+        using var work = new Scratch();
+        var native = Grid.Create(nh, nw, work);
         for (int ch = 0; ch < ClimateChannels; ch++)
         {
-            var native = new float[nh][];
-            for (int r = 0; r < nh; r++)
-            {
-                native[r] = new float[nw];
-                Array.Copy(climateNative, ch * nativePlane + r * nw, native[r], 0, nw);
-            }
-            float[][] up = LaplacianUtils.BilinearResize(native, upH, upW);
+            Array.Copy(climateNative, ch * nativePlane, native.Values, 0, nativePlane);
+            using var planeWork = new Scratch();
+            Grid up = LaplacianUtils.BilinearResize(native, upH, upW, planeWork);
             for (int r = 0; r < h; r++)
             {
-                float[] row = up[Math.Clamp(cropI + r, 0, upH - 1)];
+                int row = Math.Clamp(cropI + r, 0, upH - 1) * upW;
                 for (int c = 0; c < w; c++)
-                    result[ch * h * w + r * w + c] = row[Math.Clamp(cropJ + c, 0, upW - 1)];
+                    result[ch * h * w + r * w + c] = up.Values[row + Math.Clamp(cropJ + c, 0, upW - 1)];
             }
         }
         return result;
@@ -149,9 +156,16 @@ public static class TileRaster
     /// Copies an h x w window starting at (<paramref name="r0"/>, <paramref name="c0"/>) out of a row-major
     /// raster <paramref name="sourceWidth"/> wide. The window must lie inside it.
     /// </summary>
-    public static float[] Crop(float[] source, int sourceWidth, int r0, int c0, int h, int w)
+    /// <param name="source">The raster.</param>
+    /// <param name="sourceWidth">Its columns.</param>
+    /// <param name="r0">The window's first row.</param>
+    /// <param name="c0">The window's first column.</param>
+    /// <param name="h">The window's rows.</param>
+    /// <param name="w">The window's columns.</param>
+    /// <param name="scratch">Where the result comes from; null for an ordinary array.</param>
+    public static float[] Crop(float[] source, int sourceWidth, int r0, int c0, int h, int w, Scratch scratch = null)
     {
-        var output = new float[h * w];
+        float[] output = (scratch ?? Scratch.Unpooled).Floats(h * w);
         for (int r = 0; r < h; r++) Array.Copy(source, (r0 + r) * sourceWidth + c0, output, r * w, w);
         return output;
     }

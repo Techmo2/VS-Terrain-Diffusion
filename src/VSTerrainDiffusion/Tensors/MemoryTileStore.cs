@@ -4,10 +4,14 @@ using System.Threading;
 
 namespace VSTerrainDiffusion.Tensors;
 
-/// <summary>Computes a single window of an <see cref="InfiniteTensor"/>.</summary>
+/// <summary>
+/// Computes a single window of an <see cref="InfiniteTensor"/>. The arguments, the dependencies' slices, are lent
+/// for the call only and reused afterwards: read them, change them if useful, but return a tensor of its own and
+/// keep no reference to them.
+/// </summary>
 public delegate FloatTensor TensorFunction(int[] windowIndex, IReadOnlyList<FloatTensor> args);
 
-/// <summary>Batched variant of <see cref="TensorFunction"/>; args[depIdx][batchIdx].</summary>
+/// <summary>Batched variant of <see cref="TensorFunction"/>; args[depIdx][batchIdx], lent the same way.</summary>
 public delegate IReadOnlyList<FloatTensor> BatchTensorFunction(
     IReadOnlyList<int[]> windowIndices, IReadOnlyList<IReadOnlyList<FloatTensor>> args);
 
