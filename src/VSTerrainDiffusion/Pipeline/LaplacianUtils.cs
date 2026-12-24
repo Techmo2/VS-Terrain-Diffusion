@@ -1,4 +1,5 @@
 using System;
+using VSTerrainDiffusion.Core;
 
 namespace VSTerrainDiffusion.Pipeline;
 
@@ -6,20 +7,24 @@ namespace VSTerrainDiffusion.Pipeline;
 /// Port of terrain_diffusion/data/laplacian_encoder.py: the decode/denoise steps used by
 /// <see cref="WorldPipeline"/> when turning latents plus residual into elevation, plus the
 /// windowed lapse-rate regression from postprocessing.py.
+///
+/// <para>Rasters are <see cref="Grid"/>s. Each step takes the <see cref="Scratch"/> its result is borrowed from
+/// and keeps its own intermediate rasters in a scratch of its own, given back when it returns. The arithmetic is
+/// that of the Python original, expression for expression, so the results are bit for bit those of the array-of-rows
+/// version this replaced.</para>
 /// </summary>
 public static class LaplacianUtils
 {
     /// <summary>laplacian_decode: bilinearly upsample lowres to the residual size and add it.</summary>
-    public static float[][] LaplacianDecode(float[][] residual, float[][] lowres)
+    /// <param name="residual">The high-frequency residual.</param>
+    /// <param name="lowres">The low-frequency image, coarser.</param>
+    /// <param name="scratch">Where the result's values come from.</param>
+    public static Grid LaplacianDecode(Grid residual, Grid lowres, Scratch scratch)
     {
-        int h = residual.Length, w = residual[0].Length;
-        float[][] lowresUp = BilinearResize(lowres, h, w);
-        var result = new float[h][];
-        for (int r = 0; r < h; r++)
-        {
-            result[r] = new float[w];
-            for (int c = 0; c < w; c++) result[r][c] = residual[r][c] + lowresUp[r][c];
-        }
+        using var work = new Scratch();
+        Grid lowresUp = BilinearResize(lowres, residual.Height, residual.Width, work);
+        Grid result = Grid.Create(residual.Height, residual.Width, scratch);
+        Add(residual, lowresUp, result);
         return result;
     }
 
@@ -27,38 +32,48 @@ public static class LaplacianUtils
     /// laplacian_denoise(residual, lowres, sigma) with extrapolate=True: decode with linear edge
     /// extrapolation, then re-encode by downsampling and blurring. Returns the new lowres.
     /// </summary>
-    public static float[][] LaplacianDenoise(float[][] residual, float[][] lowres, float sigma)
+    /// <param name="residual">The high-frequency residual.</param>
+    /// <param name="lowres">The low-frequency image, coarser.</param>
+    /// <param name="sigma">The blur, in low-resolution pixels.</param>
+    /// <param name="scratch">Where the result's values come from.</param>
+    public static Grid LaplacianDenoise(Grid residual, Grid lowres, float sigma, Scratch scratch)
     {
-        int h = residual.Length, w = residual[0].Length;
-        int lh = lowres.Length, lw = lowres[0].Length;
+        using var work = new Scratch();
+        Grid lowresUpEx = BilinearResizeExtrapolated(lowres, residual.Height, residual.Width, work);
+        Grid decoded = Grid.Create(residual.Height, residual.Width, work);
+        Add(residual, lowresUpEx, decoded);
 
-        float[][] lowresUpEx = BilinearResizeExtrapolated(lowres, h, w);
-        var decoded = new float[h][];
-        for (int r = 0; r < h; r++)
-        {
-            decoded[r] = new float[w];
-            for (int c = 0; c < w; c++) decoded[r][c] = residual[r][c] + lowresUpEx[r][c];
-        }
+        Grid downsampled = BilinearResize(decoded, lowres.Height, lowres.Width, work);
+        return SeparableGaussianBlur(downsampled, GaussianKernel1D(sigma), scratch);
+    }
 
-        float[][] downsampled = BilinearResize(decoded, lh, lw);
-        return SeparableGaussianBlur(downsampled, GaussianKernel1D(sigma));
+    /// <summary>Element-wise <paramref name="a"/> + <paramref name="b"/> into <paramref name="sum"/>, all the same size.</summary>
+    private static void Add(Grid a, Grid b, Grid sum)
+    {
+        float[] av = a.Values, bv = b.Values, sv = sum.Values;
+        for (int i = 0, n = sum.Height * sum.Width; i < n; i++) sv[i] = av[i] + bv[i];
     }
 
     /// <summary>Bilinear resize with align_corners=False, matching PyTorch's interpolate.</summary>
-    public static float[][] BilinearResize(float[][] src, int dstH, int dstW)
+    /// <param name="src">The image.</param>
+    /// <param name="dstH">Rows of the result.</param>
+    /// <param name="dstW">Columns of the result.</param>
+    /// <param name="scratch">Where the result's values come from.</param>
+    public static Grid BilinearResize(Grid src, int dstH, int dstW, Scratch scratch)
     {
-        int srcH = src.Length, srcW = src[0].Length;
-        var dst = new float[dstH][];
+        int srcH = src.Height, srcW = src.Width;
+        float[] sv = src.Values;
+        Grid dst = Grid.Create(dstH, dstW, scratch);
+        float[] dv = dst.Values;
         for (int r = 0; r < dstH; r++)
         {
-            dst[r] = new float[dstW];
             float srcR = ((r + 0.5f) * srcH / dstH) - 0.5f;
             int r0 = (int)Math.Floor(srcR);
             int r1 = r0 + 1;
             float wr = srcR - r0;
             r0 = Math.Clamp(r0, 0, srcH - 1);
             r1 = Math.Clamp(r1, 0, srcH - 1);
-            float[] row0 = src[r0], row1 = src[r1];
+            int row0 = r0 * srcW, row1 = r1 * srcW, row = r * dstW;
 
             for (int c = 0; c < dstW; c++)
             {
@@ -68,51 +83,59 @@ public static class LaplacianUtils
                 float wc = srcC - c0;
                 c0 = Math.Clamp(c0, 0, srcW - 1);
                 c1 = Math.Clamp(c1, 0, srcW - 1);
-                dst[r][c] = (1 - wr) * (1 - wc) * row0[c0]
-                          + (1 - wr) * wc * row0[c1]
-                          + wr * (1 - wc) * row1[c0]
-                          + wr * wc * row1[c1];
+                dv[row + c] = (1 - wr) * (1 - wc) * sv[row0 + c0]
+                            + (1 - wr) * wc * sv[row0 + c1]
+                            + wr * (1 - wc) * sv[row1 + c0]
+                            + wr * wc * sv[row1 + c1];
             }
         }
         return dst;
+    }
+
+    /// <summary><see cref="BilinearResize(Grid, int, int, Scratch)"/> for an array of rows, for tools.</summary>
+    public static float[][] BilinearResize(float[][] src, int dstH, int dstW)
+    {
+        using var work = new Scratch();
+        return BilinearResize(Grid.FromRows(src, work), dstH, dstW, work).ToRows();
     }
 
     /// <summary>
     /// Bilinear resize with a one-pixel linearly extrapolated border, used by
     /// <see cref="LaplacianDenoise"/> (extrapolate=True).
     /// </summary>
-    internal static float[][] BilinearResizeExtrapolated(float[][] src, int dstH, int dstW)
+    /// <param name="src">The image.</param>
+    /// <param name="dstH">Rows of the result.</param>
+    /// <param name="dstW">Columns of the result.</param>
+    /// <param name="scratch">Where the result's values come from.</param>
+    internal static Grid BilinearResizeExtrapolated(Grid src, int dstH, int dstW, Scratch scratch)
     {
-        int sH = src.Length, sW = src[0].Length;
-        var padded = new float[sH + 2][];
-        for (int r = 0; r < sH + 2; r++) padded[r] = new float[sW + 2];
+        int sH = src.Height, sW = src.Width;
+        using var work = new Scratch();
+        Grid padded = Grid.Create(sH + 2, sW + 2, work);
 
         for (int r = 0; r < sH; r++)
-            Array.Copy(src[r], 0, padded[r + 1], 1, sW);
+            Array.Copy(src.Values, r * sW, padded.Values, (r + 1) * padded.Width + 1, sW);
 
         for (int c = 1; c <= sW; c++)
         {
-            padded[0][c] = sH > 1 ? 2 * src[0][c - 1] - src[1][c - 1] : src[0][c - 1];
-            padded[sH + 1][c] = sH > 1 ? 2 * src[sH - 1][c - 1] - src[sH - 2][c - 1] : src[sH - 1][c - 1];
+            padded[0, c] = sH > 1 ? 2 * src[0, c - 1] - src[1, c - 1] : src[0, c - 1];
+            padded[sH + 1, c] = sH > 1 ? 2 * src[sH - 1, c - 1] - src[sH - 2, c - 1] : src[sH - 1, c - 1];
         }
         for (int r = 0; r < sH + 2; r++)
         {
-            padded[r][0] = sW > 1 ? 2 * padded[r][1] - padded[r][2] : padded[r][1];
-            padded[r][sW + 1] = sW > 1 ? 2 * padded[r][sW] - padded[r][sW - 1] : padded[r][sW];
+            padded[r, 0] = sW > 1 ? 2 * padded[r, 1] - padded[r, 2] : padded[r, 1];
+            padded[r, sW + 1] = sW > 1 ? 2 * padded[r, sW] - padded[r, sW - 1] : padded[r, sW];
         }
 
         int newH = (int)Math.Round(dstH + 2.0 * dstH / sH, MidpointRounding.AwayFromZero);
         int newW = (int)Math.Round(dstW + 2.0 * dstW / sW, MidpointRounding.AwayFromZero);
-        float[][] resized = BilinearResize(padded, newH, newW);
+        Grid resized = BilinearResize(padded, newH, newW, work);
 
         int padH = (int)Math.Round((double)dstH / sH, MidpointRounding.AwayFromZero);
         int padW = (int)Math.Round((double)dstW / sW, MidpointRounding.AwayFromZero);
-        var cropped = new float[dstH][];
+        Grid cropped = Grid.Create(dstH, dstW, scratch);
         for (int r = 0; r < dstH; r++)
-        {
-            cropped[r] = new float[dstW];
-            Array.Copy(resized[r + padH], padW, cropped[r], 0, dstW);
-        }
+            Array.Copy(resized.Values, (r + padH) * newW + padW, cropped.Values, r * dstW, dstW);
         return cropped;
     }
 
@@ -134,34 +157,38 @@ public static class LaplacianUtils
     }
 
     /// <summary>Separable Gaussian blur with clamped (replicate) edges.</summary>
-    public static float[][] SeparableGaussianBlur(float[][] src, float[] kernel1D)
+    /// <param name="src">The image.</param>
+    /// <param name="kernel1D">The kernel, odd length, applied along rows then columns.</param>
+    /// <param name="scratch">Where the result's values come from.</param>
+    public static Grid SeparableGaussianBlur(Grid src, float[] kernel1D, Scratch scratch)
     {
         int ks = kernel1D.Length;
         int pad = ks / 2;
-        int h = src.Length, w = src[0].Length;
+        int h = src.Height, w = src.Width;
+        float[] sv = src.Values;
 
-        var tmp = new float[h][];
+        using var work = new Scratch();
+        float[] tmp = work.Floats(h * w);
         for (int r = 0; r < h; r++)
         {
-            tmp[r] = new float[w];
-            float[] srcRow = src[r];
+            int row = r * w;
             for (int c = 0; c < w; c++)
             {
                 float sum = 0;
-                for (int ki = 0; ki < ks; ki++) sum += srcRow[Math.Clamp(c + ki - pad, 0, w - 1)] * kernel1D[ki];
-                tmp[r][c] = sum;
+                for (int ki = 0; ki < ks; ki++) sum += sv[row + Math.Clamp(c + ki - pad, 0, w - 1)] * kernel1D[ki];
+                tmp[row + c] = sum;
             }
         }
 
-        var result = new float[h][];
+        Grid result = Grid.Create(h, w, scratch);
+        float[] rv = result.Values;
         for (int r = 0; r < h; r++)
         {
-            result[r] = new float[w];
             for (int c = 0; c < w; c++)
             {
                 float sum = 0;
-                for (int ki = 0; ki < ks; ki++) sum += tmp[Math.Clamp(r + ki - pad, 0, h - 1)][c] * kernel1D[ki];
-                result[r][c] = sum;
+                for (int ki = 0; ki < ks; ki++) sum += tmp[Math.Clamp(r + ki - pad, 0, h - 1) * w + c] * kernel1D[ki];
+                rv[r * w + c] = sum;
             }
         }
         return result;

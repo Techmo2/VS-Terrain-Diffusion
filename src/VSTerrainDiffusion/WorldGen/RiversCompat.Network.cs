@@ -110,17 +110,32 @@ public static partial class RiversCompat
     /// <param name="chunkZ">The chunk's Z, in chunks.</param>
     /// <param name="into">Receives 1024 samples, indexed z * 32 + x; meaningful only when Sampled.</param>
     /// <returns>What the network says about the chunk.</returns>
-    public static ChunkRivers SampleChunk(int chunkX, int chunkZ, Sample[] into)
+    public static ChunkRivers SampleChunk(int chunkX, int chunkZ, Sample[] into) => SampleChunkGrid(chunkX, chunkZ, 1, into);
+
+    /// <summary>
+    /// <see cref="SampleChunk"/> on a coarser grid: one sample at the centre of every <paramref name="step"/>-block
+    /// square of the chunk, for questions that need a river's whereabouts to a few blocks, at a fraction of the
+    /// cost (Rivers measures every sample against each segment near the chunk).
+    /// </summary>
+    /// <param name="chunkX">The chunk's X, in chunks.</param>
+    /// <param name="chunkZ">The chunk's Z, in chunks.</param>
+    /// <param name="step">The squares' side in blocks: 1, 2, 4, 8, 16 or 32.</param>
+    /// <param name="into">Receives (32 / step)² samples, indexed row * (32 / step) + column; meaningful only when
+    /// Sampled.</param>
+    /// <returns>What the network says about the chunk.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">If <paramref name="step"/> does not divide a chunk.</exception>
+    public static ChunkRivers SampleChunkGrid(int chunkX, int chunkZ, int step, Sample[] into)
     {
+        if (step < 1 || ChunkBlocks % step != 0) throw new ArgumentOutOfRangeException(nameof(step), step, "Must divide 32.");
         if (ChunkContext(chunkX, chunkZ) is not object[] { Length: 2 } parts) return ChunkRivers.Unknown;
         if (parts[1] is Array { Length: 0 }) return ChunkRivers.None;
 
-        int x0 = chunkX * ChunkBlocks, z0 = chunkZ * ChunkBlocks;
+        int side = ChunkBlocks / step, x0 = chunkX * ChunkBlocks + step / 2, z0 = chunkZ * ChunkBlocks + step / 2;
         try
         {
-            for (int z = 0; z < ChunkBlocks; z++)
-            for (int x = 0; x < ChunkBlocks; x++)
-                into[z * ChunkBlocks + x] = _sampleRiver(x0 + x, z0 + z, parts[1], parts[0]);
+            for (int row = 0; row < side; row++)
+            for (int column = 0; column < side; column++)
+                into[row * side + column] = _sampleRiver(x0 + column * step, z0 + row * step, parts[1], parts[0]);
             return ChunkRivers.Sampled;
         }
         catch (Exception)

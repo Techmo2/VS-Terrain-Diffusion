@@ -88,24 +88,34 @@ public sealed partial class WorldPipeline
     }
 
     /// <summary>Samples elevation (and optionally climate) over the half-open window [i1,i2) x [j1,j2).</summary>
-    public Sample Get(int i1, int j1, int i2, int j2, bool withClimate)
+    public Sample Get(int i1, int j1, int i2, int j2, bool withClimate) => Get(i1, j1, i2, j2, withClimate, Scratch.Unpooled);
+
+    /// <summary>
+    /// <see cref="Get(int, int, int, int, bool)"/> with the sample's arrays borrowed from <paramref name="scratch"/>,
+    /// so they live only as long as the caller's work.
+    /// </summary>
+    public Sample Get(int i1, int j1, int i2, int j2, bool withClimate, Scratch scratch)
     {
-        float[] elevation = ComputeElevation(_residual, _latents, i1, j1, i2, j2);
+        float[] elevation = ComputeElevation(_residual, _latents, i1, j1, i2, j2, scratch);
         int h = i2 - i1, w = j2 - j1;
-        float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, h, w) : null;
+        float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, h, w, scratch) : null;
         return new Sample(elevation, climate);
     }
 
     /// <summary>
-    /// Elevation alone, metres, over the half-open window [i1,i2) x [j1,j2): <see cref="Get"/> without the
+    /// Elevation alone, metres, over the half-open window [i1,i2) x [j1,j2): <see cref="Get(int, int, int, int, bool)"/> without the
     /// climate. For a caller that needs the elevation of a wider window than its climate, and passes a crop of
-    /// it to <see cref="GetClimate"/> so it is worked out once.
+    /// it to <see cref="GetClimate(int, int, int, int, float[])"/> so it is worked out once.
     /// </summary>
-    public float[] GetElevation(int i1, int j1, int i2, int j2) => ComputeElevation(_residual, _latents, i1, j1, i2, j2);
+    public float[] GetElevation(int i1, int j1, int i2, int j2) => GetElevation(i1, j1, i2, j2, Scratch.Unpooled);
+
+    /// <summary><see cref="GetElevation(int, int, int, int)"/>, borrowed from <paramref name="scratch"/>.</summary>
+    public float[] GetElevation(int i1, int j1, int i2, int j2, Scratch scratch) =>
+        ComputeElevation(_residual, _latents, i1, j1, i2, j2, scratch);
 
     /// <summary>
-    /// The climate <see cref="Get"/> returns, over [i1,i2) x [j1,j2), for that window's elevation as
-    /// <see cref="GetElevation"/> gave it (directly or as a crop of a wider window).
+    /// The climate <see cref="Get(int, int, int, int, bool)"/> returns, over [i1,i2) x [j1,j2), for that window's elevation as
+    /// <see cref="GetElevation(int, int, int, int)"/> gave it (directly or as a crop of a wider window).
     /// </summary>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>
@@ -113,7 +123,11 @@ public sealed partial class WorldPipeline
     /// <param name="j2">Column after the last.</param>
     /// <param name="elevation">The window's elevation, metres, row-major.</param>
     public float[] GetClimate(int i1, int j1, int i2, int j2, float[] elevation) =>
-        ComputeClimate(i1, j1, i2, j2, elevation, i2 - i1, j2 - j1);
+        GetClimate(i1, j1, i2, j2, elevation, Scratch.Unpooled);
+
+    /// <summary><see cref="GetClimate(int, int, int, int, float[])"/>, borrowed from <paramref name="scratch"/>.</summary>
+    public float[] GetClimate(int i1, int j1, int i2, int j2, float[] elevation, Scratch scratch) =>
+        ComputeClimate(i1, j1, i2, j2, elevation, i2 - i1, j2 - j1, scratch);
 
     /// <summary>The blur, in latent pixels, the low-frequency channel is denoised against the residual with.</summary>
     private const float LowFrequencySigma = 5.0f;
@@ -176,55 +190,48 @@ public sealed partial class WorldPipeline
     /// <param name="j1">First column.</param>
     /// <param name="i2">Row after the last.</param>
     /// <param name="j2">Column after the last.</param>
+    /// <param name="scratch">Where the result comes from; the rasters in between come from a scratch of its own.</param>
     /// <returns>Metres, row-major.</returns>
-    private float[] ComputeElevation(InfiniteTensor residualMap, InfiniteTensor latentMap, int i1, int j1, int i2, int j2)
+    private float[] ComputeElevation(InfiniteTensor residualMap, InfiniteTensor latentMap, int i1, int j1, int i2, int j2,
+                                     Scratch scratch)
     {
         int lc = _latentCompression;
         (int pi1, int pj1, int pi2, int pj2) = ElevationReadRange(i1, j1, i2, j2);
         int ph = pi2 - pi1, pw = pj2 - pj1;
+        using var work = new Scratch();
 
-        FloatTensor residualSlice = residualMap.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 });
-        var residual = new float[ph][];
-        for (int r = 0; r < ph; r++)
+        FloatTensor residualSlice = residualMap.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 }, work);
+        Grid residual = Grid.Create(ph, pw, work);
+        for (int idx = 0; idx < ph * pw; idx++)
         {
-            residual[r] = new float[pw];
-            for (int c = 0; c < pw; c++)
-            {
-                int idx = r * pw + c;
-                float w = residualSlice.Data[ph * pw + idx];
-                float v = w > 1e-6f ? residualSlice.Data[idx] / w : 0f;
-                residual[r][c] = v * _residualStd + _residualMean;
-            }
+            float w = residualSlice.Data[ph * pw + idx];
+            float v = w > 1e-6f ? residualSlice.Data[idx] / w : 0f;
+            residual.Values[idx] = v * _residualStd + _residualMean;
         }
 
         int lh = ph / lc, lw = pw / lc;
         FloatTensor latentSlice = latentMap.GetSlice(
-            new[] { 0, pi1 / lc, pj1 / lc }, new[] { 6, pi2 / lc, pj2 / lc });
-        var lowFrequency = new float[lh][];
-        for (int r = 0; r < lh; r++)
+            new[] { 0, pi1 / lc, pj1 / lc }, new[] { 6, pi2 / lc, pj2 / lc }, work);
+        Grid lowFrequency = Grid.Create(lh, lw, work);
+        for (int idx = 0; idx < lh * lw; idx++)
         {
-            lowFrequency[r] = new float[lw];
-            for (int c = 0; c < lw; c++)
-            {
-                int idx = r * lw + c;
-                float w = latentSlice.Data[5 * lh * lw + idx];
-                float v = w > 1e-6f ? latentSlice.Data[4 * lh * lw + idx] / w : 0f;
-                lowFrequency[r][c] = v * LowFreqStd + LowFreqMean;
-            }
+            float w = latentSlice.Data[5 * lh * lw + idx];
+            float v = w > 1e-6f ? latentSlice.Data[4 * lh * lw + idx] / w : 0f;
+            lowFrequency.Values[idx] = v * LowFreqStd + LowFreqMean;
         }
 
-        float[][] newLowRes = LaplacianUtils.LaplacianDenoise(residual, lowFrequency, LowFrequencySigma);
-        float[][] elevationPadded = LaplacianUtils.LaplacianDecode(residual, newLowRes);
+        Grid newLowRes = LaplacianUtils.LaplacianDenoise(residual, lowFrequency, LowFrequencySigma, work);
+        Grid elevationPadded = LaplacianUtils.LaplacianDecode(residual, newLowRes, work);
 
         int oi = i1 - pi1, oj = j1 - pj1, h = i2 - i1, w2 = j2 - j1;
-        var flat = new float[h * w2];
+        float[] flat = scratch.Floats(h * w2);
         for (int r = 0; r < h; r++)
         {
-            float[] row = elevationPadded[oi + r];
+            int row = (oi + r) * pw + oj;
             for (int c = 0; c < w2; c++)
             {
                 // Elevation is modelled as a signed square root; undo it here.
-                float es = row[oj + c];
+                float es = elevationPadded.Values[row + c];
                 flat[r * w2 + c] = Math.Sign(es) * es * es;
             }
         }
@@ -242,8 +249,9 @@ public sealed partial class WorldPipeline
     /// <param name="elevation">The window's elevation, from <see cref="ComputeElevation"/>.</param>
     /// <param name="h">Rows.</param>
     /// <param name="w">Columns.</param>
+    /// <param name="scratch">Where the result comes from.</param>
     /// <returns>The climate channels, channel-major.</returns>
-    private float[] ComputeClimate(int i1, int j1, int i2, int j2, float[] elevation, int h, int w)
+    private float[] ComputeClimate(int i1, int j1, int i2, int j2, float[] elevation, int h, int w, Scratch scratch)
     {
         int s = 32 * _latentCompression; // native pixels covered by one coarse pixel
 
@@ -260,9 +268,10 @@ public sealed partial class WorldPipeline
         // Fetched wider by the coast fill's reach, so every cell kept below sees all the land the
         // fill looks at whichever tile asks, and then cropped back.
         const int margin = CoastFill.Radius;
+        using var work = new Scratch();
         FloatTensor coarseSlice = _coarse.GetSlice(
             new[] { 0, ci1 - pad - margin, cj1 - pad - margin },
-            new[] { channels + 1, ci2 + pad + margin, cj2 + pad + margin });
+            new[] { channels + 1, ci2 + pad + margin, cj2 + pad + margin }, work);
         int fh = ci2 - ci1 + 2 * (pad + margin), fw = cj2 - cj1 + 2 * (pad + margin);
         int fetchedPlane = fh * fw;
         var fetched = new float[channels][];
@@ -312,7 +321,7 @@ public sealed partial class WorldPipeline
         }
 
         int planes = ClimatePlane.CountFor(_coarseSpec);
-        var climate = new float[planes * h * w];
+        float[] climate = scratch.Floats(planes * h * w);
 
         // Story structure climates, per column; in coarse model pixels, a native pixel is n / s.
         float toModel = (float)_pooling.Factor / s;

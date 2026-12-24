@@ -1,7 +1,9 @@
 using System;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
+using VSTDWatershedsCompat.Rivers;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Terrain;
 
 /// <summary>
 /// How high the ground may stand around Watersheds' stream beds, while its streams are drawn into the model:
@@ -9,33 +11,26 @@ namespace VSTerrainDiffusion.WorldGen;
 /// bring its valley down to a stream the ground comes down to it in valley walls rather than cliffs.
 /// </summary>
 /// <remarks>
-/// <para><b>Why.</b> Watersheds lays its streams out on the routing surface (<see cref="RoutingSurface"/>),
-/// the roughened coarse map, and the model is told each bed's level. The model follows to within its
-/// pixels, and not always that: a stream's head in high ground is where the coarse map is most below the
-/// terrain and a small stream least able to move it, and a bed can run a latent cell (24 blocks) beside
-/// the valley the model made for it. The ground used to be brought down to the stream's carved surface
-/// across Watersheds' whole stream zone, whose influence is 1 from the bed out to the valley's edge and
-/// then 0 within a block, so the ground dropped there in a sheer wall as high as the model stood above
-/// the stream: 10 to 45 blocks in a player's world (2026-12-19), walls beside streams and pits at their
-/// heads, where the model's own terrain had no step of even 5 blocks.</para>
+/// <para><b>Why.</b> Watersheds lays out its streams on the routing surface (<see cref="RoutingSurface"/>), and the
+/// model is given each bed's level. The model follows only to within its pixels, and not always that: stream heads in
+/// high ground are where the coarse map lies furthest below the terrain and small streams pull least, and a bed can
+/// run a latent cell (24 blocks) beside its model valley. Lowering the ground to the carved surface across
+/// Watersheds' stream zone, whose influence drops from 1 to 0 within a block at the valley edge, left sheer walls as
+/// high as the model stood above the stream, and pits at stream heads.</para>
 ///
-/// <para><b>The ceiling.</b> At a column x, the lowest over the bed pixels p within <see cref="Reach"/>
-/// (<see cref="WatershedsRiverSource.BedsInChunk"/>) of
-/// <c>bedY(p) + WallSlope * max(0, |x - p| - FloorRadius)</c>: a cone standing on each bed pixel, flat
-/// across the bed, whose lower envelope is a valley of bounded slope down to the stream. The ground is cut
-/// to it (<see cref="WatershedsCompat"/>); ground already below it, where the model made the valley, is
-/// left as the model made it. Beyond <see cref="Reach"/> a bed lowers nothing, which leaves a step only
-/// where the model stood more than <c>WallSlope * (Reach - FloorRadius)</c> blocks above the bed.</para>
+/// <para><b>Ceiling.</b> At column x: the minimum over bed pixels p within <see cref="Reach"/>
+/// (<see cref="WatershedsRiverSource.BedsInChunk"/>) of <c>bedY(p) + WallSlope * max(0, |x - p| - FloorRadius)</c>,
+/// the lower envelope of cones on each bed pixel, flat across the bed. Ground above it is cut to it
+/// (<see cref="WatershedsCompat"/>); ground below is left as the model made it. Beyond <see cref="Reach"/> a bed
+/// lowers nothing, leaving a step only where the model stands more than <c>WallSlope * (Reach - FloorRadius)</c>
+/// blocks above the bed.</para>
 ///
-/// <para><b>One answer per column.</b> The ceiling is read while a chunk is built and whenever Watersheds
-/// asks for a carved height (its water and banks), from any thread and in any order, and the two must
-/// agree or the water parts from its bed. It depends only on the bed pixels, which depend only on
-/// Watersheds' network, so it is the same whenever and wherever it is worked out; it is worked out once per
-/// chunk and kept (<see cref="KeptChunks"/>).</para>
+/// <para><b>One answer per column.</b> The ceiling is read at chunk build and for Watersheds' carved heights (water,
+/// banks), from any thread in any order; the two must agree or water parts from its bed. It depends only on the bed
+/// pixels, hence only on Watersheds' network, and is computed once per chunk and kept (<see cref="KeptChunks"/>).</para>
 ///
-/// <para><b>Cost.</b> A chunk's ceiling reads the bed pixels of the 5 x 5 chunks around it, which the
-/// drawing has nearly always found already, and is a few hundred thousand cone tests where streams run
-/// (about a millisecond), nothing where none does.</para>
+/// <para><b>Cost.</b> A chunk reads the bed pixels of the surrounding 5 x 5 chunks, usually already found by drawing:
+/// a few hundred thousand cone tests where streams run, none elsewhere.</para>
 /// </remarks>
 internal sealed class WatershedsBedValleys
 {

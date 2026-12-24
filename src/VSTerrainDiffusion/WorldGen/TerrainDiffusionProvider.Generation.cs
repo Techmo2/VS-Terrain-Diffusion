@@ -152,6 +152,9 @@ public sealed partial class TerrainDiffusionProvider
     /// <summary>
     /// Builds one tile: samples the pipeline over it (upsampling at scales above 1), adds slope and slope detail, and converts elevation and climate to the world's blocks and
     /// settings. The caller holds the scheduler.
+    ///
+    /// <para>Every raster on the way is borrowed from one <see cref="Scratch"/> and given back when the tile is
+    /// built, for the next tile to reuse; only the tile's own planes are new.</para>
     /// </summary>
     /// <param name="tileX">Tile X.</param>
     /// <param name="tileZ">Tile Z.</param>
@@ -163,6 +166,7 @@ public sealed partial class TerrainDiffusionProvider
         int worldBlockZ = tileZ * size;
         int scale = _settings.Scale;
         var tile = new TerrainTile(worldBlockX, worldBlockZ, size);
+        using var scratch = new Scratch();
 
         // The model is sampled relative to its own origin, which sits at the centre of the world.
         // Pipeline coordinates: i runs along Z, j along X, in native model pixels.
@@ -181,11 +185,12 @@ public sealed partial class TerrainDiffusionProvider
         if (scale <= 1)
         {
             // Native pixels are blocks: the tile with a one-pixel border for the slope kernel
-            NativeWindow native = SampleNative(blockZ - 1, blockX - 1, blockZ + size + 1, blockX + size + 1, withClimate: false, rivers);
+            NativeWindow native = SampleNative(blockZ - 1, blockX - 1, blockZ + size + 1, blockX + size + 1,
+                withClimate: false, rivers, scratch);
             elevationPadded = native.Amplified;
-            elevation = TileRaster.Crop(elevationPadded, size + 2, 1, 1, size, size);
-            modelElevation = TileRaster.Crop(native.Elevation, size + 2, 1, 1, size, size);
-            climate = _pipeline.GetClimate(blockZ, blockX, blockZ + size, blockX + size, modelElevation);
+            elevation = TileRaster.Crop(elevationPadded, size + 2, 1, 1, size, size, scratch);
+            modelElevation = TileRaster.Crop(native.Elevation, size + 2, 1, 1, size, size, scratch);
+            climate = _pipeline.GetClimate(blockZ, blockX, blockZ + size, blockX + size, modelElevation, scratch);
         }
         else
         {
@@ -201,25 +206,27 @@ public sealed partial class TerrainDiffusionProvider
             int i2p = i2n + pad, j2p = j2n + pad;
             int nh = i2p - i1p, nw = j2p - j1p;
 
-            NativeWindow native = SampleNative(i1p, j1p, i2p, j2p, withClimate: true, rivers);
+            NativeWindow native = SampleNative(i1p, j1p, i2p, j2p, withClimate: true, rivers, scratch);
 
             int padUp = pad * scale;
             int cropI = padUp + (blockZ - i1n * scale);
             int cropJ = padUp + (blockX - j1n * scale);
             int upW = nw * scale;
 
-            float[] elevationUp = ElevationUpsampler.Upsample(native.Amplified, nh, nw, scale);
-            elevation = TileRaster.Crop(elevationUp, upW, cropI, cropJ, size, size);
-            elevationPadded = TileRaster.Crop(elevationUp, upW, cropI - 1, cropJ - 1, size + 2, size + 2);
-            climate = TileRaster.UpsampleClimate(native.Climate, nh, nw, cropI, cropJ, size, size, nh * scale, nw * scale);
+            float[] elevationUp = ElevationUpsampler.Upsample(native.Amplified, nh, nw, scale, scratch);
+            elevation = TileRaster.Crop(elevationUp, upW, cropI, cropJ, size, size, scratch);
+            elevationPadded = TileRaster.Crop(elevationUp, upW, cropI - 1, cropJ - 1, size + 2, size + 2, scratch);
+            climate = TileRaster.UpsampleClimate(native.Climate, nh, nw, cropI, cropJ, size, size, nh * scale, nw * scale,
+                scratch);
 
             // Unamplified, the model's ground is the same upsampling of the same pixels
             modelElevation = ReferenceEquals(native.Amplified, native.Elevation)
-                ? (float[])elevation.Clone()
-                : TileRaster.Crop(ElevationUpsampler.Upsample(native.Elevation, nh, nw, scale), upW, cropI, cropJ, size, size);
+                ? scratch.Copy(elevation)
+                : TileRaster.Crop(ElevationUpsampler.Upsample(native.Elevation, nh, nw, scale, scratch), upW, cropI, cropJ,
+                    size, size, scratch);
         }
 
-        float[] slope = TileRaster.SobelSlope(elevationPadded, size, size, pixelSizeMeters);
+        float[] slope = TileRaster.SobelSlope(elevationPadded, size, size, pixelSizeMeters, scratch);
         TileRaster.AddSlopeNoise(elevation, slope, blockX, blockZ, size, pixelSizeMeters,
             WorldPipelineModelConfig.Instance.NativeResolution, _settings.SlopeDetailStrength);
 
@@ -274,26 +281,28 @@ public sealed partial class TerrainDiffusionProvider
     /// <param name="j2">Column after the last.</param>
     /// <param name="withClimate">Whether to work out the climate too.</param>
     /// <param name="rivers">The tile's claim on its river windows, or null when the model reads no rivers.</param>
-    private NativeWindow SampleNative(int i1, int j1, int i2, int j2, bool withClimate, RiverInputDrawing.Claim rivers)
+    /// <param name="scratch">The tile's scratch, which the window's rasters are borrowed from.</param>
+    private NativeWindow SampleNative(int i1, int j1, int i2, int j2, bool withClimate, RiverInputDrawing.Claim rivers,
+                                      Scratch scratch)
     {
         if (_detailAmplification == null)
         {
             DrawRiversAhead(rivers, i1, j1, i2, j2);
-            WorldPipeline.Sample sample = _pipeline.Get(i1, j1, i2, j2, withClimate);
+            WorldPipeline.Sample sample = _pipeline.Get(i1, j1, i2, j2, withClimate, scratch);
             return new NativeWindow(sample.Elevation, sample.Elevation, sample.Climate);
         }
 
         int margin = _detailAmplification.MarginPixels;
         DrawRiversAhead(rivers, i1 - margin, j1 - margin, i2 + margin, j2 + margin);
         int height = i2 - i1, width = j2 - j1, wideWidth = width + 2 * margin;
-        float[] wide = _pipeline.GetElevation(i1 - margin, j1 - margin, i2 + margin, j2 + margin);
-        float[] elevation = TileRaster.Crop(wide, wideWidth, margin, margin, height, width);
-        float[] climate = withClimate ? _pipeline.GetClimate(i1, j1, i2, j2, elevation) : null;
+        float[] wide = _pipeline.GetElevation(i1 - margin, j1 - margin, i2 + margin, j2 + margin, scratch);
+        float[] elevation = TileRaster.Crop(wide, wideWidth, margin, margin, height, width, scratch);
+        float[] climate = withClimate ? _pipeline.GetClimate(i1, j1, i2, j2, elevation, scratch) : null;
 
-        float[] lift = _detailAmplification.Lift(wide, height + 2 * margin, wideWidth);
+        float[] lift = _detailAmplification.Lift(wide, height + 2 * margin, wideWidth, scratch);
         if (lift == null) return new NativeWindow(elevation, elevation, climate);
 
-        var amplified = new float[elevation.Length];
+        float[] amplified = scratch.Floats(elevation.Length);
         for (int i = 0; i < amplified.Length; i++) amplified[i] = elevation[i] + lift[i];
         return new NativeWindow(elevation, amplified, climate);
     }

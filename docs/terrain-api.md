@@ -1,25 +1,22 @@
 # Terrain API
 
-Other mods can ask the model about the world it is generating: where the sea is, what the coarse map
-says, what ground to route rivers over, and the terrain and climate themselves. This page covers
-asking. Giving the model rivers is the other half of the API: see [River inputs](river-inputs.md).
+Namespace `VSTerrainDiffusion.Api`, server side only. To supply rivers to the model, see
+[River inputs](river-inputs.md).
 
-Everything is in the `VSTerrainDiffusion.Api` namespace, server side only.
+## World lifecycle
 
-## Getting the world
+| Member | Description |
+| --- | --- |
+| `TerrainDiffusion.World` | The `DiffusionWorld` being generated; null if the mod is not generating the loaded world. |
+| `TerrainDiffusion.WorldStarted` | Raised in `InitWorldGenerator`, after every mod's `StartServerSide` and before the spawn search and the first chunk. `World` is already set. A world is announced once: a late subscriber should check `World`. |
+| `TerrainDiffusion.WorldEnded` | Raised on unload or generator reinitialisation (`/wgen regen`). `World` is already null. |
+| `DiffusionWorld.Ready` | Completes when the generator is initialised and the metre-to-block height mapping is final (after the spawn search on worlds that calibrate heights to spawn). Cancelled if the world ends first. |
 
-`TerrainDiffusion.World` is the world being generated, a `DiffusionWorld`. It is null on a world the mod
-isn't generating. `TerrainDiffusion.WorldStarted` and `WorldEnded` announce worlds. A world starts
-when its generator initialises: after every mod's `StartServerSide`, before the spawn search and
-before any chunk.
+Handlers run on the world-generation thread, which completes `Ready` after they return. Keep them short
+and never block on `Ready` inside one; continue from it instead.
 
-`world.Ready` is a task that completes at the end of that initialisation, once the generator is set
-up and block heights are final. A world that calibrates its heights to its spawn settles them only
-after the spawn search. The terrain, the climate and anything in block heights wait for `Ready`. The
-sea, the routing ground and the coarse maps can be asked before it.
-
-To keep Terrain Diffusion an optional dependency, touch its types only from a class used when it is
-loaded:
+To keep Terrain Diffusion an optional dependency, reference its types only from a class that is loaded
+when the mod is enabled:
 
 ```csharp
 public override void StartServerSide(ICoreServerAPI api)
@@ -35,152 +32,175 @@ internal static class TerrainDiffusionHook
 }
 ```
 
-Handlers run on the thread that starts the world, which marks the world ready only after they return.
-Keep handlers short, and never wait for `Ready` inside one: continue from it, as above.
+## Queries
 
-## What can be asked
-
-| Member | Answers | Cost | While drawing rivers | Before `Ready` |
+| Member | Returns | Source | Inside a river drawing | Before `Ready` |
 | --- | --- | --- | --- | --- |
-| `Grid` | Blocks ↔ coarse cells, metres ↔ block heights | Instant | Yes | Heights may still change |
-| `Sea.IsSea(x, z)` | Whether a column is sea | Microseconds once made | Yes | Yes |
-| `Sea.FindNearest(x, z, max)` | The nearest shore, its distance and the sea cell beyond | Milliseconds once made | Yes | Yes |
-| `Coarse` | The coarse map the terrain is built on: elevation and climate in 7.68 km cells | Cheap | Yes | Yes |
-| `Routing.ElevationAt(x, z)`, `ReadElevations` | Ground to route rivers over, 90 m cells, metres | Cheap | Yes | Yes |
-| `Routing.BlockYAt(x, z)` | The same as a block height | Cheap | Yes | No |
-| `Terrain.Column`, `Read` | Elevation and surface height per column, on this thread | A tile's generation if new | No | No |
-| `Terrain.ReadAsync`, `Request` | The same, requested: queued, no thread waits | A tile's generation if new | No | Waits for it |
-| `Terrain.EstimateSurfaceY` | Surface height from the coarse map; never generates | Cheap | No | No |
-| `Climate` | The climate the world uses ([details](other-mods.md#climate-api)) | A tile's generation if new | No | No (returns false) |
+| `Grid` | Block ↔ coarse-cell and metre ↔ block-height conversions | Settings | Allowed | Allowed; height mapping not final |
+| `Coarse` | Elevation and climate channels per 7.68 km cell | Coarse map | Allowed | Allowed |
+| `Sea.IsSea`, `Sea.FindNearest` | Sea test per column; nearest sea column | Coarse map | Allowed | Allowed |
+| `Routing.ElevationAt`, `Routing.ReadElevations` | Routing surface, metres, 90 m cells | Coarse map | Allowed | Allowed |
+| `Routing.BlockYAt` | Routing surface as a block height | Coarse map | Allowed | Throws |
+| `Terrain.Column`, `Terrain.Read` | Elevation and surface Y per column | Terrain tiles | Throws | Throws |
+| `Terrain.ReadAsync`, `Terrain.Request` | Same, queued | Terrain tiles | Throws | Waits for `Ready` |
+| `Terrain.EstimateSurfaceY` | Surface Y from the coarse map; never generates | Coarse map | Throws | Throws |
+| `Climate.TryGetClimate` | Per-column climate ([Climate API](other-mods.md#climate-api)) | Terrain tiles | Throws | Returns false |
 
-A coarse map read (`Read`) returns a `CoarseTile`: every channel of every cell in real units
-(`CoarseChannels`), plus `IsSea`, `ElevationMetres` and bilinear `Sample`. "Once made" means the coarse
-windows exist. They are kept, in the tile database too, so the first question about a new area runs the
-coarse model once and the rest cost microseconds.
+- **Coarse map:** produced by the coarse model in overlapping windows and cached in memory and in the
+  world's tile database. Cached cells read in microseconds; an uncached window costs one coarse-model
+  pass. The coarse stage has its own lock and bypasses the inference scheduler, so these queries never
+  wait for terrain generation.
+- **Terrain tiles:** each tile comes from memory, then the tile database, then the base model and
+  decoder. Only generation is slow: seconds or more per tile.
 
-### Reading or requesting
+## Calling conventions
 
-Everything the model makes is kept. Terrain is kept in tiles a few hundred blocks across, in memory and in
-the world's tile database, and every question takes a tile from the first place that has it: memory, then
-the database, then the model. Only the model is slow.
-
-- **Read** (`Terrain.Read`, `Terrain.Column`, `Coarse.Read`) answers on the calling thread, which waits
-  for whatever the model has to make. Use it from world generation or a thread of your own.
-- **Request** (`Terrain.ReadAsync`, `Coarse.ReadAsync`) returns a task. A terrain request takes the tiles
-  in memory at once and reads those in the database on the thread pool. It queues only the tiles the
-  model has to make, together with every other mod's requests, and no thread waits on them. A tile two
-  requests want is made once. A tile whose every request is cancelled is never made. A request made
-  before `Ready` waits for it.
-- **Request with a callback** (`Terrain.Request`, `Coarse.Request`) does the same and calls you back on
-  the server's main thread, where you can touch the world. `onFailure` gets a `TerrainQueryException`,
-  an `ObjectDisposedException` if the world ended first, or an `OperationCanceledException` if you
-  cancelled. Without `onFailure`, failures are logged.
-
-A terrain request's `RequestPriority` says how soon the tiles the model has to make are wanted:
-
-| Priority | Made | For |
+| Form | Members | Thread |
 | --- | --- | --- |
-| `Normal` | In turn with the world's chunks, nearest a player first | Something waiting now: a structure being placed, a player walking towards it |
-| `Background` | Only when nothing nearer anyone is waiting | Terrain wanted ahead of need, such as a map of places nobody has visited |
+| Blocking | `Terrain.Column`, `Terrain.Read`, `Coarse.Read`, `Coarse.Sample`, `Sea.IsSea`, `Sea.FindNearest`, `Routing.*` | Blocks the caller. Call from world generation or a dedicated thread, never the server main thread. |
+| Task | `Terrain.ReadAsync`, `Coarse.ReadAsync`, `Sea.FindNearestAsync` | Completes on the thread pool. |
+| Callback | `Terrain.Request`, `Coarse.Request` | `onResult` and `onFailure` run on the server main thread. |
 
-Each priority has its own queue, so a background request never holds up a normal one. A normal request
-for a tile still queued in the background moves it up. The coarse map needs no queue: it never waits
-behind terrain generation.
+`onFailure` receives a `TerrainQueryException`, an `ObjectDisposedException` (world ended) or an
+`OperationCanceledException` (cancelled). Without `onFailure`, failures are logged and cancellations
+ignored. Exceptions thrown by either callback are logged.
 
-### Two kinds of question
+Terrain tasks and callbacks:
 
-The terrain waits for the rivers other mods draw for it. So:
+- return tiles already in memory at once and read stored tiles on the thread pool;
+- queue only tiles that must be generated, in one queue shared by all mods; no thread blocks on a
+  queued tile;
+- generate a tile once, however many requests include it;
+- drop a queued tile once every request for it is cancelled;
+- wait for `Ready` if issued before it.
 
-- **Never waits on a drawing:** `Grid`, `Coarse`, `Sea` and `Routing`. They are answered from the
-  coarse map, which is made before any river is drawn. The coarse stage has a lock of its own and
-  never takes the inference scheduler. They can be asked from anywhere, including a river input
-  source's `Draw` and a river network that a drawing waits on.
-- **The terrain as built:** `Terrain` and `Climate`. Asked from inside a drawing, the drawing would
-  wait for the device and the device for the drawing, for ever. They throw `InvalidOperationException`
-  there instead. The check follows the tasks and `Parallel` loops a source starts while drawing. It
-  cannot see threads a drawing waits on that were started elsewhere, such as a network built under
-  another mod's lock. Those must keep to `Coarse`, `Sea` and `Routing` too.
+### Priority
+
+| `RequestPriority` | Scheduling | Use |
+| --- | --- | --- |
+| `Normal` (default) | With chunk generation, nearest a player first | Terrain needed now |
+| `Background` | Behind all player-driven generation; held in memory only until the space is needed (kept in the tile database) | Prefetching, maps of unexplored areas |
+
+Each priority has its own worker. A `Normal` request for a tile queued at `Background` moves it to the
+normal queue; a tile the background worker has started finishes at background priority.
+
+## River drawings
+
+Terrain generation waits for river input sources (`IRiverInputSource.Draw`) while holding the inference
+device, so a `Terrain` or `Climate` query from inside a drawing would deadlock. Such queries throw
+`InvalidOperationException` instead. `Grid`, `Coarse`, `Sea` and `Routing` never wait on a drawing.
+
+The check follows the execution context into tasks and `Parallel` loops started by `Draw`. It cannot see
+other threads a drawing waits on, such as a river network another mod builds under its own lock. That
+code must also restrict itself to `Grid`, `Coarse`, `Sea` and `Routing`.
+
+## Types and units
+
+- **`BlockArea(MinX, MinZ, MaxX, MaxZ)`:** block columns, max exclusive. `BlockArea.Around(x, z, radius)`.
+- **`TerrainPatch`:** immutable snapshot. `patch[x, z]` returns `TerrainColumn(ElevationMetres, SurfaceY)`.
+  `Elevations` and `SurfaceYs` are row-major: index `(z − MinZ) · SizeX + (x − MinX)`. `SurfaceY` is the
+  top solid block as built, including Rivers' valley lowering.
+- **`CoarseCell(Row, Column)`, `CoarseArea(FirstRow, FirstColumn, Rows, Columns)`:** rows run along Z,
+  columns along X. A cell spans 7.68 km: `Grid.CoarseCellBlocks`, 768 blocks at 10 m/block. Convert with
+  `Grid.CoarseCellAt`, `CoarseCellBox`, `CoarseCellCentre` and `CoarseAreaCovering`.
+- **`CoarseTile`:** immutable snapshot of every channel in physical units:
+  - `At(channel, cell)`;
+  - `Channel(channel)`, row-major;
+  - `ElevationMetres(cell)`;
+  - `IsSea(cell)`, true when the elevation at the cell centre is below 0;
+  - `Sample(channel, x, z)`, bilinear between cell centres, clamped at the tile edge.
+
+  `Coarse.Read(BlockArea)` adds a one-cell margin, so `Sample` matches the world across the area. Cells
+  of a failed window read NaN.
+- **Channels:** `CoarseChannels` constants. The seasonal coarse model has 13, the annual one 6
+  (`Coarse.ChannelCount`, `Coarse.ChannelNames`).
+- **Elevations:** metres relative to sea level; negative is sea. `Grid.ElevationToBlockY` and
+  `BlockYToElevation` apply the world's height mapping, final at `Ready`.
+- **Positions** passed as `double` are in blocks; a column's centre is at `x + 0.5`.
+
+## Sea and routing surface
+
+- **`Sea.IsSea(x, z)`:** true where the coarse elevation, interpolated bilinearly between cell centres, is
+  below 0. This coastline is the one Rivers routes from. It is smooth at the 7.68 km cell size and can
+  lie several hundred blocks from the generated shoreline.
+- **`Sea.FindNearest(x, z, maxDistance)`:** finds the nearest sea cells by scanning rings of coarse
+  cells, then steps toward each to the first sea column. The result lies within about one cell of the
+  nearest coarse-map shore. Returns null if there is none within `maxDistance`. For the exact
+  shoreline, read `Terrain` around the result.
+- **`Routing`:** the coarse map with relief added at 90 m, scaled to each coarse cell's terrain
+  roughness.
+  - Deterministic for a given world.
+  - `ElevationAt` interpolates bilinearly between 90 m cell centres.
+  - `ReadElevations(area, step)` returns ⌈SizeZ / step⌉ rows of ⌈SizeX / step⌉ values, row-major.
+  - `Routing.Identity` changes whenever a mod version changes the surface. A river input source whose
+    rivers follow the surface should include it in its own `Identity`, so stored terrain is regenerated
+    instead of seaming.
+
+## Errors
+
+| Exception | Cause |
+| --- | --- |
+| `TerrainQueryException` | The model failed; `InnerException` holds the cause. Failed coarse windows are not cached, so a retry can succeed. |
+| `ObjectDisposedException` | The world has ended. Get the current one from `TerrainDiffusion.World`. |
+| `InvalidOperationException` | A `Terrain` or `Climate` query inside a river drawing, or a block-height query before `Ready`. |
+| `ArgumentOutOfRangeException` | An empty area, or one over the limits below. |
+
+## Limits
+
+| Call | Maximum |
+| --- | --- |
+| `Coarse.Read` | 512 cells per side (`CoarseMap.MaxCellsPerSide`, ≈3,900 km) |
+| `Terrain.Read`, `ReadAsync`, `Request` | 2,048 columns per side (`TerrainMap.MaxBlocksPerSide`) |
+| `Routing.ReadElevations` | 4,096 columns per side |
+| `Sea.FindNearest` | 128 cells search radius (`SeaMap.MaxSearchCells`, ≈980 km) |
 
 ## Examples
 
-The nearest sea, for a river mouth or a harbour:
+Nearest sea:
 
 ```csharp
-DiffusionWorld world = TerrainDiffusion.World;
-SeaPoint? sea = world?.Sea.FindNearest(x, z, maxDistance: 20_000);
+SeaPoint? sea = TerrainDiffusion.World?.Sea.FindNearest(x, z, maxDistance: 20_000);
 if (sea is { } s)
-    api.Logger.Notification($"Shore at {s.X}, {s.Z}, {s.Distance:0} blocks away; open water in cell {s.Cell}");
+    api.Logger.Notification($"Shore at {s.X}, {s.Z}, {s.Distance:0} blocks; sea cell {s.Cell}");
 ```
 
-The search scans rings of coarse cells for the nearest whose centre is sea. It then walks towards each
-of them, narrowing down to the first sea column. That column is the shore along the way to the nearest
-sea cells, within a cell or so of the nearest of all. The coast is the coarse map's, smooth at 7.68 km
-cells. It is the coast Rivers routes from, and up to a few hundred blocks from the generated shore. Read
-`Terrain` near the shore for that shore exactly.
-
-The coarse map around an area, for climate or landform planning:
+Coarse climate over an area:
 
 ```csharp
 CoarseTile tile = world.Coarse.Read(new BlockArea(x0, z0, x1, z1));
-foreach (int row in Enumerable.Range(0, tile.Rows))
-foreach (int col in Enumerable.Range(0, tile.Columns))
+for (int row = 0; row < tile.Rows; row++)
+for (int col = 0; col < tile.Columns; col++)
 {
     var cell = new CoarseCell(tile.Area.FirstRow + row, tile.Area.FirstColumn + col);
-    float rain = tile.At(CoarseChannels.Precipitation, cell);   // mm a year
+    float rainMm = tile.At(CoarseChannels.Precipitation, cell);   // mm/year
     bool sea = tile.IsSea(cell);
 }
-float rainHere = tile.Sample(CoarseChannels.Precipitation, x + 0.5, z + 0.5);   // blended like the world
+float rainHereMm = tile.Sample(CoarseChannels.Precipitation, x + 0.5, z + 0.5);
 ```
 
-Ground for a structure, answered on the main thread:
+Surface height for a structure, delivered on the main thread:
 
 ```csharp
 world.Terrain.Request(BlockArea.Around(x, z, radius: 32),
     patch => PlaceStructure(x, patch[x, z].SurfaceY, z),
-    failure => api.Logger.Warning($"No ground for the structure: {failure.Message}"));
+    failure => api.Logger.Warning($"Terrain request failed: {failure.Message}"));
 ```
 
-Or awaited, from code that is already asynchronous:
+The same, awaited:
 
 ```csharp
 TerrainPatch patch = await world.Terrain.ReadAsync(BlockArea.Around(x, z, radius: 32));
 ```
 
-A map of unexplored land, made only when the world has nothing better to do, and dropped if the player
-closes the map:
+Background prefetch, cancelled when a map closes:
 
 ```csharp
-var closed = new CancellationTokenSource();
-TerrainPatch page = await world.Terrain.ReadAsync(pageArea, RequestPriority.Background, closed.Token);
+TerrainPatch page = await world.Terrain.ReadAsync(pageArea, RequestPriority.Background, mapClosed.Token);
 ```
 
-Routing a river before the terrain exists (in a river input source, or for one):
+Inside a river input source:
 
 ```csharp
-float metres = world.Routing.ElevationAt(x, z);              // ground water would run over
-CoarseTile map = world.Coarse.Read(CoarseArea.Around(world.Grid.CoarseCellAt(x, z), 8));
+float metres = world.Routing.ElevationAt(x, z);
+CoarseTile map = world.Coarse.Read(CoarseArea.Around(world.Grid.CoarseCellAt(x, z), radius: 8));
 ```
-
-## Coordinates
-
-- **Columns** are block X, Z. `BlockArea` is a rectangle of them, max exclusive.
-- **Coarse cells** (`CoarseCell`, `CoarseArea`) are the coarse map's: 7.68 km of terrain, 768 blocks at
-  the default scale (`Grid.CoarseCellBlocks`). Rows run along Z, columns along X. `Grid.CoarseCellAt`,
-  `CoarseCellBox`, `CoarseCellCentre` and `CoarseAreaCovering` convert. `CoarseMap.Read(BlockArea)`
-  adds a ring of cells, so `Sample` blends like the world anywhere in the area.
-- **Elevations** are metres above sea level; below 0 is sea. `Grid.ElevationToBlockY` and
-  `BlockYToElevation` convert by the world's height mapping, final once `Ready`.
-
-## Rules
-
-- **Threads.** Everything is thread safe. A read blocks until it is answered. That takes microseconds
-  for what the model has made, seconds or more for new terrain. Never read from the server's main
-  thread: request instead (above).
-- **Failures.** A question the model cannot answer throws `TerrainQueryException`, with the cause
-  inside. Asking again may succeed, since failed windows are not kept. A question asked of an ended
-  world throws `ObjectDisposedException`: ask `TerrainDiffusion.World` again for the current one.
-- **Limits.** `CoarseMap.Read` takes at most 512 cells a side, `Terrain.Read` 2,048 columns a side and
-  `Routing.ReadElevations` 4,096. `FindNearest` looks at most 128 cells (about 980 km) away.
-- **Identity.** A river input source whose rivers follow the routing surface should put
-  `Routing.Identity` in its own `Identity`. Then a change to the surface regenerates stored terrain
-  rather than seaming against it.

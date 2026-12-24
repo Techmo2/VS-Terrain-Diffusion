@@ -236,7 +236,7 @@ public static partial class RiversCompat
     /// bring the model's ground down into them as Rivers' own terrain generator would. Changes nothing in
     /// Rivers. Called by <see cref="TryInstall"/>, and on its own when Watersheds generates the world:
     /// Watersheds shapes Rivers' valleys in its column builder and height sampler, which this mod answers
-    /// in its place (<see cref="WatershedsCompat"/>). Safe to call more than once.
+    /// in its place (<c>WatershedsCompat</c> in VSTDWatershedsCompat). Safe to call more than once.
     /// </summary>
     /// <param name="api">The server, for the warning when the valleys cannot be read.</param>
     /// <returns>Whether valleys can be shaped (<see cref="CanShapeValleys"/>).</returns>

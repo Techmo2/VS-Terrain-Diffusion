@@ -88,16 +88,16 @@ public sealed class InferenceSettings
     public Pipeline.BaseModelSpec BaseSpec => Pipeline.BaseModelSpec.ByCode(BaseModel);
 
     /// <summary>
-    /// How strongly the river control adapter steers (its <c>control_scale</c>): 0 is the bare base
-    /// model, 1 the strength it was trained at and the conditioning lab's default. Stronger carves
-    /// deeper than the levels ask and lifts the land between rivers: at 2, 77 m below the levels and
-    /// 93 m higher on average (mod, 2026-12-09), as in the lab's own experiment at 2 (88 m higher).
-    /// World setting <c>terraindiffusionRiverControlStrength</c>, in hundredths (the mod DB refuses
-    /// the decimal slider type), up to <see cref="MaxRiverControlStrength"/>.
+    /// How strongly the river-aware base follows the rivers (its <c>control_scale</c>, which scales the
+    /// pooled rivers and the level anchor's pull): 0 is the released base, 1 the strength it was trained at.
+    /// (The adapter model this setting was made for, removed 2026-12-22, carved 77 m below the levels and
+    /// lifted the land between rivers 93 m at 2; mod, 2026-12-09.) World setting
+    /// <c>terraindiffusionRiverControlStrength</c>, in hundredths (the mod DB refuses the decimal slider
+    /// type), up to <see cref="MaxRiverControlStrength"/>.
     /// </summary>
     public float RiverControlStrength { get; private init; } = 1f;
 
-    /// <summary>The strongest <see cref="RiverControlStrength"/> accepted, past which the adapter only ruins terrain.</summary>
+    /// <summary>The strongest <see cref="RiverControlStrength"/> accepted, far past where the terrain is ruined.</summary>
     public const float MaxRiverControlStrength = 8f;
 
     /// <summary>

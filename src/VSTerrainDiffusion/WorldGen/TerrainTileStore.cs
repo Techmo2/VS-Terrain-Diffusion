@@ -440,15 +440,11 @@ public sealed partial class TerrainTileStore : IDisposable
         }
     }
 
-    /// <summary>Writes out everything queued, then closes the file.</summary>
+    /// <summary>Writes out everything queued, however long that takes, then closes the file.</summary>
     public void Dispose()
     {
         if (!_queue.IsAddingCompleted) _queue.CompleteAdding();
-        if (!_writer.Join(TimeSpan.FromSeconds(60)))
-        {
-            _logger.Warning("[{0}] The tile database was closed with {1} tiles still unwritten; they will be generated again.",
-                DiffusionPaths.ModId, _pending.Count);
-        }
+        _writer.Join();
 
         lock (_gate)
         {

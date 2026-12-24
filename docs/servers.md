@@ -1,101 +1,112 @@
 # Servers
 
-Paths below are relative to the data folder. That is `~/.config/VintagestoryData` on Linux,
-`%AppData%\VintagestoryData` on Windows, or the server's `--dataPath`.
+Paths are relative to the data folder: `~/.config/VintagestoryData` (Linux), `%AppData%\VintagestoryData`
+(Windows), or the server's `--dataPath`.
 
 ## Tile database
 
-Every finished terrain tile is written to `TerrainDiffusionTiles/<world id>.db`. A tile missing from
-memory is read from there before the model is run. That covers chunks, other mods' height queries,
-the translocator search and the debug map. Stored tiles are identical to freshly generated ones.
+Finished terrain tiles are written to `TerrainDiffusionTiles/<world id>.db`. A tile missing from memory is
+read from the database before the model runs, for chunks, other mods' height queries, translocator
+searches and the debug map. Stored tiles are identical to regenerated ones.
 
-|                 | 256-block tile (GPU) |
-| --------------- | -------------------- |
-| On disk         | ~510 KB              |
-| Read            | 5–10 ms              |
-| Generate        | 150 ms – 3 s         |
+| 256-block tile (GPU) | |
+| -------------------- | - |
+| On disk              | ~510 KB |
+| Read                 | 5–10 ms |
+| Generate             | 150 ms – 3 s |
 
-The database is emptied on load when any of these change, and the log names which one:
+The database is emptied on load, with the cause logged, when any of these change:
 
-- this mod's terrain version, or the models
-- the seed, this mod's world settings, or vanilla's climate, landcover and ocean scale settings
-- `WorldGen` in the mod config
-- Rivers' version or config
-- the ocean map near the world centre
+- this mod's terrain version or the models;
+- the seed, this mod's world settings, or vanilla's climate, landcover and ocean scale settings;
+- `WorldGen` in the mod config;
+- the river input sources or their `Identity`, including Rivers' version and config;
+- the ocean map near the world centre.
 
-Device, precision, GPU limit and other speed-only settings keep the tiles. A world keeps the tile
-size its database holds. If you change a mod that reshapes the ocean map far from the centre, run
-`/tdiff tiles clear`. Deleting a world doesn't delete its database.
+Device, precision, GPU limit and other performance-only settings keep the tiles. A world keeps the tile
+size its database was created with. After changing a mod that reshapes the ocean map away from the
+centre, run `/tdiff tiles clear`. Deleting a world does not delete its database.
+
+## Slow machines
+
+World generation has no time limits: each step waits for what it needs, however long that takes. A
+world that cannot make progress freezes; it never crashes on a timeout or generates different terrain
+because a step was slow.
+
+- The game's blocking area load (spawn area, a joining player's surroundings, priority loads from other
+  mods) gives up when no chunk column advances for a while: the spawn area is left half built, and any
+  other load stops the server. With extra worldgen threads (`MaxWorldgenThreads` above 1), a few tiles in
+  a row are enough. It waits instead.
+- The inference worker has no start deadline, and OpenVINO no compile or run deadline. A failed worker is
+  restarted once on the same device; a second failure stops the game ([Devices](performance.md#devices)).
+- Watersheds' database statements wait for their locks ([Other mods](other-mods.md#patches-watersheds-706)).
+- Shutdown waits for the chunk thread, pregeneration and the tile database writer to finish.
 
 ## Pregenerating
 
-A server without a fast GPU can serve terrain generated on another machine.
-`/tdiff pregen <radius> [x z]` stores every tile needed for chunks within `radius` blocks. It reports
-progress every 10 s and resumes after a restart.
+A server without a fast GPU can serve terrain generated elsewhere. `/tdiff pregen` stores every tile the
+chunks in an area need, reports progress every 10 s, and resumes after a restart.
 
-| Shape     | Command                                        | Covers |
-| --------- | ---------------------------------------------- | ------ |
-| Circle    | `pregen <radius>` or `pregen circle <radius>`  | Within `radius` blocks |
-| Square    | `pregen square <radius>`                       | Within `radius` blocks along each axis |
-| Rectangle | `pregen rect <north/south> <east/west>`        | Within each radius along its axis |
+| Shape     | Command                                       | Area |
+| --------- | --------------------------------------------- | ---- |
+| Circle    | `pregen <radius>`, `pregen circle <radius>`   | Within `radius` blocks |
+| Square    | `pregen square <radius>`                      | Within `radius` blocks on each axis |
+| Rectangle | `pregen rect <north/south> <east/west>`       | Within each radius on its axis |
 
-All take an optional `x z` centre after the radii. Each radius is at most 100,000 blocks. The tiles
-reach 800 to 1,300 blocks past the edge, or about 1,800 with lakes at water reach 3. A
-stopped job leaves a smaller copy of the shape.
+All accept an `x z` centre after the radii. Radii are capped at 100,000 blocks. Stored tiles extend
+800–1,300 blocks past the edge (~1,800 with lakes at water reach 3). A stopped job leaves a smaller copy
+of the shape.
 
-Both machines must have the same mod version, the same worldgen mods and configs (copying the
-server's `Mods` and `ModConfig` is simplest), and the same `WorldGen` section. Device, precision and
-tile size may differ.
+Both machines need the same mod version, worldgen mods and configs (copy the server's `Mods` and
+`ModConfig`), and the same `WorldGen` section. Device, precision and tile size may differ.
 
 ### New world
 
 1. On the GPU machine, create the world in single player with the server's settings.
-2. Run `/tdiff pregen <radius>` and wait for `Pregen finished`. Note the counts from `/tdiff tiles`.
+2. Run `/tdiff pregen <radius>`, wait for `Pregen finished`, and record the `/tdiff tiles` counts.
 3. Quit the world.
-4. Get the world ID with `/info ident`. Copy `Saves/<world>.vcdbs` and
-   `TerrainDiffusionTiles/<world id>.db` to the same folders on the server. Point
-   `WorldConfig.SaveFileLocation` in `serverconfig.json` at the save.
-5. Continue with [On the server](#on-the-server).
+4. Get the world id with `/info ident`. Copy `Saves/<world>.vcdbs` and `TerrainDiffusionTiles/<world id>.db`
+   to the same folders on the server, and point `WorldConfig.SaveFileLocation` in `serverconfig.json` at
+   the save.
+5. Continue with [Server configuration](#server-configuration).
 
 ### Existing world
 
-Players can keep playing during steps 1–4.
+Players can stay online during steps 1–4.
 
-1. On the server, run `/info ident`, then `/genbackup`. The backup is written to `Backups/`.
+1. On the server, run `/info ident`, then `/genbackup` (written to `Backups/`).
 2. Copy the backup into `Saves/` on the GPU machine and open it.
-3. If needed, run `/worldconfig terraindiffusionTileDatabase true`. If the world names a device, also
-   run `/worldconfig terraindiffusionInferenceDevice auto`. Reopen the world after either.
-4. Run `/tdiff pregen <radius> [x z]`, wait for `Pregen finished`, note the `/tdiff tiles` counts,
-   and quit.
-5. On the server, run `/worldconfig terraindiffusionTileDatabase true` if it's off, then stop the
-   server.
+3. If needed, run `/worldconfig terraindiffusionTileDatabase true`; if the world names a device, also
+   `/worldconfig terraindiffusionInferenceDevice auto`. Reopen the world after either.
+4. Run `/tdiff pregen <radius> [x z]`, wait for `Pregen finished`, record the `/tdiff tiles` counts and quit.
+5. On the server, enable `terraindiffusionTileDatabase` if it is off, then stop the server.
 6. Copy `TerrainDiffusionTiles/<world id>.db` over the server's copy and start the server.
 
-### On the server
+If the game did not close cleanly, open and quit the world once to merge the `.db-wal` file before
+copying.
 
-1. In `ModConfig/vsterraindiffusion.json`, set `TerrainSamplerHeight` to `"stored"`, and
+### Server configuration
+
+1. In `ModConfig/vsterraindiffusion.json`, set `TerrainSamplerHeight` to `"stored"` and
    `WorldGen.TranslocatorStoredTerrainOnly` and `WorldGen.ChunksStoredTerrainOnly` to `true`.
-2. Check that `/tdiff tiles`, or the `Tile database:` line in `Logs/server-main.log`, shows the counts
-   you noted. `Emptied the tile database ... generated under different <inputs>` means those inputs
-   differ between the machines.
+2. Confirm that `/tdiff tiles`, or the `Tile database:` line in `Logs/server-main.log`, shows the recorded
+   counts. `Emptied the tile database ... generated under different <inputs>` names inputs that differ
+   between the machines.
 
-Inside the pregenerated area, chunks never run the model. Translocator searches never do, anywhere.
+Inside the pregenerated area chunks never run the model; translocator searches never do anywhere.
 
-If the game didn't close cleanly, open and quit the world once so the `.db-wal` file is folded in
-before copying.
+### Beyond the stored area
 
-### Past the edge
-
-With `ChunksStoredTerrainOnly`, chunks past the stored area are held, ungenerated. Players see the
-edge of the world there.
+With `ChunksStoredTerrainOnly`, chunks beyond the stored area are held ungenerated; players see the edge
+of the world.
 
 | Case | Result |
 | ---- | ------ |
-| A new chunk whose terrain isn't stored | Held, then asked for again every 5 s while in view |
-| A chunk saved earlier | Loads as usual |
-| A blocking load (spawn area at startup, a mod's `LoadChunkColumnPriority`) | Generates, because the game stops if it waits |
-| A later `/tdiff pregen` | Held chunks generate once their terrain is stored, no restart needed |
+| New chunk without stored terrain | Held; retried every 5 s while in view |
+| Previously saved chunk | Loads normally |
+| Blocking load (spawn area at startup, a mod's `LoadChunkColumnPriority`) | Generates; the game stops if it waits |
+| Later `/tdiff pregen` | Held chunks generate once their terrain is stored, without a restart |
 
-Chunks finish up to the pregen radius. Past it, the stored terrain covers what chunks and their
-water read. `/tdiff status` shows holds under `Stored terrain only`, and how many tiles were generated
-anyway. Each of those is logged at most once a minute with its position.
+Chunks complete up to the pregen radius; beyond it, the stored margin covers what chunks and their water
+read. `/tdiff status` lists holds under `Stored terrain only` and counts tiles generated anyway; each is
+logged at most once a minute with its position.

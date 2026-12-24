@@ -21,10 +21,10 @@ namespace VSTerrainDiffusion.Pipeline;
 /// </remarks>
 public sealed partial class WorldPipeline
 {
-    /// <summary>The base model with the river control adapter; null when river control is off.</summary>
+    /// <summary>The river-aware base, steered; null when river control is off.</summary>
     private readonly IModelRunner _controlledModel;
 
-    /// <summary>How strongly the world's adapter steers.</summary>
+    /// <summary>How strongly the world's river model follows the rivers (its <c>control_scale</c>).</summary>
     private readonly float _riverStrength;
 
     /// <summary>Whether the latent steps are steered along rivers (the world's base model reads them).</summary>
@@ -43,16 +43,16 @@ public sealed partial class WorldPipeline
     /// pixels from its first, from the world's river input sources.
     /// </summary>
     /// <param name="windowIndices">The windows (channel, I, J).</param>
+    /// <param name="scratch">Where the images come from; the caller's model step.</param>
     /// <returns>[batch, <see cref="ControlImage.Channels"/>, size, size] and [batch].</returns>
-    private (float[] Control, float[] Scale) RiverControlBatch(IReadOnlyList<int[]> windowIndices)
+    private (float[] Control, float[] Scale) RiverControlBatch(IReadOnlyList<int[]> windowIndices, Scratch scratch)
     {
         int size = LatentTileSize * _latentCompression;
         int batch = windowIndices.Count, image = ControlImage.Channels * size * size;
-        var control = new float[batch * image];
-        var scale = new float[batch];
-        var streams = new byte[size * size];
-        var levels = new float[size * size];
-        var cover = new byte[size * size];
+        float[] control = scratch.Floats(batch * image);
+        float[] scale = scratch.Floats(batch);
+        float[] levels = scratch.Floats(size * size);
+        byte[] streams = scratch.Bytes(size * size), cover = scratch.Bytes(size * size);
 
         for (int b = 0; b < batch; b++)
         {

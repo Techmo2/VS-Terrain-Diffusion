@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using VSTerrainDiffusion.Core;
 using static VSTerrainDiffusion.WorldGen.UndecimatedLaplacianPyramid;
@@ -177,11 +176,12 @@ public sealed class DetailAmplification
     /// </param>
     /// <param name="height">Rows of <paramref name="elevation"/>.</param>
     /// <param name="width">Columns of <paramref name="elevation"/>.</param>
+    /// <param name="scratch">Where the result comes from; null for an ordinary array.</param>
     /// <returns>
     /// The change in elevation, metres, of the window itself, (height - 2 margin) x (width - 2 margin),
     /// row-major; null where nothing in it is amplified.
     /// </returns>
-    public float[] Lift(float[] elevation, int height, int width)
+    public float[] Lift(float[] elevation, int height, int width, Scratch scratch = null)
     {
         int margin = MarginPixels;
         if (height <= 2 * margin || width <= 2 * margin) throw new ArgumentException("The window has no room inside its margin.");
@@ -189,26 +189,28 @@ public sealed class DetailAmplification
         if (!AnyLand(elevation, width, margin, innerHeight, innerWidth)) return null;
 
         int levels = _levels, area = height * width;
-        using var rasters = new RasterRental(area);
-        float[] scratch = rasters.Next();
+
+        // Its rasters, all one size, are borrowed for the call
+        using var rasters = new Scratch();
+        float[] blurBuffer = rasters.Floats(area);
 
         // The ground in the model's units
-        float[] ground = rasters.Next();
+        float[] ground = rasters.Floats(area);
         for (int i = 0; i < area; i++) ground[i] = DiffusionWorldSettings.ModelUnits(elevation[i]);
 
         // The pyramid: trend 0 is the ground itself, band j is trend j-1 less trend j
         var trends = new float[levels + 1][];
         trends[0] = ground;
-        for (int level = 1; level <= levels; level++) trends[level] = rasters.Next();
-        BuildTrends(trends, scratch, height, width);
+        for (int level = 1; level <= levels; level++) trends[level] = rasters.Floats(area);
+        BuildTrends(trends, blurBuffer, height, width);
 
         // Each band's slope gate, and the energy of its detail, square blocks
         var gates = new float[levels][];
         var energy = new float[levels][];
         for (int band = 0; band < levels; band++)
         {
-            gates[band] = rasters.Next();
-            energy[band] = rasters.Next();
+            gates[band] = rasters.Floats(area);
+            energy[band] = rasters.Floats(area);
             MeasureBand(trends[band], trends[band + 1], gates[band], energy[band], height, width, _gateWidthBlocks[band]);
         }
 
@@ -216,8 +218,8 @@ public sealed class DetailAmplification
         var own = new float[levels][];
         for (int band = 0; band < levels; band++)
         {
-            own[band] = rasters.Next();
-            Smooth(energy[band], own[band], scratch, height, width, Spacing(band + 1));
+            own[band] = rasters.Floats(area);
+            Smooth(energy[band], own[band], blurBuffer, height, width, Spacing(band + 1));
         }
 
         // The energy of each band and every finer one, averaged over the band's neighbourhood: carried up from
@@ -227,15 +229,14 @@ public sealed class DetailAmplification
         for (int band = 1; band < levels; band++)
         {
             float[] carried = finer[band], ownEnergy = own[band];
-            Smooth(finer[band - 1], carried, scratch, height, width, Spacing(band + 1));
+            Smooth(finer[band - 1], carried, blurBuffer, height, width, Spacing(band + 1));
             for (int i = 0; i < area; i++) carried[i] += ownEnergy[i];
         }
 
         // The gains and the lift, model units, from the coarsest band down, adding the energy of the bands
         // coarser than each
-        var lift = new float[innerHeight * innerWidth];
-        float[] coarser = rasters.Next();
-        Array.Clear(coarser, 0, lift.Length);
+        float[] lift = (scratch ?? Scratch.Unpooled).Floats(innerHeight * innerWidth);
+        float[] coarser = rasters.Floats(area);
         for (int band = levels - 1; band >= 0; band--)
         {
             float[] above = trends[band], trend = trends[band + 1], gate = gates[band];
@@ -338,38 +339,6 @@ public sealed class DetailAmplification
         {
             raster[r * width] = 0f;
             raster[r * width + width - 1] = 0f;
-        }
-    }
-
-    /// <summary>
-    /// Rasters rented from the shared pool for one <see cref="Lift"/>, all returned together. They are large
-    /// enough for the runtime's large object heap, which a fresh allocation per tile would churn. A rented
-    /// array may be longer than asked for and is not cleared: every use writes it before reading it.
-    /// </summary>
-    private sealed class RasterRental : IDisposable
-    {
-        /// <summary>Pixels per raster.</summary>
-        private readonly int _length;
-
-        /// <summary>Everything rented so far.</summary>
-        private readonly List<float[]> _rented = new();
-
-        /// <summary>A rental of rasters of <paramref name="length"/> pixels.</summary>
-        public RasterRental(int length) => _length = length;
-
-        /// <summary>Another raster.</summary>
-        public float[] Next()
-        {
-            float[] raster = ArrayPool<float>.Shared.Rent(_length);
-            _rented.Add(raster);
-            return raster;
-        }
-
-        /// <summary>Returns every raster to the pool.</summary>
-        public void Dispose()
-        {
-            foreach (float[] raster in _rented) ArrayPool<float>.Shared.Return(raster);
-            _rented.Clear();
         }
     }
 }

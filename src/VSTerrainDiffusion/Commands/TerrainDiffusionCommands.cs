@@ -71,13 +71,12 @@ public sealed class TerrainDiffusionCommands
                 .HandleWith(_readouts.OnSeason)
             .EndSubCommand()
             .BeginSubCommand("climate")
-                .WithDescription("Show the climate other mods see at a position (yours by default): monthly " +
-                                 "temperature and rain, diurnal range and Köppen class")
+                .WithDescription("Show the climate other mods see at a position: monthly temperature and rain, diurnal range, Köppen class")
                 .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
                 .HandleWith(_readouts.OnClimate)
             .EndSubCommand()
             .BeginSubCommand("rivers")
-                .WithDescription("Report the Rivers network around a position, for working out why rivers come up short")
+                .WithDescription("Show the Rivers network around a position (diagnostics)")
                 .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
                 .HandleWith(OnRivers)
             .EndSubCommand()
@@ -87,29 +86,26 @@ public sealed class TerrainDiffusionCommands
                 .HandleWith(OnTiles)
             .EndSubCommand()
             .BeginSubCommand("pregen")
-                .WithDescription("Pregenerate terrain into the tile database: '[circle|square] <radius> [x z]' or " +
-                                 "'rect <north/south> <east/west> [x z]' starts (around spawn by default), 'stop' " +
-                                 "stops, no argument shows progress")
+                .WithDescription("Pregenerate into the tile database: [circle|square] <radius> [x z], " +
+                                 "rect <north/south> <east/west> [x z], or stop. No argument: progress")
                 .WithArgs(parsers.OptionalWord("shape|radius|stop"), parsers.OptionalWord("radius|x"),
                           parsers.OptionalWord("x|z|radius"), parsers.OptionalWord("z|x"), parsers.OptionalWord("z"))
                 .HandleWith(OnPregen)
             .EndSubCommand()
             .BeginSubCommand("render")
-                .WithDescription("Render the world as built, top down: '<size> [x z] [name]' (or '<size> <name> [x z]') " +
-                                 "generates the square of <size> blocks (around spawn by default) and writes a PNG " +
-                                 "pyramid to TerrainDiffusionRenders/<name>; 'stop' stops; no argument shows progress")
+                .WithDescription("Top-down PNG render to TerrainDiffusionRenders/<name>: <size> [x z] [name], or stop. " +
+                                 "No argument: progress")
                 .WithArgs(parsers.OptionalWord("size|stop"), parsers.OptionalWord("x|name"), parsers.OptionalWord("z|x"),
                           parsers.OptionalWord("name|z"))
                 .HandleWith(OnRender)
             .EndSubCommand()
             .BeginSubCommand("coast")
-                .WithDescription("Find the coarse model's nearest sea to a position (spawn by default) and a land " +
-                                 "block on its shore, for testing rivers that reach the sea")
+                .WithDescription("Show the nearest coarse-model sea to a position and a shore block (diagnostics)")
                 .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
                 .HandleWith(OnCoast)
             .EndSubCommand()
             .BeginSubCommand("column")
-                .WithDescription("Read back the generated block column at a position, for diagnosing world generation")
+                .WithDescription("Show the generated block column at a position (diagnostics)")
                 .WithArgs(parsers.Int("x"), parsers.Int("z"))
                 .HandleWith(_readouts.OnColumn)
             .EndSubCommand();
@@ -164,6 +160,7 @@ public sealed class TerrainDiffusionCommands
             $"River inputs: {RiverInputsLine(inference)}",
             $"Runtime: {OnnxRuntimeBootstrap.ActiveRuntimeDescription}",
             $"Provider: {OnnxModel.ActiveProvider}",
+            $"Worker restarts: {PipelineModels.DescribeRestarts() ?? "none"}",
             $"Model resolution: {WorldPipelineModelConfig.Instance.NativeResolution:0.##} m per pixel",
             $"CPU threads: {(inference.CpuThreads > 0 ? inference.CpuThreadsOr(0) : "auto")}",
             $"Models resident: {(inference.OffloadModels ? "no, one at a time (terraindiffusionOffloadModels)" : "yes")}",
@@ -180,12 +177,14 @@ public sealed class TerrainDiffusionCommands
             $"Debug map: {(debugMap?.IsRunning == true ? debugMap.Url : "off")}",
             $"Tiles generated: {provider.TilesGenerated}",
             $"Water: {(water == null ? "off" : water.Describe())}",
+            $"Open sea: {provider.OpenSea.Describe()}",
             $"Tile database: {DescribeTileStore(provider.Store)}",
             $"Pregeneration: {(pregen == null ? "none" : pregen.Describe())}",
             $"Tile size: {provider.TileSize}x{provider.TileSize} blocks",
             $"Average tile time: {provider.AverageTileMillis} ms",
             $"Model inference: {provider.ModelTimingSummary}",
             $"Inference share of tile time: {provider.InferenceSharePercent}%",
+            $"Scratch arrays: {ScratchArrays.Describe()}",
             "",
             $"Horizontal scale: {settings.MetersPerBlock:0.##} m per block (scale {settings.Scale})",
             $"Vertical scale: {settings.DescribeHeight()}",
@@ -195,6 +194,10 @@ public sealed class TerrainDiffusionCommands
             $"Linear up to: {settings.LinearRangeMeters:0} m of elevation",
             $"Climate: {settings.ClimateMode.ToString().ToLowerInvariant()}"
         };
+
+        // A mod that fills the terrain itself reports beside the water and sea it took over.
+        if (TerrainTakeovers.For(_api) is { } takeover)
+            lines.InsertRange(lines.FindIndex(line => line.StartsWith("Tile database:")), takeover.Describe());
 
         if (!settings.Climate.IsNeutral) lines.Add($"Global climate: {settings.Climate}");
         lines.Add($"Latitude bands: {settings.Latitude.Status}");

@@ -161,7 +161,14 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
             DiffusionPaths.ModId, _tiles.Capacity, _tileSize, DiffusionConfig.Instance.TerrainTileCacheMegabytes);
         logger.Notification("[{0}] Pipeline tensor cache: {1} MB total; latent batch size: {2}",
             DiffusionPaths.ModId, DiffusionConfig.Instance.TileCacheMegabytes, _pipeline.LatentBatchSize);
+        OpenSea = new OpenSea(this);
     }
+
+    /// <summary>
+    /// Which columns below 0 m hold the open sea's salt water, and which are land-locked hollows or rivers
+    /// holding fresh water.
+    /// </summary>
+    public OpenSea OpenSea { get; }
 
     /// <summary>The world's settings.</summary>
     public DiffusionWorldSettings Settings => _settings;

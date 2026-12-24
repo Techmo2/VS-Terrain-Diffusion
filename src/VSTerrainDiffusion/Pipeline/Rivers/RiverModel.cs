@@ -41,7 +41,7 @@ public sealed class RiverModel : IDisposable
     private readonly ConcurrentDictionary<long, float[]> _zeroStrengths = new();
 
     /// <summary>Wraps a loaded river model graph.</summary>
-    /// <param name="graph">The graph (<c>base_model.rivers.fp16.onnx</c>); owned from now on.</param>
+    /// <param name="graph">The graph (<c>base_model.riveraware.fp16.onnx</c>); owned from now on.</param>
     /// <param name="controlPixelsPerLatent">Native pixels per latent pixel (the latent compression, 8).</param>
     public RiverModel(OnnxModel graph, int controlPixelsPerLatent)
     {

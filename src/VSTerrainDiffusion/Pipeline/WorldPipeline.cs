@@ -281,7 +281,7 @@ public sealed partial class WorldPipeline
         _baseModel = models.Base;
         _decoderModel = models.Decoder;
         _riverStrength = InferenceSettings.Current.RiverControlStrength;
-        // Only loaded when the world's base model carves rivers (BaseModelSpec.RiversFp16).
+        // Only loaded when the world's base model carves rivers (BaseModelSpec.RiverAwareFp16).
         _controlledModel = models.Controlled;
 
         _syntheticMapFactory = new SyntheticMapFactory(seed, _landmask, _landmaskStrength, _climate, _latitude,

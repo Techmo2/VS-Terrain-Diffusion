@@ -141,8 +141,8 @@ public sealed class TerrainMap
         _world.OnMainThread(ReadAsync(area, priority, cancellation), onResult, onFailure, $"The terrain over {area}");
 
     /// <summary>
-    /// A column's top solid block estimated from the coarse map: blurred across a coarse cell (512 blocks at
-    /// the default scale), so hills and valleys are missing, but it never generates terrain. Brought down
+    /// A column's top solid block estimated from the coarse map: blurred across a coarse cell (768 blocks at
+    /// 10 m/block), so hills and valleys are missing, but it never generates terrain. Brought down
     /// into Rivers' channels like <see cref="TerrainColumn.SurfaceY"/>.
     /// </summary>
     /// <param name="blockX">The column's X.</param>

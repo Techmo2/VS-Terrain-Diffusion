@@ -64,7 +64,7 @@
       <HintPath>$(VintagestoryDir)/Lib/Microsoft.Data.Sqlite.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <!-- Only used to hand the model's heights to another mod's terrain generator; see WatershedsCompat. -->
+    <!-- Patches into vanilla and other mods' world generation (RiversCompat, DryShallowsCompat, ...). -->
     <Reference Include="0Harmony">
       <HintPath>$(VintagestoryDir)/Lib/0Harmony.dll</HintPath>
       <Private>false</Private>
@@ -105,6 +105,14 @@
   <!-- The debug map page is served straight out of the assembly, so it cannot go missing. -->
   <ItemGroup>
     <EmbeddedResource Include="Debug/map.html" LogicalName="VSTerrainDiffusion.Debug.map.html" />
+  </ItemGroup>
+
+  <!--
+    VSTDWatershedsCompat, the companion that lets Algernon's Watersheds generate on this mod's terrain, is built
+    from this repository against this assembly's internals (ITerrainTakeover, the provider, the routing surface).
+  -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="VSTDWatershedsCompat" />
   </ItemGroup>
 
   <ItemGroup>

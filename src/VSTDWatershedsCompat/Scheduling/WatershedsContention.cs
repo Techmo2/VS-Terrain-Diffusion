@@ -7,48 +7,42 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using HarmonyLib;
 using Vintagestory.API.Common;
-using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Scheduling;
 
 /// <summary>
-/// Keeps Algernon's Watersheds from stalling world generation on its own locks.
-///
-/// <para>Found by profiling a world whose chunk generation stopped for minutes at a time with the CPU and
-/// the GPU both idle (2026-12-19). Two things held it up, one inside the other:</para>
+/// Keeps Algernon's Watersheds from stalling world generation on its own locks:
 ///
 /// <list type="number">
-/// <item><b>Its databases.</b> Watersheds keeps its chunks in SQLite, one connection per thread, opened in
-/// shared-cache mode (<c>Cache=Shared</c>). There SQLite locks whole tables between the connections, and
-/// a conflict fails at once with <c>SQLITE_LOCKED</c> instead of waiting in SQLite's busy handler; the
-/// game's Microsoft.Data.Sqlite (10.0.9) answers that by sleeping 150 ms and trying again, for up to the
-/// command timeout of 30 s, and Watersheds then tries the whole call three times. With a dozen threads
-/// reading and writing the chunk table, its threads spent 80-90 % of their time asleep. The databases
-/// are already in WAL mode, which lets readers run beside a writer, but only between connections with
-/// caches of their own - so here they are opened with <c>Cache=Private</c>. Writers still take turns,
-/// in SQLite's busy handler (Watersheds sets its timeout to 5 s), which retries within milliseconds.
-/// Nothing Watersheds reads changes: a private connection sees every committed write, as a shared one
-/// did (Watersheds does not read uncommitted data).</item>
-/// <item><b>Its map layer locks.</b> Watersheds builds a region's maps under <c>lock (generator)</c>:
-/// the chunk thread in its map region pass, and any thread in its region map cache and its column
-/// sampler, which Algernon's Terrain Sampler - and through it Fast Map - calls for pages far from any
-/// player. The lock is there
-/// because vanilla's layers keep their input maps in fields. This mod's climate, forest and ocean
-/// layers are among those generators, and they read the model's tiles: a Fast Map page could hold the
-/// forest lock while a tile was made for it (and that tile waited on the databases above), and the
-/// chunk thread waited behind it for the same lock. This mod's layers read nothing but the tiles and
-/// are safe on any number of threads (<see cref="DiffusionMapLayer"/>), so they are not locked; every
-/// other layer still is.</item>
+/// <item><b>Databases.</b> Watersheds keeps its chunks in SQLite, one connection per thread, in shared-cache mode
+/// (<c>Cache=Shared</c>). SQLite then locks whole tables between connections, and a conflict fails at once with
+/// <c>SQLITE_LOCKED</c> instead of waiting in the busy handler. Microsoft.Data.Sqlite (10.0.9) retries after 150 ms
+/// sleeps up to the 30 s command timeout, and Watersheds retries the call three times, so its workers spent most of
+/// their time asleep. The databases are in WAL mode, which lets readers run beside a writer only between private
+/// caches, so they are opened with <c>Cache=Private</c>. Writers wait in SQLite's busy handler (Watersheds sets 5 s),
+/// which retries within milliseconds. Reads are unchanged: a private connection sees every committed write, and
+/// Watersheds does not read uncommitted data.
+/// <para>They are also opened with <c>Default Timeout=0</c>, so a statement waits for its lock indefinitely. With the
+/// 30 s default, a longer-held lock failed the statement; three failures failed the work item, three failed items gave
+/// up the chunk (<see cref="WatershedsGiveUpGuard"/>), so the outcome depended on machine load. Waiting cannot
+/// deadlock: Watersheds writes only in <c>BeginTransaction()</c>, which Microsoft.Data.Sqlite opens with
+/// <c>BEGIN IMMEDIATE</c>, so no connection holds a read snapshot while waiting to write.</para></item>
+/// <item><b>Map layer locks.</b> Watersheds builds a region's maps under <c>lock (generator)</c>: on the chunk thread in
+/// its map region pass, and on any thread in its region map cache and column sampler, which Terrain Sampler (and
+/// through it Fast Map) calls for distant pages. The lock exists because vanilla layers keep their input maps in
+/// fields. This mod's climate, forest and ocean layers read model tiles, so a Fast Map page could hold a layer lock
+/// for a full tile generation while the chunk thread waited on it. These layers are thread safe
+/// (<see cref="DiffusionMapLayer"/>) and are no longer locked; all other layers still are.</item>
 /// </list>
 ///
-/// <para>Installed in <c>StartPre</c>, before Watersheds opens its first database in its
-/// <c>StartServerSide</c>. Each patch looks for what it changes, and says so if Watersheds no longer has
-/// it - nothing else depends on these, so the world goes on either way.</para>
+/// <para>Installed in <c>StartPre</c>, before Watersheds opens its first database in <c>StartServerSide</c>. Each patch
+/// checks for its target and logs if it is missing; nothing depends on these, so the world proceeds either way.</para>
 /// </summary>
 public static class WatershedsContention
 {
     /// <summary>Owns the patches, so <see cref="Uninstall"/> removes only these.</summary>
-    private const string HarmonyId = DiffusionPaths.ModId + ".watersheds-contention";
+    private const string HarmonyId = WatershedsCompatModSystem.ModId + ".watersheds-contention";
 
     /// <summary>Watersheds' SQLite stores, by full name: chunks, stream maps and stream influence.</summary>
     private static readonly string[] DatabaseTypeNames =
@@ -73,6 +67,12 @@ public static class WatershedsContention
     /// <summary>The cache mode in a connection string, matched in any case.</summary>
     private static readonly Regex SharedCache = new("Cache\\s*=\\s*Shared", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    /// <summary>
+    /// What replaces <see cref="SharedCache"/>: a cache of the connection's own, and no command timeout
+    /// (0 makes Microsoft.Data.Sqlite retry a locked statement until it runs).
+    /// </summary>
+    private const string PrivateCacheNoTimeout = "Cache=Private;Default Timeout=0";
+
     /// <summary><c>Monitor.Enter(object, ref bool)</c>, which C# compiles every <c>lock</c> statement to.</summary>
     private static readonly MethodInfo MonitorEnter =
         AccessTools.Method(typeof(Monitor), nameof(Monitor.Enter), new[] { typeof(object), typeof(bool).MakeByRefType() });
@@ -91,7 +91,7 @@ public static class WatershedsContention
     public static void Install(ICoreAPI api)
     {
         Uninstall();
-        if (!api.ModLoader.IsModEnabled(WatershedsCompat.WatershedsModId)) return;
+        if (!api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId)) return;
 
         _harmony = new Harmony(HarmonyId);
         ILogger logger = api.Logger;
@@ -99,14 +99,13 @@ public static class WatershedsContention
         int connections = PatchEach(DatabaseTypeNames.SelectMany(MethodsOf), nameof(OpenPrivateCaches), logger);
         if (connections > 0)
         {
-            logger.Notification("[{0}] Watersheds' databases open with caches of their own ({1} connection " +
-                                "strings), so its threads stop waiting on each other's table locks.",
-                                DiffusionPaths.ModId, connections);
+            logger.Notification("[{0}] Watersheds' databases open with caches of their own and wait for locks " +
+                                "without a time limit ({1} connection strings).", WatershedsCompatModSystem.ModId, connections);
         }
         else
         {
-            logger.Notification("[{0}] Watersheds' databases no longer open in shared-cache mode; left as they are.",
-                                DiffusionPaths.ModId);
+            logger.Warning("[{0}] Watersheds' databases no longer open in shared-cache mode; left as they are. " +
+                           "A lock held longer than 30 s will fail its statement.", WatershedsCompatModSystem.ModId);
         }
 
         int locks = PatchEach(LayerLockSites(), nameof(SkipLocksOnThreadSafeLayers), logger);
@@ -114,12 +113,12 @@ public static class WatershedsContention
         {
             logger.Notification("[{0}] Watersheds no longer locks this mod's map layers ({1} lock statements), " +
                                 "so a thread waiting for terrain does not hold up the chunk thread.",
-                                DiffusionPaths.ModId, locks);
+                                WatershedsCompatModSystem.ModId, locks);
         }
         else
         {
             logger.Warning("[{0}] Could not find Watersheds' map layer locks. Fast Map pages may hold up chunk " +
-                           "generation while they wait for terrain.", DiffusionPaths.ModId);
+                           "generation while they wait for terrain.", WatershedsCompatModSystem.ModId);
         }
     }
 
@@ -208,7 +207,7 @@ public static class WatershedsContention
             }
             catch (Exception e)
             {
-                logger.Warning("[{0}] Could not patch Watersheds' {1}.{2}: {3}", DiffusionPaths.ModId,
+                logger.Warning("[{0}] Could not patch Watersheds' {1}.{2}: {3}", WatershedsCompatModSystem.ModId,
                                target.DeclaringType?.Name, target.Name, e.Message);
             }
         }
@@ -217,14 +216,17 @@ public static class WatershedsContention
 
     // ---------------------------------------------------------------- the transpilers
 
-    /// <summary>Rewrites every connection string constant that asks for the shared cache to ask for a private one.</summary>
+    /// <summary>
+    /// Rewrites every connection string constant that asks for the shared cache to ask for a private one with
+    /// no command timeout (<see cref="PrivateCacheNoTimeout"/>).
+    /// </summary>
     private static IEnumerable<CodeInstruction> OpenPrivateCaches(IEnumerable<CodeInstruction> instructions)
     {
         foreach (CodeInstruction instruction in instructions)
         {
             if (instruction.opcode == OpCodes.Ldstr && instruction.operand is string text && SharedCache.IsMatch(text))
             {
-                instruction.operand = SharedCache.Replace(text, "Cache=Private");
+                instruction.operand = SharedCache.Replace(text, PrivateCacheNoTimeout);
                 _rewrites++;
             }
             yield return instruction;

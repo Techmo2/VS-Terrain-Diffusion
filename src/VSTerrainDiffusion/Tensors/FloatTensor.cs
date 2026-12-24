@@ -26,6 +26,18 @@ public sealed class FloatTensor
         Strides = ComputeStrides(shape);
     }
 
+    /// <summary>A zero-filled tensor whose values are borrowed from <paramref name="scratch"/>.</summary>
+    /// <param name="shape">Length of each dimension; copied.</param>
+    /// <param name="scratch">Where the values come from; the tensor lives no longer than it.</param>
+    public FloatTensor(int[] shape, Core.Scratch scratch)
+    {
+        Shape = (int[])shape.Clone();
+        int total = 1;
+        foreach (int d in shape) total *= d;
+        Data = scratch.Floats(total);
+        Strides = ComputeStrides(shape);
+    }
+
     /// <summary>A tensor over existing data, without copying it.</summary>
     /// <param name="shape">Length of each dimension; copied.</param>
     /// <param name="data">The values, row-major; their count must match the shape.</param>

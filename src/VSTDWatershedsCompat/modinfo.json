@@ -1,0 +1,16 @@
+{
+  "type": "code",
+  "modid": "vstdwatershedscompat",
+  "name": "VS Terrain Diffusion: Watersheds Compatibility",
+  "authors": [ "Techmo" ],
+  "description": "Runs Algernon's Watersheds on VS Terrain Diffusion's terrain and makes its stream generation deterministic. Required on the server when both mods are installed.",
+  "version": "0.1.0-dev.1",
+  "side": "server",
+  "requiredOnClient": false,
+  "website": "https://github.com/Techmo2/VS-Terrain-Diffusion",
+  "dependencies": {
+    "game": "1.22.0",
+    "vsterraindiffusion": "0.12.0-dev.3",
+    "watersheds": "7.0.6"
+  }
+}

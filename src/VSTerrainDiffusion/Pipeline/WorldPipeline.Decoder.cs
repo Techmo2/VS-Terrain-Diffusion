@@ -1,4 +1,5 @@
 using System;
+using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Tensors;
 using static VSTerrainDiffusion.Pipeline.Raster;
 
@@ -49,7 +50,9 @@ public sealed partial class WorldPipeline
         int i1 = windowIndex[1] * st, j1 = windowIndex[2] * st;
         float cosT = (float)Math.Cos(t), sinT = (float)Math.Sin(t);
 
-        var latents = new float[4 * latentPlane];
+        // The model's input and the noisy sample; the result, kept by the tile store, is new.
+        using var work = new Scratch();
+        float[] latents = work.Floats(4 * latentPlane);
         for (int ch = 0; ch < 4; ch++)
         {
             for (int px = 0; px < latentPlane; px++)
@@ -59,9 +62,9 @@ public sealed partial class WorldPipeline
             }
         }
 
-        float[] noise = GaussianNoisePatch.Generate(_seed + 5819, i1, j1, s, s, 1, s, s);
-        var xT = new float[plane];
-        var modelIn = new float[5 * plane];
+        float[] noise = GaussianNoisePatch.Generate(_seed + 5819, i1, j1, s, s, 1, s, s, work);
+        float[] xT = work.Floats(plane);
+        float[] modelIn = work.Floats(5 * plane);
         for (int k = 0; k < plane; k++)
         {
             xT[k] = sinT * noise[k] * SigmaData; // the sample starts at zero

@@ -9,7 +9,7 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <para><b>Safe on any number of threads at once, without the caller's lock.</b> Vanilla's layers are
 /// locked by whoever calls them because they keep their input maps in fields; these ignore the input
 /// maps and read only the provider's tiles, and a layer that calls a vanilla one locks that itself.
-/// <see cref="WatershedsContention"/> relies on this to let Watersheds call them unlocked, so that a
+/// <c>WatershedsContention</c> (VSTDWatershedsCompat) relies on this to let Watersheds call them unlocked, so that a
 /// thread waiting for a far-away tile does not hold a lock the chunk thread needs. A new layer keeps
 /// it.</para>
 /// </summary>

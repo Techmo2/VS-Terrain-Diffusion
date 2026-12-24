@@ -8,22 +8,20 @@ namespace VSTerrainDiffusion.Pipeline;
 /// is most of the work in a tile. Each choice is a set of weights at one precision:
 /// <list type="bullet">
 /// <item><b>original</b>: the released 30 m base, at FP32 or FP16;</item>
-/// <item><b>rivers</b>: the released base with the river control adapter attached, which carves the
-/// rivers other mods draw for it (river input sources, <see cref="Api.RiverInputs"/>).
-/// It is the original base as well, run with its adapter switched off
-/// (<see cref="Rivers.RiverModel"/>), so a world set to it loads no other base model.</item>
-/// <item><b>riveraware</b>: the released base taught to read the rivers itself, with no adapter
-/// (terrain-diffusion's RIVER_AWARE_STACK.md, stage 1, run 3: the base frozen, a river convolution
-/// beside its first layer and a level anchor after it, 2026-12-15). It takes the rivers model's
-/// inputs and is run the same way; at strength 0 it is the released base. It costs the base's step
-/// plus ~0.4 %, where the adapter adds ~40 %.</item>
-/// <item><b>original, quantized</b> (for testing): the released base from terrain-diffusion's
-/// mixed-precision quantization study (2026-12-16, <c>onnx/quantization/</c>; results in its RESUME.md).
-/// Each is a Q/DQ graph of the FP32 base with the base's inputs, one per study plan: uniform INT8 with
-/// INT8 activations (W8A8), uniform FP8 (weights and activations), uniform INT8 weights only, and ModelOpt AutoQuantize's 5 m and 10 m plans
-/// (FP16/FP8/INT8/INT8-weight/FP4 layers chosen to stay within that RMS of FP32 in elevation). They
-/// draw a little different terrain from the original at every setting.</item>
+/// <item><b>riveraware</b>: the released base taught to read the rivers other mods draw for it (river input
+/// sources, <see cref="Api.RiverInputs"/>), with no adapter (terrain-diffusion's RIVER_AWARE_STACK.md,
+/// stage 1, run 3: the base frozen, a river convolution beside its first layer and a level anchor after it,
+/// 2026-12-15). Its inputs are the base's plus the river drawing and a strength; at strength 0 it is the
+/// released base, so a world set to it loads no other base model (<see cref="Rivers.RiverModel"/>). It costs
+/// the base's step plus ~0.4 %.</item>
 /// </list>
+/// <para>
+/// Development builds of 0.12.0 also offered <c>rivers-fp16</c>, the released base with the conditioning
+/// lab's river control adapter, and five graphs from the mixed-precision quantization study, for testing.
+/// No published version had them (0.11.x had only the base precision, fp32 or fp16, which maps to the two
+/// original choices). They were removed on 2026-12-22; <see cref="RetiredCodes"/> keeps their names so a
+/// test world made with one is refused with the reason (<see cref="Core.InferenceCompatibility"/>).
+/// </para>
 /// Which files each choice downloads is <see cref="ModelAssetManager"/>'s business; this names them.
 /// </summary>
 public sealed class BaseModelSpec
@@ -34,26 +32,8 @@ public sealed class BaseModelSpec
     /// <summary>The released base exported at half precision; needs a GPU provider.</summary>
     public static readonly BaseModelSpec OriginalFp16 = new("original-fp16", "fp16", carvesRivers: false);
 
-    /// <summary>The released base with the river control adapter, which only comes in FP16; needs a GPU provider.</summary>
-    public static readonly BaseModelSpec RiversFp16 = new("rivers-fp16", "fp16", carvesRivers: true);
-
     /// <summary>The river-aware base (run 3), which only comes in FP16; needs a GPU provider.</summary>
     public static readonly BaseModelSpec RiverAwareFp16 = new("riveraware-fp16", "fp16", carvesRivers: true);
-
-    /// <summary>The original base, uniform FP8 weights and activations (study RMS 98 m vs FP32).</summary>
-    public static readonly BaseModelSpec OriginalFp8 = new("original-fp8", "fp8", carvesRivers: false);
-
-    /// <summary>The original base, uniform INT8 weights and activations (study RMS 114 m vs FP32).</summary>
-    public static readonly BaseModelSpec OriginalInt8W8A8 = new("original-int8-w8a8", "int8-w8a8", carvesRivers: false);
-
-    /// <summary>The original base, uniform INT8 weights only (study RMS 33 m vs FP32).</summary>
-    public static readonly BaseModelSpec OriginalInt8W = new("original-int8w", "int8w", carvesRivers: false);
-
-    /// <summary>The original base, ModelOpt AutoQuantize's 5 m plan (9.8 bits/param; study RMS 7.3 m).</summary>
-    public static readonly BaseModelSpec OriginalModelOpt5m = new("original-modelopt-5m", "modelopt-5m", carvesRivers: false);
-
-    /// <summary>The original base, ModelOpt AutoQuantize's 10 m plan (8.0 bits/param; study RMS 12.8 m).</summary>
-    public static readonly BaseModelSpec OriginalModelOpt10m = new("original-modelopt-10m", "modelopt-10m", carvesRivers: false);
 
     /// <summary>
     /// What a new world is made with, as <c>worldconfig.json</c>'s default: the river-aware FP16 base, which
@@ -63,22 +43,30 @@ public sealed class BaseModelSpec
     public static BaseModelSpec NewWorldDefault => RiverAwareFp16;
 
     /// <summary>Every model, in the order the Customize screen lists them.</summary>
-    private static readonly BaseModelSpec[] All =
-    {
-        OriginalFp32, OriginalFp16, RiversFp16, RiverAwareFp16,
-        OriginalFp8, OriginalInt8W8A8, OriginalInt8W, OriginalModelOpt5m, OriginalModelOpt10m
-    };
+    private static readonly BaseModelSpec[] All = { OriginalFp32, OriginalFp16, RiverAwareFp16 };
 
     /// <summary>Every model's <see cref="Code"/>, for the world config's choices, in settings-screen order.</summary>
     public static readonly string[] AllCodes = Array.ConvertAll(All, model => model.Code);
 
+    /// <summary>
+    /// The codes of models development builds offered and this version does not: the river control adapter's
+    /// base and the quantization study's graphs (removed 2026-12-22). Only for the message that refuses a world
+    /// made with one.
+    /// </summary>
+    public static readonly string[] RetiredCodes =
+    {
+        "rivers-fp16", "original-fp8", "original-int8-w8a8", "original-int8w",
+        "original-modelopt-5m", "original-modelopt-10m"
+    };
+
+    /// <summary>Whether <paramref name="code"/> names a model a development build offered (<see cref="RetiredCodes"/>).</summary>
+    /// <param name="code">A setting value, already trimmed and lower-cased.</param>
+    public static bool IsRetired(string code) => Array.IndexOf(RetiredCodes, code) >= 0;
+
     /// <summary>The world config value naming this model.</summary>
     public readonly string Code;
 
-    /// <summary>
-    /// "fp32", "fp16", or a quantization study plan (<see cref="Core.InferenceCompatibility.QuantizedPrecisions"/>):
-    /// the precision its file was exported at, which decides where it can run.
-    /// </summary>
+    /// <summary>"fp32" or "fp16": the precision its file was exported at, which decides where it can run.</summary>
     public readonly string Precision;
 
     /// <summary>Whether it carves rivers: it takes the rivers' drawing (control image and strength) as inputs.</summary>

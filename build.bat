@@ -1,5 +1,7 @@
 @echo off
-rem Builds the mod and packs it into dist\vsterraindiffusion_<version>.zip
+rem Builds the mod and its Watersheds companion and packs them into
+rem     dist\vsterraindiffusion_<version>.zip
+rem     dist\vstdwatershedscompat_<version>.zip
 rem
 rem Set VINTAGE_STORY to your Vintage Story install if it is not in %APPDATA%\Vintagestory.
 rem Usage: build.bat [Configuration]   (default Release)
@@ -9,6 +11,7 @@ setlocal
 set "root=%~dp0"
 if "%root:~-1%"=="\" set "root=%root:~0,-1%"
 set "project=%root%\src\VSTerrainDiffusion"
+set "companion=%root%\src\VSTDWatershedsCompat"
 
 set "configuration=%~1"
 if "%configuration%"=="" set "configuration=Release"
@@ -36,8 +39,17 @@ if not defined version (
 
 set "archive=%dist%\vsterraindiffusion_%version%.zip"
 
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-Content -Raw -LiteralPath '%companion%\modinfo.json' | ConvertFrom-Json).version"`) do set "companionVersion=%%v"
+if not defined companionVersion (
+    echo Could not read the companion's version from "%companion%\modinfo.json".
+    goto :fail
+)
+set "companionArchive=%dist%\vstdwatershedscompat_%companionVersion%.zip"
+
 echo Building %configuration%...
 dotnet build "%project%" -c %configuration% -v minimal -nologo
+if errorlevel 1 goto :fail
+dotnet build "%companion%" -c %configuration% -v minimal -nologo
 if errorlevel 1 goto :fail
 
 echo Packing %archive%
@@ -63,14 +75,19 @@ if exist "%project%\modicon.png" (
 xcopy "%project%\assets" "%staging%\assets\" /e /i /q /y >nul
 if errorlevel 1 goto :fail
 
-rem Compress-Archive writes entry names with backslashes on Windows PowerShell, which the game
-rem cannot read assets out of, so the archive is written through the zip API with the separator
-rem the format actually specifies.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $s = [System.IO.Path]::GetFullPath('%staging%'); $z = '%archive%'; if (Test-Path -LiteralPath $z) { Remove-Item -LiteralPath $z -Force }; $a = [System.IO.Compression.ZipFile]::Open($z, 'Create'); try { foreach ($f in Get-ChildItem -LiteralPath $s -Recurse -File) { $n = $f.FullName.Substring($s.Length + 1).Replace([char]92, [char]47); [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $f.FullName, $n) } } finally { $a.Dispose() }"
+call :zip "%staging%" "%archive%"
 if errorlevel 1 goto :fail
+rmdir /s /q "%staging%"
 
-echo Done: %archive%
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $a = [System.IO.Compression.ZipFile]::OpenRead('%archive%'); try { $a.Entries | ForEach-Object { '{0,10}  {1}' -f $_.Length, $_.FullName } } finally { $a.Dispose() }"
+echo Packing %companionArchive%
+set "staging=%TEMP%\vstdwatershedscompat-build-%RANDOM%%RANDOM%"
+mkdir "%staging%"
+if errorlevel 1 goto :fail
+copy /y "%companion%\bin\%configuration%\VSTDWatershedsCompat.dll" "%staging%\" >nul
+if errorlevel 1 goto :fail
+copy /y "%companion%\modinfo.json" "%staging%\" >nul
+if errorlevel 1 goto :fail
+call :zip "%staging%" "%companionArchive%"
 if errorlevel 1 goto :fail
 
 call :cleanup
@@ -91,4 +108,15 @@ exit /b 1
 
 :cleanup
 if defined staging if exist "%staging%" rmdir /s /q "%staging%"
+exit /b 0
+
+rem Writes folder %1 into zip %2 and lists it. Compress-Archive writes entry names with backslashes on
+rem Windows PowerShell, which the game cannot read assets out of, so the archive is written through the zip
+rem API with the separator the format actually specifies.
+:zip
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $s = [System.IO.Path]::GetFullPath('%~1'); $z = '%~2'; if (Test-Path -LiteralPath $z) { Remove-Item -LiteralPath $z -Force }; $a = [System.IO.Compression.ZipFile]::Open($z, 'Create'); try { foreach ($f in Get-ChildItem -LiteralPath $s -Recurse -File) { $n = $f.FullName.Substring($s.Length + 1).Replace([char]92, [char]47); [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $f.FullName, $n) } } finally { $a.Dispose() }"
+if errorlevel 1 exit /b 1
+echo Done: %~2
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $a = [System.IO.Compression.ZipFile]::OpenRead('%~2'); try { $a.Entries | ForEach-Object { '{0,10}  {1}' -f $_.Length, $_.FullName } } finally { $a.Dispose() }"
+if errorlevel 1 exit /b 1
 exit /b 0

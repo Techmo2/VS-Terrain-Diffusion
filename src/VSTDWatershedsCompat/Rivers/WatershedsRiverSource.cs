@@ -3,53 +3,45 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using VSTerrainDiffusion.Api;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
+using VSTDWatershedsCompat.Terrain;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Rivers;
 
 /// <summary>
-/// Algernon's Watersheds as a river input source: its streams, drawn for the model so the terrain has
-/// valleys where they run, at the levels Watersheds lays their beds at.
+/// Algernon's Watersheds as a river input source: its streams, drawn for the model at the levels Watersheds lays
+/// their beds, so the terrain has valleys where they run.
 ///
-/// <para><b>How the two are kept from waiting on each other.</b> Watersheds routes by the ground's heights,
-/// and here the ground waits on Watersheds' streams. So while its streams are drawn, Watersheds routes
-/// over a surface that exists before any terrain does - the roughened coarse map,
-/// <see cref="RoutingSurface"/> - and <see cref="WatershedsCompat"/> answers every height question its
-/// network building asks from it. Only when a chunk is built are its heights the model's.</para>
+/// <para><b>No mutual wait.</b> Watersheds routes by ground height, and here the ground waits on its streams. While
+/// streams are drawn, Watersheds therefore routes over a surface that exists before any terrain, the roughened coarse
+/// map (<see cref="RoutingSurface"/>); <see cref="WatershedsCompat"/> answers every network-building height query
+/// from it. Chunk builds use the model's heights.</para>
 ///
-/// <para><b>What is drawn.</b> Each pixel whose centre column is in a stream's bed (bed alpha at least
-/// <see cref="BedThreshold"/>) is marked as river water, its width measured by the canvas. Its level is
-/// the bed Watersheds intends there: the routing surface's height less the stream's carve
-/// (<c>heightDisplacementFromStream</c>), in the model's metres. Where Rivers runs, the routing surface is
-/// first brought down into its valley, as Watersheds lays its network out against
-/// (<see cref="WatershedsCompat.NetworkGroundY"/>), so a tributary is drawn coming down to the river.
-/// The model brings its valley floor to that. A bed is narrower than the model's pixels, so the floor is
-/// flat across it; at chunk build <see cref="WatershedsCompat"/> cuts the bed into that floor and, wherever
-/// the model did not get down to it, brings the ground down to the bed with walls of bounded slope
-/// (<see cref="WatershedsBedValleys"/>, from the same bed pixels: <see cref="BedsInChunk"/>).</para>
+/// <para><b>Drawn.</b> Each pixel whose centre column lies in a stream bed (bed alpha ≥ <see cref="BedThreshold"/>)
+/// is river water; the canvas measures its width. Its level is Watersheds' intended bed: routing surface height less
+/// the stream's carve (<c>heightDisplacementFromStream</c>), in model metres. Where Rivers runs, the routing surface
+/// is first lowered into its valley, as for Watersheds' network (<see cref="WatershedsCompat.NetworkGroundY"/>), so
+/// tributaries descend to the river. The model brings its valley floor to that level, flat across the bed (narrower
+/// than a pixel); at chunk build <see cref="WatershedsCompat"/> cuts the bed into the floor and, where the model
+/// stayed higher, lowers the ground to the bed with bounded-slope walls (<see cref="WatershedsBedValleys"/>, from the
+/// same bed pixels: <see cref="BedsInChunk"/>).</para>
 ///
-/// <para><b>What is not said.</b> Watersheds' streams are many but not every valley real terrain has, so
-/// the drawing covers a corridor around them (<see cref="RiverCanvas.DefaultCorridorPixels"/>) and leaves
-/// the rest to the model.</para>
+/// <para><b>Cover.</b> Watersheds' streams are not every valley real terrain has, so the drawing covers a corridor
+/// around them (<see cref="RiverCanvas.DefaultCorridorPixels"/>) and leaves the rest to the model.</para>
 ///
-/// <para><b>Through the game's pauses.</b> The pause menu, an autosave, a chunk peek and
-/// <c>/wgen regen</c> all pause world generation, and Watersheds then stops advancing its chunks for any
-/// thread not building a chunk column. A drawing caught in one lost its streams, and the tile made from it
-/// was stored without its valleys for good. Each chunk is therefore drawn marked as chunk generation's
-/// work (<see cref="WatershedsStreams.AsColumnWork"/>), which it is: the chunks are built from it.</para>
+/// <para><b>Pauses.</b> During a world generation pause Watersheds stops advancing chunks for threads not building a
+/// chunk column, and a drawing would lose its streams for good. Each chunk is drawn marked as chunk generation work
+/// (<see cref="WatershedsStreams.AsColumnWork"/>).</para>
 ///
-/// <para><b>Cost.</b> Drawing a window advances every Watersheds chunk under it (and its margin, 54 x 54
-/// chunks at the default scale) to where its streams are known, which is the routing Watersheds would do
-/// for those chunks anyway, only earlier, and asks it for the streams at every pixel's centre. The chunks
-/// are worked on in parallel.</para>
+/// <para><b>Cost.</b> Drawing a window advances every Watersheds chunk under it and its margin (54 x 54 chunks at the
+/// default scale) to where its streams are known, routing Watersheds would do anyway, only earlier, and queries the
+/// streams at every pixel centre. Chunks are processed in parallel.</para>
 ///
-/// <para><b>Each chunk once.</b> The model's windows overlap by half each way, so every pixel lies in four
-/// of them. What a pixel gets depends only on its own column (pixel centres lie on the world's fixed
-/// pixel grid, whichever window they are drawn for), so each chunk's bed pixels are found once and kept
-/// (<see cref="_beds"/>), and the windows over it paint them from there: a quarter of the questions to
-/// Watersheds, and of the allocation and lock traffic they cost it (profile 2026-12-19: drawing had been the
-/// largest source of both in a game with Watersheds). Kept only when Watersheds reads through the game's
-/// pauses (<see cref="WatershedsStreams.ReadsThroughPauses"/>): otherwise a chunk read during a pause can
-/// come back without its streams, and that must not be kept.</para>
+/// <para><b>Each chunk once.</b> Windows overlap by half each way, so each pixel lies in four. A pixel depends only on
+/// its column (centres lie on the world's fixed pixel grid), so each chunk's bed pixels are found once and kept
+/// (<see cref="_beds"/>): a quarter of the queries, allocations and lock traffic. Safe because this source is
+/// registered only when Watersheds reads through pauses (<see cref="WatershedsStreams.ReadsThroughPauses"/>), so a
+/// chunk's beds are the same whenever found.</para>
 /// </summary>
 internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawingStatus
 {
@@ -108,7 +100,7 @@ internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawing
     /// <summary>Blocks per native pixel.</summary>
     private readonly int _blocksPerPixel;
 
-    /// <summary>Each chunk's bed pixels, found once; null when they cannot be kept (see the class remarks).</summary>
+    /// <summary>Each chunk's bed pixels, found once (see the class remarks).</summary>
     private readonly ComputeOnceCache<(int X, int Z), BedPixel[]> _beds;
 
     /// <summary>A native pixel in a stream's bed: its centre column and the bed's level there.</summary>
@@ -133,9 +125,7 @@ internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawing
         _blocksPerPixel = Math.Max(1, settings.Scale);
         _identity = $"{DrawingVersion}:{streams.Version}:{RoutingSurface.Identity}:" +
                     $"{RiversRiverSource.StableHash(watershedsConfig ?? ""):x16}";
-        _beds = streams.ReadsThroughPauses
-            ? new ComputeOnceCache<(int X, int Z), BedPixel[]>(KeptChunksPerGeneration)
-            : null;
+        _beds = new ComputeOnceCache<(int X, int Z), BedPixel[]>(KeptChunksPerGeneration);
     }
 
     /// <inheritdoc/>
@@ -145,9 +135,7 @@ internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawing
     public string Identity => _identity;
 
     /// <inheritdoc/>
-    public string DrawingStatus => _beds == null
-        ? "watersheds chunks not kept"
-        : $"watersheds chunks {_beds.Computed} found, {_beds.Reused} reused";
+    public string DrawingStatus => $"watersheds chunks {_beds.Computed} found, {_beds.Reused} reused";
 
     /// <summary>
     /// Draws the beds of every stream under the canvas, one chunk per task: each pixel belongs to the chunk
@@ -194,9 +182,8 @@ internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawing
     internal BedPixel[] BedsInChunk(int chunkX, int chunkZ) => KeptBeds(_routing(), chunkX, chunkZ);
 
     /// <summary><see cref="BedsInChunk"/> with the routing surface already in hand.</summary>
-    private BedPixel[] KeptBeds(RoutingSurface routing, int chunkX, int chunkZ) => _beds == null
-        ? FindBeds(routing, chunkX, chunkZ)
-        : _beds.GetOrCompute((chunkX, chunkZ), () => FindBeds(routing, chunkX, chunkZ));
+    private BedPixel[] KeptBeds(RoutingSurface routing, int chunkX, int chunkZ) =>
+        _beds.GetOrCompute((chunkX, chunkZ), () => FindBeds(routing, chunkX, chunkZ));
 
     /// <summary>
     /// Asks Watersheds for the streams at each native pixel centre in one chunk and keeps those in a bed:

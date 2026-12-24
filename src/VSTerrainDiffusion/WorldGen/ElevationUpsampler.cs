@@ -67,19 +67,23 @@ public static class ElevationUpsampler
     /// <param name="height">Native rows.</param>
     /// <param name="width">Native columns.</param>
     /// <param name="scale">Blocks per native pixel.</param>
+    /// <param name="scratch">Where the result comes from; null for an ordinary array.</param>
     /// <returns>Elevation, metres, row-major, <c>height · scale</c> × <c>width · scale</c>.</returns>
-    public static float[] Upsample(float[] nativeMeters, int height, int width, int scale)
+    public static float[] Upsample(float[] nativeMeters, int height, int width, int scale, Scratch scratch = null)
     {
-        if (scale <= 1) return (float[])nativeMeters.Clone();
+        scratch ??= Scratch.Unpooled;
+        if (scale <= 1) return scratch.Copy(nativeMeters);
 
-        var units = new float[nativeMeters.Length];
+        // The intermediate rasters are borrowed for the call
+        using var work = new Scratch();
+        float[] units = work.Floats(nativeMeters.Length);
         for (int i = 0; i < units.Length; i++) units[i] = DiffusionWorldSettings.ModelUnits(nativeMeters[i]);
 
         PhaseTaps taps = PhaseTaps.For(scale);
         int upHeight = height * scale, upWidth = width * scale;
 
         // Along the rows first: native rows, upsampled columns
-        var across = new float[height * upWidth];
+        float[] across = work.Floats(height * upWidth);
         for (int r = 0; r < height; r++)
         {
             ReadOnlySpan<float> row = units.AsSpan(r * width, width);
@@ -94,7 +98,7 @@ public static class ElevationUpsampler
         }
 
         // Then down the columns, back to metres
-        var meters = new float[upHeight * upWidth];
+        float[] meters = scratch.Floats(upHeight * upWidth);
         for (int r = 0; r < upHeight; r++)
         {
             int phase = r % scale, first = r / scale + taps.Offset[phase];

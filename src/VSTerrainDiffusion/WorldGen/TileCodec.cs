@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using VSTerrainDiffusion.Core;
 
 namespace VSTerrainDiffusion.WorldGen;
 
@@ -9,6 +10,10 @@ namespace VSTerrainDiffusion.WorldGen;
 /// the bit patterns of its values, each minus its neighbour's (the one before, or above at the start
 /// of a row), split into byte planes and compressed. Neighbouring values differ little, so the high
 /// bytes of those differences are almost all zero and compress to nearly nothing.
+///
+/// <para>The byte planes, the bit patterns and the compressor's output are borrowed from a <see cref="Scratch"/>
+/// for each blob, so storing and loading tiles reuses the same few megabytes; only the blob, and what is decoded
+/// from one, are new.</para>
 /// </summary>
 public static class TileCodec
 {
@@ -36,14 +41,15 @@ public static class TileCodec
     public static byte[] Encode(TerrainTile tile)
     {
         int size = tile.Size, plane = size * size;
-        var raw = new byte[Arrays * plane * 4];
-        var bits = new int[plane];
+        using var work = new Scratch();
+        byte[] raw = work.Bytes(Arrays * plane * 4);
+        int[] bits = work.Ints(plane);
         for (int a = 0; a < Arrays; a++)
         {
             ReadBits(tile, a, bits);
             Split(bits, size, raw, a * plane * 4);
         }
-        return Compress(Magic, size, raw);
+        return Compress(Magic, size, raw, work);
     }
 
     /// <summary>Decodes a tile written by <see cref="Encode"/>.</summary>
@@ -59,9 +65,10 @@ public static class TileCodec
         if (size != expectedSize) throw new InvalidDataException($"tile of {size} blocks where {expectedSize} were expected");
 
         int plane = size * size;
-        byte[] raw = Decompress(blob, Arrays * plane * 4);
+        using var work = new Scratch();
+        byte[] raw = Decompress(blob, Arrays * plane * 4, work);
         var tile = new TerrainTile(blockX, blockZ, size);
-        var bits = new int[plane];
+        int[] bits = work.Ints(plane);
         for (int a = 0; a < Arrays; a++)
         {
             Join(raw, a * plane * 4, size, bits);
@@ -77,14 +84,15 @@ public static class TileCodec
         if (planes * size * size != data.Length) throw new ArgumentException($"not {planes} square planes", nameof(data));
 
         int plane = size * size;
-        var raw = new byte[data.Length * 4];
-        var bits = new int[plane];
+        using var work = new Scratch();
+        byte[] raw = work.Bytes(data.Length * 4);
+        int[] bits = work.Ints(plane);
         for (int p = 0; p < planes; p++)
         {
             for (int i = 0; i < plane; i++) bits[i] = BitConverter.SingleToInt32Bits(data[p * plane + i]);
             Split(bits, size, raw, p * plane * 4);
         }
-        return Compress(WindowMagic, size, raw);
+        return Compress(WindowMagic, size, raw, work);
     }
 
     /// <summary>Decodes a coarse window written by <see cref="EncodeWindow"/>.</summary>
@@ -100,9 +108,10 @@ public static class TileCodec
         if (planes * plane != expectedLength)
             throw new InvalidDataException($"coarse window of {size}x{size} planes where {expectedLength} values were expected");
 
-        byte[] raw = Decompress(blob, expectedLength * 4);
+        using var work = new Scratch();
+        byte[] raw = Decompress(blob, expectedLength * 4, work);
         var data = new float[expectedLength];
-        var bits = new int[plane];
+        int[] bits = work.Ints(plane);
         for (int p = 0; p < planes; p++)
         {
             Join(raw, p * plane * 4, size, bits);
@@ -143,10 +152,14 @@ public static class TileCodec
     /// <param name="magic">Which kind of blob.</param>
     /// <param name="size">Edge length of each plane.</param>
     /// <param name="raw">The byte planes.</param>
+    /// <param name="scratch">Where the compressor writes, before the blob is copied out at its exact length.</param>
     /// <returns>The blob.</returns>
-    private static byte[] Compress(byte[] magic, int size, byte[] raw)
+    private static byte[] Compress(byte[] magic, int size, byte[] raw, Scratch scratch)
     {
-        using var output = new MemoryStream(raw.Length / 4);
+        // A stream over a buffer the largest possible blob fits in, rather than one that grows by doubling and
+        // is copied once more at the end
+        byte[] buffer = scratch.Bytes(HeaderLength + BrotliEncoder.GetMaxCompressedLength(raw.Length));
+        using var output = new MemoryStream(buffer);
         output.Write(magic);
         output.WriteByte((byte)TerrainTileStore.FormatVersion);
         output.Write(BitConverter.GetBytes(size));
@@ -154,13 +167,16 @@ public static class TileCodec
         {
             brotli.Write(raw);
         }
-        return output.ToArray();
+        return buffer.AsSpan(0, (int)output.Position).ToArray();
     }
+
+    /// <summary>Bytes before the compressed planes: magic, format and edge length.</summary>
+    private const int HeaderLength = 8;
 
     /// <summary>The edge length a blob records, once its magic and format are checked.</summary>
     private static int Header(byte[] blob, byte[] magic)
     {
-        if (blob.Length < 8 || blob[0] != magic[0] || blob[1] != magic[1] || blob[2] != magic[2] ||
+        if (blob.Length < HeaderLength || blob[0] != magic[0] || blob[1] != magic[1] || blob[2] != magic[2] ||
             blob[3] != TerrainTileStore.FormatVersion)
         {
             throw new InvalidDataException("not stored terrain of this format");
@@ -171,11 +187,13 @@ public static class TileCodec
     /// <summary>Inflates a blob's byte planes.</summary>
     /// <param name="blob">The blob, header checked.</param>
     /// <param name="length">The expected number of bytes.</param>
+    /// <param name="scratch">Where the byte planes come from.</param>
     /// <returns>The byte planes.</returns>
-    private static byte[] Decompress(byte[] blob, int length)
+    private static byte[] Decompress(byte[] blob, int length, Scratch scratch)
     {
-        var raw = new byte[length];
-        using var brotli = new BrotliStream(new MemoryStream(blob, 8, blob.Length - 8), CompressionMode.Decompress);
+        byte[] raw = scratch.Bytes(length);
+        using var brotli = new BrotliStream(new MemoryStream(blob, HeaderLength, blob.Length - HeaderLength),
+            CompressionMode.Decompress);
         brotli.ReadExactly(raw);
         return raw;
     }

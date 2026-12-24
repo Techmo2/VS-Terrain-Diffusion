@@ -24,15 +24,14 @@ public sealed class OpenVinoWorkerException : Exception
 /// <summary>
 /// Hosts OpenVINO behind a process boundary. The CPU plugin performs native JIT compilation, so a
 /// plugin abort or access violation must not be allowed to terminate the game server.
+///
+/// <para>Nothing here has a deadline: the compile and every run take as long as they take. A worker
+/// that is only slow must not count as failed, because a failed one is restarted once and a second
+/// failure stops the game (<c>OpenVinoModel</c>). A worker that exits is still caught at once: its
+/// pipe closes and the read fails.</para>
 /// </summary>
 public sealed class OpenVinoWorkerClient : IDisposable
 {
-    /// <summary>How long the worker may take to compile the model and report ready.</summary>
-    private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(5);
-
-    /// <summary>How long one inference exchange may take before the worker is killed.</summary>
-    private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(30);
-
     /// <summary>One exchange at a time; also guards disposal.</summary>
     private readonly object _gate = new();
 
@@ -96,8 +95,7 @@ public sealed class OpenVinoWorkerClient : IDisposable
         {
             _process.ErrorDataReceived += OnErrorData;
             _process.BeginErrorReadLine();
-            int magic = CompleteWithTimeout(
-                () => _reader.ReadInt32(), StartupTimeout, "start", cancellation);
+            int magic = AwaitWorker(() => _reader.ReadInt32(), cancellation);
             if (magic != OpenVinoWorkerProtocol.ReadyMagic)
                 throw new InvalidDataException("OpenVINO worker returned an invalid startup response");
             progress?.Invoke($"OpenVINO worker ready (pid {_process.Id})");
@@ -124,8 +122,7 @@ public sealed class OpenVinoWorkerClient : IDisposable
     }
 
     /// <summary>
-    /// Runs the model once. A worker that fails or takes longer than <see cref="RunTimeout"/> is killed, and
-    /// every later run fails.
+    /// Runs the model once, however long that takes. A worker that fails is killed, and every later run fails.
     /// </summary>
     /// <param name="inputs">Float32 tensors in the model's input order.</param>
     /// <returns>The single output, flattened.</returns>
@@ -140,9 +137,7 @@ public sealed class OpenVinoWorkerClient : IDisposable
 
             try
             {
-                // Time the complete exchange. Timing only the response read leaves a hung worker
-                // free to block the server indefinitely while the request fills the stdin pipe.
-                return CompleteWithTimeout(() => SendAndRead(inputs), RunTimeout, "run inference");
+                return SendAndRead(inputs);
             }
             catch (Exception exception)
             {
@@ -209,25 +204,22 @@ public sealed class OpenVinoWorkerClient : IDisposable
     }
 
     /// <summary>
-    /// Runs a blocking pipe operation on the thread pool and kills the worker if it does not finish in time.
+    /// Runs a blocking pipe read on the thread pool, so that <paramref name="cancellation"/> can abandon it.
+    /// The worker is then killed, which ends the read. There is no deadline (see the class remarks).
     /// </summary>
-    /// <typeparam name="T">The operation's result.</typeparam>
-    /// <param name="operation">The operation.</param>
-    /// <param name="timeout">Its deadline.</param>
-    /// <param name="description">What it does, for the message.</param>
-    /// <param name="cancellation">Abandons the wait.</param>
+    /// <typeparam name="T">The read's result.</typeparam>
+    /// <param name="operation">The read.</param>
+    /// <param name="cancellation">Abandons the wait and kills the worker.</param>
     /// <returns>The result.</returns>
-    /// <exception cref="TimeoutException">The deadline passed.</exception>
-    private T CompleteWithTimeout<T>(Func<T> operation, TimeSpan timeout, string description,
-                                     CancellationToken cancellation = default)
+    /// <exception cref="OperationCanceledException">The wait was abandoned.</exception>
+    private T AwaitWorker<T>(Func<T> operation, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         Task<T> task = Task.Run(operation);
-        Task completed = Task.WhenAny(task, Task.Delay(timeout, cancellation)).GetAwaiter().GetResult();
+        Task completed = Task.WhenAny(task, Task.Delay(Timeout.Infinite, cancellation)).GetAwaiter().GetResult();
         if (ReferenceEquals(completed, task)) return task.GetAwaiter().GetResult();
         Terminate();
-        cancellation.ThrowIfCancellationRequested();
-        throw new TimeoutException($"Timed out waiting for OpenVINO worker to {description}");
+        throw new OperationCanceledException(cancellation);
     }
 
     /// <summary>Keeps a stderr line for error reports and forwards it as progress.</summary>

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
@@ -58,7 +57,7 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>The chunk column generator that writes the terrain.</summary>
     private GenDiffusionTerra _generator;
 
-    /// <summary>Lakes, or null when the world does not fill water or Watersheds does.</summary>
+    /// <summary>Lakes, or null when the world does not fill water or another mod fills the terrain.</summary>
     private WorldWater _water;
 
     /// <summary>The surface pass: bare rock on steep ground, permanent ice where it never thaws.</summary>
@@ -144,24 +143,17 @@ public class TerrainDiffusionModSystem : ModSystem
         // generator from ever registering - which is the handler this mod takes the place of. Asking
         // it to stand aside has to happen before any StartServerSide runs, and gives this mod the
         // terrain while Rivers keeps its river network. See RiversCompat.
-        // Not when Watersheds is here: that takes terrain generation from both of us and already
-        // arranges things with Rivers itself, and the two working together is not ours to disturb.
-        bool watersheds = api.ModLoader.IsModEnabled("watersheds");
+        // Not when another mod takes terrain generation from both of us and takes Rivers in itself
+        // (Algernon's Watersheds, through its companion, which registers before this runs): the two
+        // working together is not ours to disturb.
+        bool riversTakenIn = TerrainTakeovers.For(api)?.TakesInRivers == true;
 
-        if (api.Side == EnumAppSide.Server && !watersheds &&
+        if (api.Side == EnumAppSide.Server && !riversTakenIn &&
             RiversCompat.IsPresent(api) && RiversCompat.StandDown(api))
         {
             api.Logger.Notification(
                 "[{0}] Rivers is installed; this mod will generate the terrain and carve its rivers " +
                 "into it.", DiffusionPaths.ModId);
-        }
-
-        // Before Watersheds opens its databases in its StartServerSide, so every connection gets a cache
-        // of its own (WatershedsContention), and before it builds any stream map (WatershedsCoastFix).
-        if (api.Side == EnumAppSide.Server)
-        {
-            WatershedsContention.Install(api);
-            WatershedsCoastFix.Install(api);
         }
 
         DiffusionConfig.Load(api);
@@ -247,8 +239,9 @@ public class TerrainDiffusionModSystem : ModSystem
             ? StoryStructureConditioning.Read(_api, _settings, _api.Logger)
             : null;
 
-        // The rivers other mods draw for a base model that reads them. The Watersheds source routes over
-        // the provider's routing surface, which it asks for only once drawing begins, by when it exists.
+        // The rivers other mods draw for a base model that reads them. A source may route over the
+        // provider's routing surface (Watersheds' does), which it asks for only once drawing begins, by when
+        // it exists.
         TerrainDiffusionProvider provider = null;
         Api.RiverInputSet riverInputs = RiverInputSetup.ForWorld(_api, () => provider.RoutingSurface, _settings);
         _provider = provider = new TerrainDiffusionProvider(
@@ -258,13 +251,10 @@ public class TerrainDiffusionModSystem : ModSystem
             action => _api.Event.EnqueueMainThreadTask(action, "terraindiffusion-request"));
         _climate = _world.Climate;
 
-        // Before anything generates: drawing Watersheds' streams sets its network building going, whose
-        // height questions must already be answered here.
-        _terrainHandler.HandOverToWatersheds(_provider, riverInputs?.Sources.OfType<WatershedsRiverSource>().FirstOrDefault());
-        if (_provider.CoarseSea != null)
-        {
-            WatershedsCoarseSea.Install(_api, new CoarseSeaOceanLayer(_api.World.Seed, _provider.CoarseSea, _settings));
-        }
+        // Before anything generates: a mod that generates the terrain itself may start building on it as soon
+        // as it has it (Watersheds' stream network, once its streams are drawn), so its height questions must
+        // already be answered here.
+        _terrainHandler.HandOver(_provider, riverInputs, _settings);
 
         // Before anything builds a Rivers region, which the spawn search below is the first to do.
         if (RiversCompat.Installed) RiversCompat.UseModelSea(_provider.IsCoarseSea);
@@ -324,7 +314,10 @@ public class TerrainDiffusionModSystem : ModSystem
         }
     }
 
-    /// <summary>Stops and drops what a previous initialisation built: the pregen job, the water and the terrain.</summary>
+    /// <summary>
+    /// Stops and drops what a previous initialisation built: the pregen job, the water, the terrain and the
+    /// scratch arrays kept for building it.
+    /// </summary>
     private void ReleaseWorldState()
     {
         Api.TerrainDiffusion.End();
@@ -334,6 +327,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _water?.Dispose();
         _water = null;
         _provider?.Dispose();
+        ScratchArrays.Release();
     }
 
     /// <summary>
@@ -341,19 +335,20 @@ public class TerrainDiffusionModSystem : ModSystem
     /// read) and so before the provider. The model learns of Rivers' rivers only through those inputs, with
     /// a base model that reads rivers.
     ///
-    /// <para>Without Watersheds, this mod generates Rivers' rivers: it hooks in to cut their valleys and
-    /// channels into the model's terrain (<see cref="RiversCompat.TryInstall"/>). With Watersheds, Watersheds
-    /// absorbs Rivers and cuts the channels itself, so Rivers is only read: its network
+    /// <para>Normally this mod generates Rivers' rivers: it hooks in to cut their valleys and channels into
+    /// the model's terrain (<see cref="RiversCompat.TryInstall"/>). When another mod generates the terrain and
+    /// takes Rivers in (<see cref="ITerrainTakeover.TakesInRivers"/>: Algernon's Watersheds, through its
+    /// companion), that mod cuts the channels itself, so Rivers is only read: its network
     /// (<see cref="RiversCompat.ResolveNetwork"/>), which the model is told of, and the shape of its valleys
-    /// (<see cref="RiversCompat.ResolveValleys"/>), which <see cref="WatershedsCompat"/> brings the model's
-    /// ground down into as Watersheds' own terrain would have been. Rivers keeps its water at sea level, so
-    /// without both, Watersheds cuts each channel straight down through whatever ground stands there.</para>
+    /// (<see cref="RiversCompat.ResolveValleys"/>), which the companion brings the model's ground down into as
+    /// Watersheds' own terrain would have been. Rivers keeps its water at sea level, so without both,
+    /// Watersheds cuts each channel straight down through whatever ground stands there.</para>
     /// </summary>
     private void SetUpRivers()
     {
         if (!RiversCompat.IsPresent(_api)) return;
 
-        if (WatershedsCompat.IsPresent(_api))
+        if (TerrainTakeovers.For(_api)?.TakesInRivers == true)
         {
             RiversCompat.ResolveNetwork(_api);
             RiversCompat.ResolveValleys(_api);
@@ -412,11 +407,13 @@ public class TerrainDiffusionModSystem : ModSystem
 
     /// <summary>
     /// Patches that make vanilla systems cheap or correct on modelled terrain. The translocator patch
-    /// only makes the static translocator search affordable and never changes what the world contains.
+    /// only makes the static translocator search affordable and never changes what the world contains;
+    /// the blocking area load waits for slow terrain instead of stopping the server.
     /// </summary>
     private void InstallCompatibilityPatches()
     {
         TranslocatorSearchCompat.Install(_api, _provider);
+        BlockingAreaLoadCompat.Install(_api);
         StoredTerrainGate.Install(_api, _provider, () => _water);
         StoryTeleportCompat.Install(_api, _provider);
         DryShallowsCompat.Install(_settings.DryShallowsFill, _api.Logger);
@@ -611,10 +608,10 @@ public class TerrainDiffusionModSystem : ModSystem
             return null;
         }
 
-        if (WatershedsCompat.IsPresent(_api))
+        if (TerrainTakeovers.For(_api) is { } takeover)
         {
-            _api.Logger.Notification("[{0}] Lakes and rivers are left to Algernon's Watersheds, which fills this world's terrain.",
-                DiffusionPaths.ModId);
+            _api.Logger.Notification("[{0}] Lakes and rivers are left to {1}, which fills this world's terrain.",
+                DiffusionPaths.ModId, takeover.Name);
             return null;
         }
 
@@ -737,6 +734,7 @@ public class TerrainDiffusionModSystem : ModSystem
         _debugMap = null;
         Render?.Stop();
         TranslocatorSearchCompat.Uninstall();
+        BlockingAreaLoadCompat.Uninstall();
         StoredTerrainGate.Uninstall();
         ConfigLibCompat.Uninstall();
         _pregeneration?.Stop(forget: false);
@@ -773,10 +771,6 @@ public class TerrainDiffusionModSystem : ModSystem
         void Release()
         {
             water?.Dispose();
-            WatershedsCompat.Uninstall();
-            WatershedsContention.Uninstall();
-            WatershedsCoastFix.Uninstall();
-            WatershedsCoarseSea.Uninstall();
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
             StoryTeleportCompat.Uninstall();
@@ -786,6 +780,7 @@ public class TerrainDiffusionModSystem : ModSystem
             ClimateScale.Uninstall();
             provider?.Dispose();
             PipelineModels.Shutdown();
+            ScratchArrays.Release();
         }
 
         if (_api == null) Release();

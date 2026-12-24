@@ -4,8 +4,9 @@ using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.ServerMods;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
 
-namespace VSTerrainDiffusion.WorldGen;
+namespace VSTDWatershedsCompat.Terrain;
 
 /// <summary>
 /// Has Algernon's Watersheds (7.0.6) drain its streams to the model's sea (<see cref="CoarseSeaOceanLayer"/>)
@@ -26,7 +27,7 @@ namespace VSTerrainDiffusion.WorldGen;
 internal static class WatershedsCoarseSea
 {
     /// <summary>The Harmony instance id, kept apart from this mod's other patches.</summary>
-    private const string HarmonyId = DiffusionPaths.ModId + ".watersheds-sea";
+    private const string HarmonyId = WatershedsCompatModSystem.ModId + ".watersheds-sea";
 
     /// <summary>The mod system that owns the getter.</summary>
     private const string ModTypeName = "Watersheds.WatershedsMod";
@@ -50,7 +51,7 @@ internal static class WatershedsCoarseSea
     public static void Install(ICoreAPI api, MapLayerBase sea)
     {
         Uninstall();
-        if (!api.ModLoader.IsModEnabled(WatershedsCompat.WatershedsModId)) return;
+        if (!api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId)) return;
 
         MethodInfo getter = AccessTools.TypeByName(ModTypeName) is { } mod
             ? AccessTools.PropertyGetter(mod, GetterName)
@@ -58,7 +59,7 @@ internal static class WatershedsCoarseSea
         if (getter == null || getter.ReturnType != typeof(MapLayerBase))
         {
             api.Logger.Warning("[{0}] Watersheds' sea has changed shape, so its streams drain to the world's ocean map, " +
-                               "which the model's coast does not follow closely.", DiffusionPaths.ModId);
+                               "which the model's coast does not follow closely.", WatershedsCompatModSystem.ModId);
             return;
         }
 
@@ -68,12 +69,12 @@ internal static class WatershedsCoarseSea
             _harmony = new Harmony(HarmonyId);
             _harmony.Patch(getter, postfix: new HarmonyMethod(typeof(WatershedsCoarseSea), nameof(AfterOceanDepthGenerator)));
             api.Logger.Notification("[{0}] Watersheds' streams drain to the model's sea, the coast the terrain follows.",
-                                    DiffusionPaths.ModId);
+                                    WatershedsCompatModSystem.ModId);
         }
         catch (Exception e)
         {
             Uninstall();
-            api.Logger.Warning("[{0}] Could not hand Watersheds the model's sea: {1}", DiffusionPaths.ModId, e.Message);
+            api.Logger.Warning("[{0}] Could not hand Watersheds the model's sea: {1}", WatershedsCompatModSystem.ModId, e.Message);
         }
     }
 
