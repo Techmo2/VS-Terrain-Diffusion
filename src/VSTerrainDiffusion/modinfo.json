@@ -4,7 +4,7 @@
   "name": "VS Terrain Diffusion",
   "authors": [ "Techmo" ],
   "description": "Replaces terrain and climate generation with the Terrain Diffusion neural model: real-world-like continents, mountains, biomes and seasons. Optional on clients, where it keeps weather in step with the server.",
-  "version": "0.12.0-dev.2",
+  "version": "0.12.0-dev.3",
   "side": "universal",
   "requiredOnClient": true,
   "website": "https://github.com/Techmo2/VS-Terrain-Diffusion",
