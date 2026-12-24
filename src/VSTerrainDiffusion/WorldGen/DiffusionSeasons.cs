@@ -230,14 +230,14 @@ public class DiffusionSeasons : ModSystem
     public const string WinterAmplificationCode = "terraindiffusionWinterAmplification";
 
     /// <summary>
-    /// The default, fitted so a world's coldest month at a latitude matches vanilla's. Vanilla's
-    /// midwinter sits 32.5 C x |latitude| below the annual mean (its <c>ModTemperature</c>: a swing
-    /// of |latitude| x 65 peak to peak). Measured end to end on seed 777 (the game's own sea-level
-    /// temperature through a year, 21 latitudes), the model's own winters came out 0.65-0.90 of
-    /// vanilla's drop from |latitude| 0.3 poleward: k = 0.58 would match the drop, 0.78 the coldest
-    /// month itself, our annual means running a few degrees warmer around |latitude| 0.4-0.5.
+    /// The default: winters a little harsher than vanilla's. Vanilla's midwinter sits
+    /// 32.5 C x |latitude| below the annual mean (its <c>ModTemperature</c>: a swing of |latitude| x 65
+    /// peak to peak). Measured end to end on seed 777 (the game's own sea-level temperature through a
+    /// year, 21 latitudes), the model's own winters came out 0.65-0.90 of vanilla's drop from
+    /// |latitude| 0.3 poleward: k = 0.58 would match the drop, 0.78 the coldest month itself, our
+    /// annual means running a few degrees warmer around |latitude| 0.4-0.5.
     /// </summary>
-    public const int DefaultWinterAmplificationPercent = 80;
+    public const int DefaultWinterAmplificationPercent = 100;
 
     /// <summary>
     /// The factor winter deviations are multiplied by at a block Z: 1 + k x |latitude|, so winters

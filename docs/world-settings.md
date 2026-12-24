@@ -26,7 +26,7 @@ Codes below omit the `terraindiffusion` prefix.
 | `Climate`               | full     | `off`: terrain only; vanilla climate. |
 | `ClimateModel`          | seasonal | `annual`: older coarse model, without seasonal shape or Köppen classes. Generates different land from the same seed. |
 | `AltitudeCooling`       | 100 %    | Each 100 % above 100 % subtracts a further 6.5 °C/km. |
-| `WinterAmplification`   | 80       | Latitude-dependent winter deepening, as in vanilla. Can change at any time. |
+| `WinterAmplification`   | 100 %    | Latitude-dependent winter deepening, as in vanilla. Can change at any time. |
 | `BandedRainfallBias`    | off      | Older latitude rainfall plan. |
 | `ForestDensity`         | 100 %    | Forest cover multiplier; tree count scales with its square. |
 | `ShrubDensity`          | 100 %    | Shrub cover multiplier. |
