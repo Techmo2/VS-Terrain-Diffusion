@@ -67,17 +67,12 @@ Ores, caves, rock strata, structures and temporal stability are unchanged. **Lan
 ```bash
 ./build.sh [configuration]     # Linux, macOS
 build.bat [configuration]      # Windows
-./install.sh                   # Linux: build and install into the game
 ```
 
 - Requires the .NET 10 SDK and a Vintage Story install at `/opt/vintagestory`, `~/Vintagestory` or
   `%APPDATA%\Vintagestory`, or at `VINTAGE_STORY`.
 - Output: `dist/vsterraindiffusion_<version>.zip` and `dist/vstdwatershedscompat_<version>.zip`.
   Configuration defaults to `Release`.
-- `install.sh` deletes every copy of the mod in `~/.config/VintagestoryData/Mods` (matched by the
-  `modinfo.json` id, any version or file name), then copies the new zip. It does the same for
-  `vstdwatershedscompat` when Watersheds is installed, and removes it otherwise. `VINTAGE_STORY_DATA`
-  overrides the data folder. A running game keeps its loaded build until restarted.
 - `doxygen` in the repository root builds the code reference into `docs/api/html`.
 
 ## Credits
