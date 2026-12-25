@@ -23,16 +23,16 @@ public static partial class OnnxRuntimeBootstrap
     /// PyPI, which is the same release as the managed binding. The wheel carries the C API runtime
     /// as well as the Python module, and the provider links against the system's ROCm 7.
     /// </summary>
-    private const string RocmWheelUrl =
+    private const string MigraphxWheelUrl =
         "https://files.pythonhosted.org/packages/53/66/d0a9bcd1f261bff5f23d3dcc038c401f4251e9bd173911676f0b2a737a34/" +
         "onnxruntime_migraphx-1.24.4-cp312-cp312-manylinux_2_34_x86_64.whl";
 
-    /// <summary>SHA-256 of <see cref="RocmWheelUrl"/>.</summary>
-    private const string RocmWheelSha256 =
+    /// <summary>SHA-256 of <see cref="MigraphxWheelUrl"/>.</summary>
+    private const string MigraphxWheelSha256 =
         "f2dee7e871a2e502492cf5f16f0bfc205190efd87cb8b4320056c3e5f833a911";
 
-    /// <summary>What the ROCm provider library links against from the system's ROCm install.</summary>
-    public static readonly string[] RocmSystemLibraries = { "libamdhip64.so.7", "libmigraphx_c.so.3" };
+    /// <summary>What the MIGraphX provider library links against from the system's ROCm install.</summary>
+    public static readonly string[] MigraphxSystemLibraries = { "libamdhip64.so.7", "libmigraphx_c.so.3" };
 
     /// <summary>The CUDA major version detected by <see cref="DetectCudaMajorVersion"/>, or -1 before the first call.</summary>
     private static int _cudaMajor = -1;
@@ -51,7 +51,7 @@ public static partial class OnnxRuntimeBootstrap
     /// Makes sure the ONNX Runtime build for <paramref name="provider"/> is complete on disk,
     /// downloading it into a staging directory and swapping it into place when it is not.
     /// </summary>
-    /// <param name="provider">The ONNX Runtime build: CPU, CUDA, DirectML, CoreML or ROCm.</param>
+    /// <param name="provider">The ONNX Runtime build: CPU, CUDA, DirectML, CoreML or MIGraphX.</param>
     /// <param name="cudaExecutionProvider">
     /// Whether the CUDA execution provider itself will be used, as opposed to the CUDA build merely
     /// hosting the TensorRT RTX plugin. It decides whether the CUDA provider library is worth
@@ -184,15 +184,15 @@ public static partial class OnnxRuntimeBootstrap
                 break;
             }
 
-            case InferenceProvider.Rocm when rid == "linux-x64":
+            case InferenceProvider.Migraphx when rid == "linux-x64":
                 // A wheel, so a ZIP; pinned, so it is fetched whole and checked. The runtime inside
                 // carries its version in the file name, and the managed binding loads the plain one.
                 sources.Add(new NativeSource
                 {
                     Name = $"onnxruntime-migraphx {OnnxRuntimeVersion}",
-                    Url = RocmWheelUrl,
+                    Url = MigraphxWheelUrl,
                     Kind = ArchiveKind.Zip,
-                    Sha256 = RocmWheelSha256,
+                    Sha256 = MigraphxWheelSha256,
                     EntryPaths = new[]
                     {
                         $"onnxruntime/capi/libonnxruntime.so.{OnnxRuntimeVersion}",

@@ -28,9 +28,9 @@ public enum InferenceProvider
     TensorRtRtx,
 
     /// <summary>
-    /// AMD GPUs on Linux through ROCm: ONNX Runtime's MIGraphX provider, from AMD's own ONNX Runtime
-    /// build, running on the system's ROCm install. Compiles each graph for the GPU on first use and
+    /// ONNX Runtime's MIGraphX provider, for AMD GPUs on Linux: AMD's own ONNX Runtime build, running on the
+    /// system's ROCm install. Compiles each graph for the GPU on first use and
     /// caches the result.
     /// </summary>
-    Rocm
+    Migraphx
 }

@@ -63,7 +63,7 @@ public sealed class OnnxModel : IModelRunner
             // TensorRT RTX cannot import ONNX Runtime's contrib ops (QuickGelu and friends), and
             // every fused node it cannot take splits the engine. Hand it the model as exported, and
             // MIGraphX likewise, which compiles whole graphs and has no kernels for those ops either.
-            OptimizedPath = worker.Provider is InferenceProvider.TensorRtRtx or InferenceProvider.Rocm
+            OptimizedPath = worker.Provider is InferenceProvider.TensorRtRtx or InferenceProvider.Migraphx
                 ? null
                 : OptimizedPath(modelFilePath, name, worker.Provider, logger),
             BasicOptimizationsOnly = !CachesExtendedOptimizations(worker.Provider),
@@ -71,7 +71,7 @@ public sealed class OnnxModel : IModelRunner
             Offload = settings.OffloadModels,
             CpuThreads = settings.CpuThreadsOr(0),
             TensorRtRtxCacheDirectory = OnnxRuntimeBootstrap.TensorRtRtxCacheDirectory,
-            RocmCacheDirectory = OnnxRuntimeBootstrap.RocmCacheDirectory,
+            MigraphxCacheDirectory = OnnxRuntimeBootstrap.MigraphxCacheDirectory,
             TensorRtRtxProfileMin = profile?.Min,
             TensorRtRtxProfileMax = profile?.Max
         };

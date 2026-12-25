@@ -207,7 +207,7 @@ internal sealed class OnnxSession : IDisposable
     /// </summary>
     private void AppendMigraphx(SessionOptions options)
     {
-        string cache = _spec.RocmCacheDirectory
+        string cache = _spec.MigraphxCacheDirectory
                        ?? throw new InvalidOperationException("No MIGraphX cache directory");
         Directory.CreateDirectory(cache);
         options.AppendExecutionProvider("MIGraphX", new Dictionary<string, string>
@@ -270,7 +270,7 @@ internal sealed class OnnxSession : IDisposable
                     AppendTensorRtRtx(options);
                     break;
 
-                case InferenceProvider.Rocm:
+                case InferenceProvider.Migraphx:
                     AppendMigraphx(options);
                     break;
             }

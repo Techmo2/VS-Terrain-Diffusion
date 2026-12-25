@@ -20,7 +20,7 @@ public sealed class InferenceCompatibility
 {
     /// <summary>Every device the world settings understand, in the order the Customize screen lists them.</summary>
     public static readonly string[] AllDevices =
-        { "auto", "cpu", "openvino", "cuda", "tensorrt-rtx", "rocm", "directml", "coreml" };
+        { "auto", "cpu", "openvino", "cuda", "tensorrt-rtx", "migraphx", "directml", "coreml" };
 
     /// <summary>Every decoder precision the world settings understand.</summary>
     public static readonly string[] AllDecoderPrecisions = { "fp32", "fp16", "int8", "fp8", "int8-w8a8", "int8w", "modelopt-3m" };
@@ -35,7 +35,7 @@ public sealed class InferenceCompatibility
     public static readonly string[] QuantizedPrecisions = { "fp8", "int8-w8a8", "int8w", "modelopt-3m" };
 
     /// <summary>The providers that run on a GPU, and so the only ones FP16 models are worth running on.</summary>
-    private static readonly string[] GpuDevices = { "cuda", "tensorrt-rtx", "rocm", "directml", "coreml" };
+    private static readonly string[] GpuDevices = { "cuda", "tensorrt-rtx", "migraphx", "directml", "coreml" };
 
     /// <summary>Backing field of <see cref="Current"/>.</summary>
     private static readonly Lazy<InferenceCompatibility> _current = new(() => new InferenceCompatibility(GpuInfo.Current));
@@ -68,7 +68,7 @@ public sealed class InferenceCompatibility
         }
 
         if (!Array.Exists(GpuDevices, IsDeviceCompatible))
-            _halfPrecisionProblem = "FP16 models need a GPU provider (cuda, tensorrt-rtx, rocm, directml or coreml), " +
+            _halfPrecisionProblem = "FP16 models need a GPU provider (cuda, tensorrt-rtx, migraphx, directml or coreml), " +
                                     "and none can run on this machine";
     }
 
@@ -94,7 +94,7 @@ public sealed class InferenceCompatibility
 
     /// <summary>
     /// What "auto" runs on here: CoreML on macOS, DirectML on Windows and CUDA on Linux when this
-    /// machine can run them, and the CPU otherwise. OpenVINO, TensorRT RTX and ROCm are only ever
+    /// machine can run them, and the CPU otherwise. OpenVINO, TensorRT RTX and MIGraphX are only ever
     /// chosen by name.
     /// </summary>
     public string AutomaticDevice()
@@ -286,16 +286,16 @@ public sealed class InferenceCompatibility
                                : "");
                 return null;
 
-            case "rocm":
+            case "migraphx":
             {
-                if (!linux || !x64) return "ROCm needs 64-bit Linux; on Windows, use directml for an AMD GPU";
+                if (!linux || !x64) return "MIGraphX needs 64-bit Linux; on Windows, use directml for an AMD GPU";
                 if (gpu.AmdGfxTarget == null)
                     return $"it needs an AMD GPU that the amdgpu driver exposes to ROCm (/dev/kfd); found {gpuName}";
 
-                List<string> missing = MissingLibraries(OnnxRuntimeBootstrap.RocmSystemLibraries, "/opt/rocm/lib");
+                List<string> missing = MissingLibraries(OnnxRuntimeBootstrap.MigraphxSystemLibraries, "/opt/rocm/lib");
                 if (missing.Count > 0)
                     return $"ROCm 7 and MIGraphX are not installed (missing {string.Join(", ", missing)}); " +
-                           "the ROCm provider uses the system's ROCm install";
+                           "the MIGraphX provider uses the system's ROCm install";
                 return null;
             }
 

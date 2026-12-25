@@ -334,7 +334,7 @@
         "openvino",
         "cuda",
         "tensorrt-rtx",
-        "rocm",
+        "migraphx",
         "directml",
         "coreml"
       ],
@@ -344,7 +344,7 @@
         "openvino",
         "cuda",
         "tensorrt-rtx",
-        "rocm",
+        "migraphx",
         "directml",
         "coreml"
       ],

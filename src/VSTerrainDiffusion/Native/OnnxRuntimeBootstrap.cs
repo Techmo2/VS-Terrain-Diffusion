@@ -51,13 +51,13 @@ public static partial class OnnxRuntimeBootstrap
             $"OpenVINO {OpenVinoVersion} decoder, ONNX Runtime {OnnxRuntimeVersion} coarse/base",
         InferenceProvider.TensorRtRtx =>
             $"TensorRT RTX {TensorRtRtxVersion} on ONNX Runtime {OnnxRuntimeVersion}",
-        InferenceProvider.Rocm =>
+        InferenceProvider.Migraphx =>
             $"MIGraphX on AMD's ONNX Runtime {OnnxRuntimeVersion}",
         _ => $"ONNX Runtime {ActiveRuntimeVersion}"
     };
 
     /// <summary>Where MIGraphX keeps the programs it compiles for this machine's GPU.</summary>
-    public static string RocmCacheDirectory =>
+    public static string MigraphxCacheDirectory =>
         Path.Combine(DiffusionPaths.OptimizedModelDirectory, "migraphx", OnnxRuntimeVersion);
 
     /// <summary>Where TensorRT RTX keeps the engines it builds for this machine.</summary>
@@ -132,7 +132,7 @@ public static partial class OnnxRuntimeBootstrap
         InferenceProvider.CoreMl => "coreml",
         InferenceProvider.OpenVino => "openvino",
         InferenceProvider.TensorRtRtx => "tensorrt-rtx",
-        InferenceProvider.Rocm => "rocm",
+        InferenceProvider.Migraphx => "migraphx",
         _ => "cpu"
     };
 
@@ -156,7 +156,7 @@ public static partial class OnnxRuntimeBootstrap
             "coreml" => InferenceProvider.CoreMl,
             "openvino" => InferenceProvider.OpenVino,
             "tensorrt-rtx" => InferenceProvider.TensorRtRtx,
-            "rocm" => InferenceProvider.Rocm,
+            "migraphx" => InferenceProvider.Migraphx,
             _ => InferenceProvider.Cpu
         };
     }

@@ -11,7 +11,7 @@ is downloaded.
 | `auto`, `cpu`  | Windows or Linux on x64 or arm64; macOS on Apple silicon |
 | `cuda`         | 64-bit Windows or Linux, NVIDIA GPU. CUDA 12: compute 5.0+, driver 525+. CUDA 13: compute 7.5+, driver 580+. Linux: system CUDA toolkit and cuDNN 9. Windows: downloaded if missing (~1 GB). |
 | `tensorrt-rtx` | 64-bit Windows or Linux, RTX 30xx or newer (compute 8.6/8.9/12.0/12.1), driver 580+. Runtime 105–140 MB. Builds and caches an engine per model. |
-| `rocm`         | 64-bit Linux, AMD GPU, ROCm 7 and MIGraphX, user in the `render` group. Compiles each model on first use (minutes), then caches it. |
+| `migraphx`     | 64-bit Linux, AMD GPU, ROCm 7 and MIGraphX, user in the `render` group. Named `rocm` before 0.12.0-dev.4, still accepted. Compiles each model on first use (minutes), then caches it. |
 | `openvino`     | 64-bit Linux, SSE4.2 CPU. Accelerates the decoder; other stages run on the CPU. |
 | `directml`     | Windows 10 1903+, Direct3D 12 GPU |
 | `coreml`       | macOS 10.15+ |

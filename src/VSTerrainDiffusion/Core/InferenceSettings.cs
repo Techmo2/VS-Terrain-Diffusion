@@ -29,8 +29,8 @@ public sealed class InferenceSettings
     public static readonly string[] AllModelLoadModes = { "file", "memory" };
 
     /// <summary>
-    /// "auto", "cpu", "openvino", "cuda", "tensorrt-rtx", "rocm", "directml" or "coreml". OpenVINO,
-    /// TensorRT RTX and ROCm are used only when named.
+    /// "auto", "cpu", "openvino", "cuda", "tensorrt-rtx", "migraphx", "directml" or "coreml". OpenVINO,
+    /// TensorRT RTX and MIGraphX are used only when named.
     /// </summary>
     public string InferenceDevice { get; private init; } = "auto";
 
@@ -161,6 +161,7 @@ public sealed class InferenceSettings
         TurnOnTileDatabaseOnce(api, world);
         PinBaseModel(api, world);
         PinDecoderPrecision(api, world);
+        RespellDevice(api, world);
 
         var settings = new InferenceSettings
         {
@@ -207,7 +208,8 @@ public sealed class InferenceSettings
     {
         "dml" => "directml",
         "trt-rtx" or "tensorrtrtx" or "rtx" => "tensorrt-rtx",
-        "migraphx" => "rocm",
+        // MIGraphX was offered as "rocm", the platform it runs on, until 0.12.0-dev.4.
+        "rocm" => "migraphx",
         var other => other
     };
 
@@ -237,6 +239,23 @@ public sealed class InferenceSettings
             api.Logger.Notification("[{0}] Turned on the tile database for this world, now the default. " +
                 "Turn it off with /worldconfig {1} false.", DiffusionPaths.ModId, code);
         }
+    }
+
+    /// <summary>
+    /// Writes the world's device setting back in its one spelling (<see cref="NormalizeDevice"/>), so the Customize
+    /// screen and <c>/worldconfig</c> show the choice the world runs with: a world saved with "rocm", MIGraphX's
+    /// name before 0.12.0-dev.4, shows "migraphx". An unknown device is left for the settings check to refuse.
+    /// </summary>
+    private static void RespellDevice(ICoreServerAPI api, ITreeAttribute world)
+    {
+        string code = Code(nameof(InferenceDevice));
+        string stored = Read(world, nameof(InferenceDevice), "");
+        string device = NormalizeDevice(stored);
+        if (stored.Length == 0 || stored == device || Array.IndexOf(InferenceCompatibility.AllDevices, device) < 0) return;
+
+        world.SetString(code, device);
+        api.Logger.Notification("[{0}] World setting {1} \"{2}\" is now spelled \"{3}\".", DiffusionPaths.ModId, code,
+            stored, device);
     }
 
     /// <summary>

@@ -22,7 +22,7 @@ fp32 base and decoder total ~2.3 GB and need ~6 GB of GPU memory. The new-world 
 | macOS (Apple silicon) | CoreML          | —                               |
 | Other                 | CPU             | 10–20× slower than a GPU        |
 
-ROCm, OpenVINO and TensorRT RTX are opt-in; see [Performance](docs/performance.md).
+MIGraphX (AMD on Linux), OpenVINO and TensorRT RTX are opt-in; see [Performance](docs/performance.md).
 
 ## Quick start
 
