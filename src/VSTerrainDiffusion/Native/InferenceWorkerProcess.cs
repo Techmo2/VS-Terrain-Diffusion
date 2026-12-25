@@ -80,10 +80,12 @@ internal sealed class InferenceWorkerProcess : IDisposable
     private int _disposed;
 
     /// <summary>Starts the worker process, connects both pipes and checks its handshake.</summary>
+    /// <param name="environment">Variables the process starts with (<see cref="RuntimePlan.ProcessEnvironment"/>).</param>
     /// <param name="logger">The server log.</param>
     /// <param name="cancellation">Abandons the start.</param>
     /// <exception cref="InferenceWorkerException">The worker did not start or answered wrongly.</exception>
-    private InferenceWorkerProcess(ILogger logger, CancellationToken cancellation)
+    private InferenceWorkerProcess(IReadOnlyList<KeyValuePair<string, string>> environment, ILogger logger,
+                                   CancellationToken cancellation)
     {
         _logger = logger;
         _compileNotice = new CompileNotice(logger);
@@ -96,9 +98,10 @@ internal sealed class InferenceWorkerProcess : IDisposable
             PipeOptions.Asynchronous, PipeBufferBytes, PipeBufferBytes);
 
         // The game's process id lets the worker stop waiting for the pipes if the game is gone.
-        _process = Process.Start(WorkerProcess.StartInfo("onnx", name + "-q", name + "-r", nonce,
-                       Environment.ProcessId.ToString(CultureInfo.InvariantCulture)))
-                   ?? throw new InferenceWorkerException("Could not start the inference worker");
+        ProcessStartInfo startInfo = WorkerProcess.StartInfo("onnx", name + "-q", name + "-r", nonce,
+            Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        foreach ((string variable, string value) in environment) startInfo.Environment.TryAdd(variable, value);
+        _process = Process.Start(startInfo) ?? throw new InferenceWorkerException("Could not start the inference worker");
         ProcessId = _process.Id;
         _process.OutputDataReceived += (_, e) => OnWorkerOutput(e.Data);
         _process.ErrorDataReceived += (_, e) => OnWorkerOutput(e.Data);
@@ -146,7 +149,7 @@ internal sealed class InferenceWorkerProcess : IDisposable
     /// <exception cref="InferenceWorkerException">The worker did not start, or the runtime did not load in it.</exception>
     internal static InferenceWorkerProcess Start(RuntimePlan plan, ILogger logger, CancellationToken cancellation)
     {
-        var worker = new InferenceWorkerProcess(logger, cancellation);
+        var worker = new InferenceWorkerProcess(plan.ProcessEnvironment, logger, cancellation);
         try
         {
             worker.Request(InferenceWorkerProtocol.Initialise,

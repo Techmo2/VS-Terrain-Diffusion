@@ -71,7 +71,7 @@ public sealed class OnnxModel : IModelRunner
             Offload = settings.OffloadModels,
             CpuThreads = settings.CpuThreadsOr(0),
             TensorRtRtxCacheDirectory = OnnxRuntimeBootstrap.TensorRtRtxCacheDirectory,
-            MigraphxCacheDirectory = OnnxRuntimeBootstrap.MigraphxCacheDirectory,
+            MigraphxCacheDirectory = MigraphxFusion.CacheDirectory(OnnxRuntimeBootstrap.MigraphxCacheDirectory, settings.MigraphxFusion),
             TensorRtRtxProfileMin = profile?.Min,
             TensorRtRtxProfileMax = profile?.Max
         };

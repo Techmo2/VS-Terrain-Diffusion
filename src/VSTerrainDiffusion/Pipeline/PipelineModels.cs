@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Vintagestory.API.Common;
 using VSTerrainDiffusion.Core;
@@ -318,6 +319,14 @@ public sealed class PipelineModels : IDisposable
     private static InferenceWorker StartWorker(ILogger logger, CancellationToken cancellation)
     {
         RuntimePlan plan = OnnxRuntimeBootstrap.Prepare(logger, cancellation);
+        plan.ProcessEnvironment = MigraphxFusion.WorkerEnvironment(plan.Provider, InferenceSettings.Current.MigraphxFusion);
+        if (plan.ProcessEnvironment.Count > 0)
+        {
+            logger.Notification("[{0}] MIGraphX model fusion is off for this world ({1}): models compile without it, " +
+                                "into a cache of their own, and their first compile takes longer.",
+                DiffusionPaths.ModId, string.Join(", ", plan.ProcessEnvironment.Select(pair => $"{pair.Key}={pair.Value}")));
+        }
+
         InferenceWorker worker = InferenceWorker.Start(plan, logger, cancellation);
         OnnxRuntimeBootstrap.Use(plan);
         return worker;

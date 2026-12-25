@@ -258,6 +258,8 @@
   "worldconfig-terraindiffusionCpuThreads-64": "64",
   "worldattribute-terraindiffusionOffloadModels": "Offload models between stages",
   "worldattribute-terraindiffusionOffloadModels-desc": "One model on the GPU at a time: less VRAM, slower tiles. For cards that cannot hold all models. After restart.",
+  "worldattribute-terraindiffusionMigraphxFusion": "MIGraphX model fusion",
+  "worldattribute-terraindiffusionMigraphxFusion-desc": "Off: disables some model optimizations which may not be compatible with older AMD cards. MIGraphX only. After restart.",
   "worldattribute-terraindiffusionModelLoadMode": "Model loading",
   "worldattribute-terraindiffusionModelLoadMode-desc": "file: open graphs from disk. memory: read them into RAM first, using more temporary RAM; only worth it with offloading. After restart.",
   "worldconfig-terraindiffusionModelLoadMode-file": "From disk (recommended)",

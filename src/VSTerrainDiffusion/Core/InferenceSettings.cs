@@ -44,6 +44,12 @@ public sealed class InferenceSettings
     public bool OffloadModels { get; private init; }
 
     /// <summary>
+    /// Let MIGraphX fuse reductions and pointwise operations when it compiles a model (MIGraphX only). Off works around
+    /// GPUs and ROCm versions whose compiler fails with them; see <see cref="Native.MigraphxFusion"/>.
+    /// </summary>
+    public bool MigraphxFusion { get; private init; } = true;
+
+    /// <summary>
     /// Share of the time, as a percentage, that world generation may keep the inference device
     /// busy; see <see cref="Pipeline.InferenceThrottle"/>. 100 is unlimited.
     /// </summary>
@@ -135,7 +141,8 @@ public sealed class InferenceSettings
     /// </summary>
     public static IEnumerable<string> AllCodes => new[]
     {
-        nameof(InferenceDevice), nameof(ModelLoadMode), nameof(OffloadModels), nameof(GpuUtilizationPercent),
+        nameof(InferenceDevice), nameof(ModelLoadMode), nameof(OffloadModels), nameof(MigraphxFusion),
+        nameof(GpuUtilizationPercent),
         nameof(CpuThreads), nameof(ValidateModelHashes), nameof(DownloadRuntime), nameof(DecoderPrecision), nameof(BaseModel),
         LegacyBasePrecision, LegacyRiverControlRouting, nameof(RiverControlStrength), nameof(TileDatabase)
     }.Select(Code);
@@ -168,6 +175,7 @@ public sealed class InferenceSettings
             InferenceDevice = NormalizeDevice(Read(world, nameof(InferenceDevice), defaults.InferenceDevice)),
             ModelLoadMode = Normalize(Read(world, nameof(ModelLoadMode), defaults.ModelLoadMode)),
             OffloadModels = Read(world, nameof(OffloadModels), "false").ToBool(defaults.OffloadModels),
+            MigraphxFusion = Read(world, nameof(MigraphxFusion), "true").ToBool(defaults.MigraphxFusion),
             GpuUtilizationPercent = Pipeline.InferenceThrottle.Clamp(
                 Read(world, nameof(GpuUtilizationPercent), "").ToInt(defaults.GpuUtilizationPercent)),
             CpuThreads = Math.Max(0, Read(world, nameof(CpuThreads), "0").ToInt(defaults.CpuThreads)),

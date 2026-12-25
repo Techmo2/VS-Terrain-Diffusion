@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 #nullable enable
 
@@ -200,6 +201,15 @@ internal sealed class RuntimePlan
 
     /// <summary>Absolute path of the plugin provider's library, or null.</summary>
     public string? PluginLibrary { get; set; }
+
+    /// <summary>
+    /// Environment variables the worker process starts with, on top of the game's own (a variable the game already
+    /// has is not replaced), such as <c>MigraphxFusion</c>'s. Applied by the game when it starts the worker, so
+    /// never sent to it.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<KeyValuePair<string, string>> ProcessEnvironment { get; set; } =
+        Array.Empty<KeyValuePair<string, string>>();
 }
 
 /// <summary>One model for the worker to load.</summary>

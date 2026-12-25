@@ -183,7 +183,9 @@ public sealed class InferenceWorker : IDisposable
         }
         catch (InferenceWorkerException second) when (!IsStopping(cancellation))
         {
-            throw DiffusionFailure.Fatal(_logger, $"The inference worker could not {describe()}, also after a restart.",
+            throw DiffusionFailure.Fatal(_logger,
+                $"The inference worker could not {describe()}, also after a restart." +
+                MigraphxFusion.FailureHint(_plan.Provider, InferenceSettings.Current.MigraphxFusion),
                 new AggregateException(first, second));
         }
     }

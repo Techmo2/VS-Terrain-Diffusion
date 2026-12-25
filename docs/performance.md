@@ -11,7 +11,7 @@ is downloaded.
 | `auto`, `cpu`  | Windows or Linux on x64 or arm64; macOS on Apple silicon |
 | `cuda`         | 64-bit Windows or Linux, NVIDIA GPU. CUDA 12: compute 5.0+, driver 525+. CUDA 13: compute 7.5+, driver 580+. Linux: system CUDA toolkit and cuDNN 9. Windows: downloaded if missing (~1 GB). |
 | `tensorrt-rtx` | 64-bit Windows or Linux, RTX 30xx or newer (compute 8.6/8.9/12.0/12.1), driver 580+. Runtime 105–140 MB. Builds and caches an engine per model. |
-| `migraphx`     | 64-bit Linux, AMD GPU, ROCm 7 and MIGraphX, user in the `render` group. Named `rocm` before 0.12.0-dev.4, still accepted. Compiles each model on first use (minutes), then caches it. |
+| `migraphx`     | 64-bit Linux, AMD GPU, ROCm 7 and MIGraphX, user in the `render` group. Named `rocm` before 0.12.0-dev.4, still accepted. Compiles each model on first use (minutes), then caches it. If a model fails to compile, turn off `MigraphxFusion`. |
 | `openvino`     | 64-bit Linux, SSE4.2 CPU. Accelerates the decoder; other stages run on the CPU. |
 | `directml`     | Windows 10 1903+, Direct3D 12 GPU |
 | `coreml`       | macOS 10.15+ |
@@ -36,6 +36,7 @@ terrain by a few metres against existing chunks; a different base model changes 
 | `GpuUtilizationPercent` | 100             | Share of time generation may occupy the GPU. See [Stutter](#stutter). |
 | `CpuThreads`            | auto            | CPU inference threads. Auto: one per physical core. |
 | `OffloadModels`         | off             | One model on the GPU at a time: ~1 GB less VRAM, ~3× tile time. |
+| `MigraphxFusion`        | on              | MIGraphX only. Off: the worker sets `MIGRAPHX_DISABLE_REDUCE_FUSION=1` and `MIGRAPHX_DISABLE_POINTWISE_FUSION=1` (unless already set), for GPUs whose MIGraphX compile fails with them. Slower compile; separate compile cache. After restart. |
 | `ModelLoadMode`         | file            | `memory`: reads graphs into RAM first (~1 GB more). |
 | `ValidateModelHashes`   | on              | Verifies model SHA-256 on load. |
 | `DownloadRuntime`       | on              | Downloads ONNX Runtime, OpenVINO and, on Windows, the VC++ runtime if missing. |

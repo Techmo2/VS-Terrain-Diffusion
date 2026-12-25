@@ -652,6 +652,13 @@
     },
     {
       "category": "terraindiffusion",
+      "code": "terraindiffusionMigraphxFusion",
+      "dataType": "bool",
+      "default": "true",
+      "onlyDuringWorldCreate": false
+    },
+    {
+      "category": "terraindiffusion",
       "code": "terraindiffusionModelLoadMode",
       "dataType": "dropdown",
       "values": [
