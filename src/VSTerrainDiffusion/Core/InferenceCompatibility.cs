@@ -125,7 +125,7 @@ public sealed class InferenceCompatibility
 
         string reason = _deviceProblems.TryGetValue(device ?? "", out string problem)
             ? problem
-            : "it is not a known inference device";
+            : "it is not a known inference backend";
         throw Refuse(nameof(InferenceSettings.InferenceDevice), device, reason, CompatibleDevices(), logger);
     }
 
@@ -189,7 +189,7 @@ public sealed class InferenceCompatibility
             Gpu.GpuModelName, Gpu.Manufacturer, capability, RuntimeInformation.OSDescription,
             RuntimeInformation.OSArchitecture);
 
-        logger.Notification("[{0}] Compatible inference devices: {1} (auto = {2}); base models: {3}; decoder precisions: {4}",
+        logger.Notification("[{0}] Compatible inference backends: {1} (auto = {2}); base models: {3}; decoder precisions: {4}",
             DiffusionPaths.ModId, string.Join(", ", CompatibleDevices()), AutomaticDevice(),
             string.Join("/", CompatibleBaseModels()),
             string.Join("/", CompatiblePrecisions(AllDecoderPrecisions)));
@@ -311,7 +311,7 @@ public sealed class InferenceCompatibility
                 return null;
 
             default:
-                return "it is not a known inference device";
+                return "it is not a known inference backend";
         }
     }
 

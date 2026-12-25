@@ -1,12 +1,12 @@
 # Performance
 
-## Devices
+## Backends
 
-Each world runs ONNX Runtime in its own worker process, which exits when the world closes. Device changes
-take effect on the next world load without restarting the game. Only the runtime for the selected device
-is downloaded.
+Each world runs ONNX Runtime in its own worker process, which exits when the world closes. Backend changes
+take effect on the next world load without restarting the game. Only the runtime for the selected backend
+is downloaded. The setting is still coded `InferenceDevice`.
 
-| Device         | Requirements |
+| Backend        | Requirements |
 | -------------- | ------------ |
 | `auto`, `cpu`  | Windows or Linux on x64 or arm64; macOS on Apple silicon |
 | `cuda`         | 64-bit Windows or Linux, NVIDIA GPU. CUDA 12: compute 5.0+, driver 525+. CUDA 13: compute 7.5+, driver 580+. Linux: system CUDA toolkit and cuDNN 9. Windows: downloaded if missing (~1 GB). |
@@ -16,20 +16,20 @@ is downloaded.
 | `directml`     | Windows 10 1903+, Direct3D 12 GPU |
 | `coreml`       | macOS 10.15+ |
 
-A world set to a device this machine cannot run stops loading and lists the usable devices. A device is
+A world set to a backend this machine cannot run stops loading and lists the usable backends. A backend is
 never swapped for another, since each makes slightly different terrain. If the runtime cannot be prepared,
 the worker fails, or a model will not load or run, the mod tries once more, restarting the worker; a second
 failure stops the game with both causes in the log. `/tdiff status` counts restarts.
 
 ## Inference settings
 
-World settings in the Terrain Diffusion tab; codes omit the `terraindiffusion` prefix. Fix the device,
-base model and decoder precision once a world is explored: a different device or precision shifts new
+World settings in the Terrain Diffusion tab; codes omit the `terraindiffusion` prefix. Fix the backend,
+base model and decoder precision once a world is explored: a different backend or precision shifts new
 terrain by a few metres against existing chunks; a different base model changes it entirely.
 
 | Code                    | Default         | Effect |
 | ----------------------- | --------------- | ------ |
-| `InferenceDevice`       | auto            | See [Devices](#devices). |
+| `InferenceDevice`       | auto            | Inference backend. See [Backends](#backends). |
 | `BaseModel`             | riveraware-fp16 | See [Models](#models). |
 | `DecoderPrecision`      | fp16            | See [Models](#models). Worlds created before fp16 became the default keep fp32. |
 | `RiverControlStrength`  | 100             | `riveraware-fp16` only ([River base model](river-control.md)). |

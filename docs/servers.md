@@ -38,7 +38,7 @@ because a step was slow.
   other load stops the server. With extra worldgen threads (`MaxWorldgenThreads` above 1), a few tiles in
   a row are enough. It waits instead.
 - The inference worker has no start deadline, and OpenVINO no compile or run deadline. A failed worker is
-  restarted once on the same device; a second failure stops the game ([Devices](performance.md#devices)).
+  restarted once on the same backend; a second failure stops the game ([Backends](performance.md#backends)).
 - Watersheds' database statements wait for their locks ([Other mods](other-mods.md#patches-watersheds-706)).
 - Shutdown waits for the chunk thread, pregeneration and the tile database writer to finish.
 
