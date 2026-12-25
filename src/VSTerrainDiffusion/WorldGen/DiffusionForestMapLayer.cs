@@ -22,13 +22,18 @@ namespace VSTerrainDiffusion.WorldGen;
 /// the model's cover into fields and glens (<see cref="WorldGenConfig.ForestClearings"/>). Shrubs
 /// get the same from vanilla's shrub map, which is the same noise on its own seed and a finer grid
 /// (<see cref="WorldGenConfig.ShrubClearings"/>).
+///
+/// The shrub map is also scaled up to the range the game reads it in (<see cref="ShrubMapGain"/>).
 /// </summary>
 public sealed class DiffusionForestMapLayer : DiffusionMapLayer
 {
     /// <summary>Local noise that breaks up uniform cover.</summary>
     private readonly FastNoiseLite _variation;
 
-    /// <summary>The world's forest or shrub density setting.</summary>
+    /// <summary>
+    /// What the model's cover is multiplied by: the world's forest or shrub density setting, times
+    /// <see cref="ShrubMapGain"/> for shrubs.
+    /// </summary>
     private readonly float _multiplier;
 
     /// <summary>Whether this is the shrub map rather than the forest map.</summary>
@@ -54,6 +59,18 @@ public sealed class DiffusionForestMapLayer : DiffusionMapLayer
     private const float VariationAmplitude = 0.18f;
 
     /// <summary>
+    /// Scales the model's shrub cover into the range the game reads its shrub map in.
+    ///
+    /// <see cref="Bioclim.ShrubDensity"/> is the fraction of ground shrubs cover: at most 0.65, in dry
+    /// scrub, and 0.25 under a canopy. The game checks its shrub map against thresholds set for
+    /// vanilla's map, patchy noise with about a third of the land at 0.5 or more and a sixth above
+    /// 0.75. Chickens spawn only at 0.5 or more and ferns grow only there; foxes and hares spawn only at
+    /// 0.75 or less, goats at 0.8 or less. Unscaled, almost no land reaches 0.5. This gain lifts the
+    /// share at 0.5 or more towards vanilla's third and keeps most land at 0.75 or less.
+    /// </summary>
+    public const float ShrubMapGain = 1.5f;
+
+    /// <summary>
     /// The vanilla layer this one reads clearings from, or null. Kept even with clearings off, so
     /// that re-initialisation unwraps to vanilla's layer instead of losing it, and the debug map
     /// can show it.
@@ -65,7 +82,7 @@ public sealed class DiffusionForestMapLayer : DiffusionMapLayer
     /// <param name="provider">The world's terrain tiles.</param>
     /// <param name="blocksPerPixel">Blocks per map pixel edge.</param>
     /// <param name="shrubs">True for the shrub map, false for the forest map.</param>
-    /// <param name="multiplier">The world's forest or shrub density setting.</param>
+    /// <param name="multiplier">The world's forest or shrub density setting; shrubs also get <see cref="ShrubMapGain"/>.</param>
     /// <param name="clearings">
     /// Vanilla's forest or shrub layer, whose open ground becomes clearings, or null for none.
     /// </param>
@@ -76,7 +93,7 @@ public sealed class DiffusionForestMapLayer : DiffusionMapLayer
         : base(seed, provider, blocksPerPixel)
     {
         _shrubs = shrubs;
-        _multiplier = multiplier;
+        _multiplier = shrubs ? multiplier * ShrubMapGain : multiplier;
         _vanilla = clearings;
         _clearingStrength = clearingStrength;
 

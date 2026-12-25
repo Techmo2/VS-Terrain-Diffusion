@@ -99,7 +99,9 @@ Climate map:
   evapotranspiration) to vanilla's uniform 0–255 byte. `worldGen.rainfallBasis: "precipitation"` maps
   annual millimetres instead.
 - **Forest and shrub cover** derive from moisture and growing season, are zero on slopes too steep for
-  soil, and are opened into clearings by vanilla's forest and shrub noise.
+  soil, and are opened into clearings by vanilla's forest and shrub noise. Shrub cover is scaled ×1.5
+  into the game's shrub map, so that spawn thresholds (chickens ≥ 0.5, foxes and hares ≤ 0.75) fall
+  within its range as in vanilla.
 - **Geologic activity** is vanilla's.
 
 ## Seasons
