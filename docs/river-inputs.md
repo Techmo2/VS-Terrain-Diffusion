@@ -111,6 +111,9 @@ internal static class TerrainDiffusionHook
 ### Requirements
 
 - **Deterministic:** identical drawing for an area regardless of order or thread; otherwise tiles seam.
+  To check, set `TDIFF_RIVER_DUMP=<dir>` and generate the same world twice: every window is written per
+  source (`r{row}_c{column}_s{side}.{source}.canvas`) and as the model reads it (`.final`), with hashes in
+  the log. A window drawn twice in one run is compared on the spot; a differing redraw is kept as `.redraw`.
 - **Thread safe:** one thread draws a canvas at a time. A source may paint one canvas from several
   threads if no two paint the same pixel.
 - **Independent of the terrain:** terrain generation waits for the drawing. Never query `Terrain`,
@@ -127,6 +130,24 @@ internal static class TerrainDiffusionHook
 A source routing its own rivers can query ground that exists before any river is drawn: `Sea.FindNearest`
 for the coast, `Coarse.Read` for the coarse map, `Routing.ElevationAt` for the 90 m routing surface used
 for Watersheds. If the rivers follow the routing surface, include `Routing.Identity` in `Identity`.
+
+### Building the rivers
+
+The drawing only shapes the terrain; the source's mod builds its own channels and water.
+
+- Terrain Diffusion fills each chunk column in the Terrain pass, in vanilla GenTerra's slot. Carve beds
+  and place water in a handler that runs after it (later in the Terrain pass, or a later pass), reading
+  the chunk's heightmaps. Use the water levels the source drew.
+- Valley floors land near the drawn level, not on it: rivers are conditioned to within a 240 m latent
+  cell. Cut the bed to the drawn level and lower, never raise, the ground toward it. The Watersheds
+  support lowers valley walls with a 45° cone per bed pixel, flat for 3 blocks ([Watersheds](#watersheds)).
+- Do not replace GenTerra. If its slot holds another mod's handler, the game stops: two generators would
+  fill the same columns. Harmony patches on GenTerra's handler never run, since Terrain Diffusion's
+  handler takes its place.
+- A mod that must generate terrain itself needs a companion mod implementing the internal
+  `ITerrainTakeover`, as `vstdwatershedscompat` does for Watersheds.
+- After `DiffusionWorld.Ready`, `Terrain.Request` and `Terrain.ReadAsync` give built surface heights for
+  placing structures along rivers ([Terrain API](terrain-api.md)).
 
 ## Rivers
 
