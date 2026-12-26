@@ -15,7 +15,7 @@
     <EnableDynamicLoading>false</EnableDynamicLoading>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <Version>0.1.0-dev.1</Version>
+    <Version>0.1.0-dev.2</Version>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
     <DebugType>portable</DebugType>
     <NoWarn>$(NoWarn);CS0649</NoWarn>
