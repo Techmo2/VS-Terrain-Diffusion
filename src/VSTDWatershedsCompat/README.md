@@ -14,6 +14,7 @@ Behaviour: [Other mods](../../docs/other-mods.md#algernons-watersheds) (patches)
 | `Terrain/`     | Model heights for Watersheds' terrain, bed valleys, coarse sea, coast fix, dry shallows. |
 | `Rivers/`      | Stream reads for the river base models. |
 | `Routing/`     | What the network reads while its streams are drawn into the model, owned by the routing: coarse rainfall (`WatershedsRoutingRainfall`), a private landform map (`WatershedsRoutingLandforms`, `VanillaLandformMap`). |
+| `WorldClimate/` | What Watersheds reads the climate from outside its routing: the world's climate map, which the model fills. Stream decorations (`WatershedsDecorationClimate`: the chunk's map region); lake ice and terrain sampler answers (`WatershedsTerrainClimate`: any region's map, `WorldClimateRegions`, checked against the game's); shared IL lookups (`RegionMapCalls`). |
 | `Scheduling/`  | Database contention, chunk pins, reads through pauses, given-up-chunk guard, column mark. |
 | `Determinism/` | Independence from process and worker order: stable hashes, large-chunk flow, path scores, pathing reach, stream validation (`WatershedsValidation`, `WatershedsValidationReach`; built on `PathedStreamGraph` and `WatershedsStreamScale`), stream combination order (`WatershedsStreamOrder`). |
 

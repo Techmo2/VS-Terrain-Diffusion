@@ -39,7 +39,10 @@ public sealed class DiffusionClimateMapLayer : DiffusionMapLayer
 
     /// <summary>Wraps vanilla's climate layer.</summary>
     /// <param name="seed">The layer's seed.</param>
-    /// <param name="baseline">Vanilla's climate layer, which still supplies geologic activity.</param>
+    /// <param name="baseline">
+    /// Vanilla's climate layer, which still supplies geologic activity; null for a private layer whose readers use
+    /// only temperature and rainfall (<see cref="ModelClimate"/>), which leaves geologic activity 0.
+    /// </param>
     /// <param name="provider">The world's terrain tiles.</param>
     /// <param name="settings">The world's settings, for its sea level.</param>
     public DiffusionClimateMapLayer(long seed, MapLayerBase baseline, TerrainDiffusionProvider provider,
@@ -56,16 +59,28 @@ public sealed class DiffusionClimateMapLayer : DiffusionMapLayer
     /// </summary>
     public override int[] GenLayer(int xCoord, int zCoord, int sizeX, int sizeZ)
     {
+        int[] model = ModelClimate(xCoord, zCoord, sizeX, sizeZ);
+        if (_baseline == null) return model;
+
         // The vanilla layer still supplies the geologic activity byte, which honours the world's
         // geologicActivity setting and has nothing to do with climate. It is locked here, briefly, as
         // vanilla locks its layers, because callers do not lock this one (DiffusionMapLayer).
         int[] baseline;
         lock (_baseline) baseline = _baseline.GenLayer(xCoord, zCoord, sizeX, sizeZ);
-        int[] model = base.GenLayer(xCoord, zCoord, sizeX, sizeZ);
 
         for (int i = 0; i < model.Length; i++) model[i] |= baseline[i] & 0xFF;
         return model;
     }
+
+    /// <summary>
+    /// The model's part of the map over a block of pixels: temperature and rainfall exactly as <see cref="GenLayer"/>
+    /// returns them, geologic activity 0. Without going through <see cref="GenLayer"/>, which other mods serialise
+    /// around every map layer the world's map generator holds (GhostChunks takes one global turn there), so a reader
+    /// waiting here for terrain holds nothing of theirs. Thread safe, as every model-backed layer is
+    /// (<see cref="DiffusionMapLayer"/>), and limited to a chunk peek's ground inside one, as <see cref="GenLayer"/> is.
+    /// </summary>
+    internal int[] ModelClimate(int xCoord, int zCoord, int sizeX, int sizeZ) =>
+        Sample(xCoord, zCoord, sizeX, sizeZ, null);
 
     /// <summary>
     /// The packed climate of one column: sea-level temperature and rainfall, geologic activity left 0.

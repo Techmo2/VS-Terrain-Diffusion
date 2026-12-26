@@ -70,9 +70,10 @@
     <None Include="modinfo.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- tools/LandformMirrorCheck compares VanillaLandformMap with vanilla's landform layer. -->
+  <!-- tools/LandformMirrorCheck compares VanillaLandformMap with vanilla's landform layer; tools/WorldClimateCheck checks the world climate patches against Watersheds. -->
   <ItemGroup>
     <InternalsVisibleTo Include="LandformMirrorCheck" />
+    <InternalsVisibleTo Include="WorldClimateCheck" />
   </ItemGroup>
 
 </Project>

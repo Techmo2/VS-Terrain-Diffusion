@@ -8,6 +8,7 @@ using VSTDWatershedsCompat.Rivers;
 using VSTDWatershedsCompat.Routing;
 using VSTDWatershedsCompat.Scheduling;
 using VSTDWatershedsCompat.Terrain;
+using VSTDWatershedsCompat.WorldClimate;
 using VSTerrainDiffusion.Api;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.WorldGen;
@@ -62,11 +63,13 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
     }
 
     /// <summary>
-    /// Hands Watersheds the model's heights (<see cref="WatershedsCompat"/>) and the model's sea
-    /// (<see cref="WatershedsCoarseSea"/>). With its streams drawn into the model, its network is routed over the
-    /// provider's routing surface, reading only what the routing owns (<see cref="WatershedsRoutingRainfall"/>,
-    /// <see cref="WatershedsRoutingLandforms"/>), and the ground is brought down to the drawn beds
-    /// (<see cref="WatershedsBedValleys"/>); otherwise it is routed over the model's terrain.
+    /// Hands Watersheds the model's heights (<see cref="WatershedsCompat"/>), the world's climate for its stream
+    /// decorations, lake ice and terrain sampler answers (<see cref="WatershedsDecorationClimate"/>,
+    /// <see cref="WatershedsTerrainClimate"/>) and the model's sea (<see cref="WatershedsCoarseSea"/>). With its
+    /// streams drawn into the model, its network is routed over the provider's routing surface, reading only what the
+    /// routing owns (<see cref="WatershedsRoutingRainfall"/>, <see cref="WatershedsRoutingLandforms"/>), and the
+    /// ground is brought down to the drawn beds (<see cref="WatershedsBedValleys"/>); otherwise it is routed over the
+    /// model's terrain.
     /// </summary>
     public void TakeOver(ICoreServerAPI api, TerrainDiffusionProvider provider, RiverInputSet riverInputs,
         DiffusionWorldSettings settings)
@@ -79,6 +82,28 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
             throw DiffusionFailure.Fatal(api.Logger,
                 "Algernon's Watersheds also generates terrain, and " + failure +
                 ". Remove or update one of the two mods, or update " + WatershedsCompatModSystem.ModId + ".");
+        }
+
+        // Its stream decorations follow the world's climate, which the model fills (WatershedsDecorationClimate).
+        if (!WatershedsDecorationClimate.TryInstall(out string decorationFailure))
+        {
+            api.Logger.Warning(
+                "[{0}] Algernon's Watersheds decorates its streams by vanilla's climate noise rather than this world's " +
+                "climate: {1}. Update {0}.", WatershedsCompatModSystem.ModId, decorationFailure);
+        }
+
+        // So do its lake ice and its answers to the terrain sampler (WatershedsTerrainClimate). With the model's climate
+        // off, the world's climate map is vanilla's, which Watersheds reads already.
+        if (settings.ClimateMode == DiffusionClimateMode.Off)
+        {
+            WatershedsTerrainClimate.Uninstall();
+        }
+        else if (!WatershedsTerrainClimate.TryInstall(api, provider, settings, out string terrainFailure))
+        {
+            api.Logger.Warning(
+                "[{0}] Algernon's Watersheds freezes its water, and answers the terrain sampler's climate, by vanilla's " +
+                "climate noise rather than this world's climate: {1}. Update {0}.", WatershedsCompatModSystem.ModId,
+                terrainFailure);
         }
 
         api.Logger.Notification(
@@ -121,6 +146,8 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
         yield return $"Watersheds chunk pins: {WatershedsChunkPins.Describe() ?? "off"}";
         yield return $"Watersheds pause reads: {WatershedsPauseReads.Describe() ?? "off"}";
         yield return $"Watersheds validation: {WatershedsValidation.Describe() ?? "off"}";
+        yield return $"Watersheds stream decoration climate: {WatershedsDecorationClimate.Describe() ?? "vanilla's climate noise"}";
+        yield return $"Watersheds terrain and sampler climate: {WatershedsTerrainClimate.Describe() ?? "Watersheds' own"}";
         yield return $"Watersheds routing rainfall: {WatershedsRoutingRainfall.Describe() ?? "Watersheds' own"}";
         yield return $"Watersheds routing landforms: {WatershedsRoutingLandforms.Describe() ?? "Watersheds' own"}";
     }

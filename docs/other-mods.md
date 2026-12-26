@@ -23,8 +23,9 @@ Rivers generates the rivers; this mod adds lakes only.
 
 Height queries from other mods are answered from the model, at the sampler's entry points. Fast Map's
 Pregen layer, which draws unexplored land from the sampler, therefore shows this world's terrain. The
-sampler's climate and vegetation are unchanged. With Watersheds installed the sampler forwards its samples
-to Watersheds, which answers from its own terrain.
+sampler reads climate and vegetation from the world's map layers, which the model fills. With Watersheds
+installed the sampler forwards its samples to Watersheds; the height is still answered here, and the
+companion hands Watersheds the world's climate map for the rest (see the Watersheds patches).
 
 Fast Map caches Pregen pages. After updating, delete `ModData/FastMap/<world>/terrain-fallback-*` to
 redraw pages drawn from other terrain.
@@ -73,6 +74,8 @@ only: existing worlds keep their routed streams. See [River inputs](river-inputs
 | Streams combined in a fixed order | A chunk's influencing streams are kept in hash sets ordered by worker timing. A column takes its shape and water surface from the stream lowering it most; ties went to the first in the set. Ties resolve by influence, then width, bed, bank and valley weights (water: by drain). Water and bank blocks are placed in a fixed order; the block layer pass reads streams sorted by drain. |
 | Given-up chunks stop the game | A work unit failing three times made Watersheds build the chunk and its dependents from vanilla terrain, permanently. The game stops instead, with Watersheds' error in the log. |
 | Dry coasts keep their sea | Watersheds' block layer pass, like vanilla's, raises sub-sea ground in dry climates by up to 20 blocks, filling the model's shallow seas. New worlds disable both raises; older worlds keep them. |
+| Stream decorations by the world's climate | Watersheds chose stream-bed stones and plants, bank vegetation and debris, and bed layer blocks by a region climate map it built from vanilla's climate noise, whatever the world's climate. They read the chunk's own region climate map, which the model fills, as vanilla's decoration passes do. |
+| Lake ice and terrain sampler by the world's climate | Model climate only. Watersheds built its terrain climate from vanilla's climate noise: lake ice, and the climate colour, temperature and rainfall it answers Terrain Sampler with. It reads the world's climate map of the region instead, computed for regions not yet generated, compared with the game's map as chunks generate (a difference is logged once and shown in `/tdiff status`). Lake ice decodes the temperature at the water's height rather than sea level, as this mod's own water does, so high streams freeze by their own climate. Forest and shrub densities were already the model's; their climate input no longer builds a vanilla map. |
 
 ## Terrain API
 

@@ -4,6 +4,7 @@ using VSTDWatershedsCompat.Determinism;
 using VSTDWatershedsCompat.Routing;
 using VSTDWatershedsCompat.Scheduling;
 using VSTDWatershedsCompat.Terrain;
+using VSTDWatershedsCompat.WorldClimate;
 using VSTerrainDiffusion.WorldGen;
 
 namespace VSTDWatershedsCompat;
@@ -22,6 +23,8 @@ namespace VSTDWatershedsCompat;
 /// <item><b>Rivers</b> - Watersheds' streams drawn into a base model that reads rivers.</item>
 /// <item><b>Routing</b> - what Watersheds' network reads while its streams are drawn into the model: only what the
 /// routing owns or never waits on.</item>
+/// <item><b>WorldClimate</b> - Watersheds' stream decorations, lake ice and terrain sampler answers follow the world's
+/// climate.</item>
 /// <item><b>Scheduling</b> - Watersheds' work keeps up with chunk generation without stalling it or giving
 /// chunks up.</item>
 /// <item><b>Determinism</b> - a world generates the same, whichever server process and whichever order its
@@ -98,6 +101,8 @@ public sealed class WatershedsCompatModSystem : ModSystem
             WatershedsCoarseSea.Uninstall();
             WatershedsRoutingRainfall.Uninstall();
             WatershedsRoutingLandforms.Uninstall();
+            WatershedsDecorationClimate.Uninstall();
+            WatershedsTerrainClimate.Uninstall();
             WatershedsDryShallows.Uninstall();
             WatershedsContention.Uninstall();
             WatershedsCoastFix.Uninstall();

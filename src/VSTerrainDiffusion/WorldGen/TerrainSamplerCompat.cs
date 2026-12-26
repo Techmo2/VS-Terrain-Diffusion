@@ -12,8 +12,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// The sampler predicts a column's height for other mods without generating it, by running its own
 /// copy of vanilla's terrain noise - so in a world this mod generates, every height it gave was
 /// vanilla's landscape, not the one being built. The only generator it knows to defer to is
-/// Watersheds. Its climate, rainfall and vegetation already come out right, because it reads them
-/// from the world's map layers, which this mod replaces.
+/// Watersheds. Its own climate, rainfall and vegetation already come out right, because it reads them
+/// from the world's map layers, which this mod replaces; Watersheds' come from its own climate reads,
+/// which the Watersheds companion mod hands the world's climate map.
 ///
 /// So only the height is taken over, wherever the sampler can get one:
 /// <list type="bullet">
@@ -23,7 +24,8 @@ namespace VSTerrainDiffusion.WorldGen;
 /// own generator, and Watersheds answers them from its own landform noise - the terrain it would have
 /// made, not the model's - so the height is answered here before either generator is reached:
 /// <c>GetBlockColumnHeight</c> outright, <c>SampleColumn</c> by replacing the height in whatever sample
-/// the sampler made, whose climate and vegetation come from the world's map layers.</item>
+/// the sampler made, whose climate and vegetation come from the world's climate (the map layers, or
+/// with Watersheds the companion's climate reads).</item>
 /// <item><b>Its own generator</b>, <c>TerrainSamplerGenTerra.GetBlockColumnHeight</c>, and its
 /// <c>SampleColumn</c> when it has not been handed a height already, for anything that calls the
 /// generator directly; and so that a sample made without Watersheds reads its climate at the model's
