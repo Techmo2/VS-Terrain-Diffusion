@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Threading;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Pipeline.Rivers;
 using static VSTerrainDiffusion.Core.IntMath;
@@ -49,34 +47,8 @@ internal sealed class RoutingSurface
     /// <summary>Native pixels per routing cell.</summary>
     private readonly int _cellPixels;
 
-    /// <summary>Guards <see cref="_regions"/> and <see cref="_recency"/>; never held while a region is computed.</summary>
-    private readonly object _gate = new();
-
-    /// <summary>Kept regions by (row, column), each computed once by whichever thread asks first.</summary>
-    private readonly Dictionary<(int Row, int Column), LinkedListNode<Region>> _regions = new();
-
-    /// <summary>Kept regions in use order, most recent last.</summary>
-    private readonly LinkedList<Region> _recency = new();
-
-    /// <summary>The last region each thread read, so a run of nearby questions takes no lock.</summary>
-    private readonly ThreadLocal<Region> _lastRegion = new();
-
-    /// <summary>One region of routing cells, computed on first read.</summary>
-    private sealed class Region
-    {
-        /// <summary>The region's (row, column) among regions.</summary>
-        public readonly (int Row, int Column) Key;
-
-        /// <summary>Its cells' elevations, metres, row-major, <see cref="RegionCells"/> square.</summary>
-        public readonly Lazy<float[]> Cells;
-
-        /// <summary>A region and how to compute it.</summary>
-        public Region((int Row, int Column) key, Func<float[]> compute)
-        {
-            Key = key;
-            Cells = new Lazy<float[]>(compute, LazyThreadSafetyMode.ExecutionAndPublication);
-        }
-    }
+    /// <summary>Kept regions of routing cells: each cell's elevation, metres, row-major, <see cref="RegionCells"/> square.</summary>
+    private readonly RegionCache<float[]> _regions;
 
     /// <summary>The surface of one world.</summary>
     /// <param name="coarse">Reads the coarse map without the scheduler.</param>
@@ -91,6 +63,7 @@ internal sealed class RoutingSurface
         _terrain = new CoarseRoutingTerrain(coarse, weightChannel, seed, nativeMetres, coarseCellPixels);
         _settings = settings;
         _cellPixels = CoarseRoutingTerrain.HydroFactor(nativeMetres);
+        _regions = new RegionCache<float[]>(ComputeRegion, CachedRegions);
     }
 
     /// <summary>What the surface is, for a river input source's identity: changing it moves the streams.</summary>
@@ -134,65 +107,8 @@ internal sealed class RoutingSurface
     private float Cell(int row, int column)
     {
         int regionRow = FloorDiv(row, RegionCells), regionColumn = FloorDiv(column, RegionCells);
-        Region region = RegionAt(regionRow, regionColumn);
-        float[] cells;
-        try
-        {
-            cells = region.Cells.Value;
-        }
-        catch
-        {
-            // A lazy value keeps its exception: forget the region, so the next question computes it again.
-            Forget(region);
-            throw;
-        }
+        float[] cells = _regions.Get(regionRow, regionColumn);
         return cells[(row - regionRow * RegionCells) * RegionCells + (column - regionColumn * RegionCells)];
-    }
-
-    /// <summary>Drops a region whose computation failed, from the kept ones and this thread's last.</summary>
-    private void Forget(Region region)
-    {
-        lock (_gate)
-        {
-            if (_regions.TryGetValue(region.Key, out LinkedListNode<Region> node) && node.Value == region)
-            {
-                _regions.Remove(region.Key);
-                _recency.Remove(node);
-            }
-        }
-        if (_lastRegion.Value == region) _lastRegion.Value = null;
-    }
-
-    /// <summary>A region, from this thread's last, the kept ones, or made and kept.</summary>
-    private Region RegionAt(int regionRow, int regionColumn)
-    {
-        Region last = _lastRegion.Value;
-        if (last != null && last.Key == (regionRow, regionColumn)) return last;
-
-        Region region;
-        lock (_gate)
-        {
-            var key = (regionRow, regionColumn);
-            if (_regions.TryGetValue(key, out LinkedListNode<Region> node))
-            {
-                _recency.Remove(node);
-                _recency.AddLast(node);
-                region = node.Value;
-            }
-            else
-            {
-                region = new Region(key, () => ComputeRegion(regionRow, regionColumn));
-                _regions[key] = _recency.AddLast(region);
-                while (_recency.Count > CachedRegions)
-                {
-                    _regions.Remove(_recency.First!.Value.Key);
-                    _recency.RemoveFirst();
-                }
-            }
-        }
-
-        _lastRegion.Value = region;
-        return region;
     }
 
     /// <summary>

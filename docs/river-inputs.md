@@ -129,7 +129,8 @@ internal static class TerrainDiffusionHook
 
 A source routing its own rivers can query ground that exists before any river is drawn: `Sea.FindNearest`
 for the coast, `Coarse.Read` for the coarse map, `Routing.ElevationAt` for the 90 m routing surface used
-for Watersheds. If the rivers follow the routing surface, include `Routing.Identity` in `Identity`.
+for Watersheds, `Routing.RainfallAt` for the climate map's rainfall over it. If the rivers follow the
+routing surface or its rainfall, include `TerrainDiffusion.RoutingIdentity` in `Identity`.
 
 ### Building the rivers
 

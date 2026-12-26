@@ -14,9 +14,13 @@ namespace VSTerrainDiffusion.Api;
 /// valleys where the rivers were routed, so the finished terrain follows them, though not this surface:
 /// it has the detail this does not.
 ///
+/// <para>The surface has a rainfall too (<see cref="RainfallAt"/>), for mods that size or place rivers by
+/// rainfall: the climate map's, as it would be over this ground.</para>
+///
 /// <para>May be asked from anywhere, river drawing included: it never waits on the inference device or on
 /// any river. Fixed for a world: the same place always gets the same answer, in any order, on any thread.
-/// Put <see cref="Identity"/> in your source's identity if your rivers follow the surface.</para>
+/// Put <see cref="TerrainDiffusion.RoutingIdentity"/> in your source's identity if your rivers follow the
+/// surface or its rainfall.</para>
 /// </summary>
 public sealed class RoutingMap
 {
@@ -30,12 +34,8 @@ public sealed class RoutingMap
         _world = world;
     }
 
-    /// <summary>
-    /// What the routing surface is made by: changes whenever a version of this mod changes the surface
-    /// (and so where water routed over it runs). The world's models and settings are not in it; Terrain
-    /// Diffusion keeps its stored terrain by those itself.
-    /// </summary>
-    public string Identity => RoutingSurface.Identity;
+    /// <summary>What the routing surface and its rainfall are made by: <see cref="TerrainDiffusion.RoutingIdentity"/>.</summary>
+    public string Identity => TerrainDiffusion.RoutingIdentity;
 
     /// <summary>
     /// The routing surface's elevation at a column, metres above sea level: blended between the centres of
@@ -54,6 +54,29 @@ public sealed class RoutingMap
         catch (Exception e) when (DiffusionWorld.IsFailure(e))
         {
             throw _world.Failure($"The routing surface at ({blockX}, {blockZ})", e);
+        }
+    }
+
+    /// <summary>
+    /// The game's rainfall at a column, 0 to 1, as the climate map would give it if the ground were the
+    /// routing surface: the rainfall byte over 255, as <c>ClimateCondition.Rainfall</c> reads it. The world's
+    /// climate settings and latitude bands are in it; it never builds terrain. It differs from the built
+    /// climate map only as far as the finished ground stands above or below this surface, through the
+    /// temperature that weighs the moisture. Constant over each native pixel.
+    /// </summary>
+    /// <param name="blockX">The column's X.</param>
+    /// <param name="blockZ">The column's Z.</param>
+    /// <exception cref="TerrainQueryException">The model failed.</exception>
+    public float RainfallAt(int blockX, int blockZ)
+    {
+        TerrainDiffusionProvider provider = _world.Admit(QueryNeeds.Nothing, "The routing rainfall");
+        try
+        {
+            return provider.RoutingClimate.RainfallAt(blockX, blockZ) / 255f;
+        }
+        catch (Exception e) when (DiffusionWorld.IsFailure(e))
+        {
+            throw _world.Failure($"The routing rainfall at ({blockX}, {blockZ})", e);
         }
     }
 

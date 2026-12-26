@@ -41,6 +41,7 @@ internal static class TerrainDiffusionHook
 | `Sea.IsSea`, `Sea.FindNearest` | Sea test per column; nearest sea column | Coarse map | Allowed | Allowed |
 | `Routing.ElevationAt`, `Routing.ReadElevations` | Routing surface, metres, 90 m cells | Coarse map | Allowed | Allowed |
 | `Routing.BlockYAt` | Routing surface as a block height | Coarse map | Allowed | Throws |
+| `Routing.RainfallAt` | Climate map rainfall (0–1) over the routing surface | Coarse map | Allowed | Allowed |
 | `Terrain.Column`, `Terrain.Read` | Elevation and surface Y per column | Terrain tiles | Throws | Throws |
 | `Terrain.ReadAsync`, `Terrain.Request` | Same, queued | Terrain tiles | Throws | Waits for `Ready` |
 | `Terrain.EstimateSurfaceY` | Surface Y from the coarse map; never generates | Coarse map | Throws | Throws |
@@ -132,9 +133,16 @@ code must also restrict itself to `Grid`, `Coarse`, `Sea` and `Routing`.
   - Deterministic for a given world.
   - `ElevationAt` interpolates bilinearly between 90 m cell centres.
   - `ReadElevations(area, step)` returns ⌈SizeZ / step⌉ rows of ⌈SizeX / step⌉ values, row-major.
-  - `Routing.Identity` changes whenever a mod version changes the surface. A river input source whose
-    rivers follow the surface should include it in its own `Identity`, so stored terrain is regenerated
-    instead of seaming.
+  - `RainfallAt(x, z)` is the climate map's rainfall (byte / 255, as `ClimateCondition.Rainfall`) as it
+    would be if the ground were the routing surface: the pipeline's climate for that ground, the world's
+    climate settings and latitude bands, and the climate map's rainfall mapping. It differs from the built
+    map only through the temperature of the finished ground. Constant over each native pixel. The climate
+    map itself is read from terrain tiles, so a source routing by rainfall must use this instead.
+  - `TerrainDiffusion.RoutingIdentity` (also `Routing.Identity`) changes whenever a mod version or the
+    config's rainfall mapping changes the surface or its rainfall. A river input source whose rivers follow
+    either should include it in its own `Identity`, so stored terrain is regenerated instead of seaming. It
+    is static: identities are read as the world's tile database opens, before `TerrainDiffusion.World` is
+    set.
 
 ## Errors
 

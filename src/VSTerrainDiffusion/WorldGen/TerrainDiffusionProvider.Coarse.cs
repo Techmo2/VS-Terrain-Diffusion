@@ -361,6 +361,15 @@ public sealed partial class TerrainDiffusionProvider
     private readonly Lazy<RoutingSurface> _routingSurface;
 
     /// <summary>
+    /// The climate map's rainfall over the routing surface (<see cref="WorldGen.RoutingClimate"/>), for mods that
+    /// route rivers by rainfall while they are drawn into the model; built on first use.
+    /// </summary>
+    internal RoutingClimate RoutingClimate => _routingClimate.Value;
+
+    /// <summary>Backing field of <see cref="RoutingClimate"/>.</summary>
+    private readonly Lazy<RoutingClimate> _routingClimate;
+
+    /// <summary>
     /// The coarse elevation at a block position, in the model's own signed-square-root units,
     /// interpolated between the four cells around it.
     /// </summary>

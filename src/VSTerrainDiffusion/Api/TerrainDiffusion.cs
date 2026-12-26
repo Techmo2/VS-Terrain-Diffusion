@@ -1,6 +1,7 @@
 using System;
 using Vintagestory.API.Common;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
 
 namespace VSTerrainDiffusion.Api;
 
@@ -33,6 +34,17 @@ namespace VSTerrainDiffusion.Api;
 /// </summary>
 public static class TerrainDiffusion
 {
+    /// <summary>
+    /// What the routing surface (<see cref="DiffusionWorld.Routing"/>) and its rainfall are made by: changes
+    /// whenever a version of this mod, or the rainfall mapping in its config, changes where water routed over
+    /// them runs. Readable before any world starts, since a river input source's
+    /// <see cref="IRiverInputSource.Identity"/> is read as a world's terrain store opens, before
+    /// <see cref="World"/> is set. The world's models and settings are not in it; Terrain Diffusion keeps its
+    /// stored terrain by those itself.
+    /// </summary>
+    public static string RoutingIdentity =>
+        $"{RoutingSurface.Identity}+{RoutingClimate.IdentityFor(RainfallScale.FromConfig(DiffusionConfig.Instance.WorldGen))}";
+
     /// <summary>Guards the world and the handlers' snapshot.</summary>
     private static readonly object Gate = new();
 

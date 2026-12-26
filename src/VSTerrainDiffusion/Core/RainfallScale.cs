@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace VSTerrainDiffusion.Core;
 
@@ -62,6 +63,13 @@ public sealed class RainfallScale
             moisture ? config.MoistureSpread : config.RainfallSpread,
             config.RainfallBias);
     }
+
+    /// <summary>
+    /// What the mapping is, for identities of things built on it: the same text for the same mapping. Rivers
+    /// routed by rainfall move when it changes (<see cref="WorldGen.RoutingClimate"/>).
+    /// </summary>
+    public string Identity => string.Create(CultureInfo.InvariantCulture,
+        $"{(_useMoisture ? "moisture" : "precipitation")},median{Math.Exp(_logMedian):R},sigma{_sigma:R},bias{_bias:R}");
 
     /// <summary>Converts a column's climate to a 0-255 rainfall value.</summary>
     public int ToRainfall(in Bioclim climate)

@@ -140,6 +140,8 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         _routingSurface = new Lazy<RoutingSurface>(() => new RoutingSurface(
             CoarseSlice, _pipeline.CoarseSpec.WeightChannel, () => _pipeline.Seed, settings,
             _pipeline.NativeResolution, CoarseCellNativePixels));
+        _routingClimate = new Lazy<RoutingClimate>(() => new RoutingClimate(
+            _pipeline, RoutingSurface, settings, RainfallScale.FromConfig(DiffusionConfig.Instance.WorldGen)));
         _settings = settings;
         _logger = logger;
         _detailAmplification = DetailAmplification.For(settings);
