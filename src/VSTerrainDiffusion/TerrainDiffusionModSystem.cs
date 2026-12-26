@@ -199,7 +199,9 @@ public class TerrainDiffusionModSystem : ModSystem
     {
         try
         {
-            InitWorldGenerator();
+            // Setting the world up (the spawn search, placing the spawn) is world generation, whichever thread the
+            // server runs it on: its tiles are what the first player waits for.
+            using (TerrainCaller.ActingFor(TerrainCallerKind.WorldGeneration)) InitWorldGenerator();
         }
         catch (Exception e)
         {
@@ -273,6 +275,7 @@ public class TerrainDiffusionModSystem : ModSystem
         // queue is full of tiles for where the player used to be, and without this the ground they
         // are standing on is generated only once all of that has drained.
         _provider.TileUrgency = (x, z) => PlayerProximity.Urgency(_api?.World, x, z);
+
 
         _water = CreateWater();
         _generator = new GenDiffusionTerra(_api, _provider, _settings, _water);

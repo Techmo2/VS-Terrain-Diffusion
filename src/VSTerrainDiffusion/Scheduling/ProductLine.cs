@@ -149,6 +149,13 @@ internal abstract class ProductLine<TResult> : ProductLine
     /// <inheritdoc/>
     internal sealed override void Accept(in TileRequest request, ConsumerHandle handle, TileConsumer consumer)
     {
+        if (request.IsWithdrawal)
+        {
+            Withdraw(request, consumer);
+            return;
+        }
+        if (request.Slot.Abandoned) return; // withdrawn before it got here
+
         consumer.Statistics.CountRequest();
         var waiter = new Waiter(handle, request.Slot);
 
@@ -194,6 +201,41 @@ internal abstract class ProductLine<TResult> : ProductLine
         else
         {
             product.State = ProductState.AwaitingInputs;
+        }
+    }
+
+    /// <summary>
+    /// Takes back the request into <paramref name="request"/>'s slot: the slot gets an
+    /// <see cref="OperationCanceledException"/>, and a product nobody waits for any more, and not being made, is dropped,
+    /// letting go of the inputs it claimed. A request already delivered, or with a finishing worker, is left as it is:
+    /// its delivery is simply not wanted. Device thread only.
+    /// </summary>
+    private void Withdraw(in TileRequest request, TileConsumer consumer)
+    {
+        if (!_pending.TryGetValue(request.Key, out PendingProduct<TResult> product)) return;
+
+        // A handed-off product's waiters are its worker's; only those who asked since are the device thread's.
+        List<Waiter> waiters = product.State == ProductState.HandedOff ? product.LateWaiters : product.Waiters;
+        ResultSlot slot = request.Slot;
+        int index = waiters.FindIndex(waiter => waiter.Slot == slot);
+        if (index < 0) return;
+
+        Waiter withdrawn = waiters[index];
+        waiters.RemoveAt(index);
+        consumer.Statistics.CountWithdrawn();
+        if (product.State != ProductState.HandedOff)
+        {
+            int asker = product.Askers.FindIndex(entry => entry.Consumer == consumer);
+            if (asker >= 0) product.Askers.RemoveAt(asker);
+        }
+        Deliver(withdrawn, default, new OperationCanceledException("The request was withdrawn."));
+
+        // Wanted by nobody now, and not in a round: forgotten, so its queue entries are skipped as stale.
+        if (product.State is ProductState.AwaitingInputs or ProductState.Ready &&
+            product.Waiters.Count == 0 && product.LateWaiters.Count == 0)
+        {
+            product.State = ProductState.Delivered;
+            Forget(product);
         }
     }
 
@@ -425,7 +467,8 @@ internal abstract class ProductLine<TResult> : ProductLine
         var slot = (ResultSlot<TResult>)waiter.Slot;
         slot.Result = result;
         slot.Error = error;
-        waiter.Handle.Notify(slot.Index);
+        waiter.Handle.Consumer.Statistics.CountDelivered();
+        waiter.Handle.Notify(slot);
     }
 
     /// <summary>Delivers to each of <paramref name="waiters"/>.</summary>

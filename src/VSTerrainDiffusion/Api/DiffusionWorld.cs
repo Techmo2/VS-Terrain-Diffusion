@@ -43,8 +43,10 @@ namespace VSTerrainDiffusion.Api;
 /// new area), so ask them from world generation or a thread of your own, never the server's main thread.
 /// From anywhere else, request instead: the <c>ReadAsync</c> methods return a task, and the
 /// <c>Request</c> methods call you back on the server's main thread. A terrain request takes what is in
-/// memory and the world's tile database at once, and queues only what the model has to make, with every
-/// other mod's requests, nearest a player first (<see cref="RequestPriority"/>).</para>
+/// memory and the world's tile database at once, and asks the device only for what the model has to make,
+/// nearest a player first, with no thread waiting on it. Every mod's normal requests share one fair share of the
+/// device, and their background requests another (<see cref="RequestPriority"/>): neither can hold up the world's
+/// own chunks, nor be held up by them.</para>
 ///
 /// <para><b>Failure.</b> A question the model cannot answer throws <see cref="TerrainQueryException"/>;
 /// one asked of a world that has ended throws <see cref="ObjectDisposedException"/>.</para>
@@ -75,7 +77,6 @@ public sealed class DiffusionWorld
         _provider = provider;
         _logger = logger;
         _mainThread = mainThread;
-        Requests = new TileRequestQueue(provider, () => Ended(null));
         Grid = new WorldGrid(provider);
         Coarse = new CoarseMap(this);
         Sea = new SeaMap(this);
@@ -125,15 +126,14 @@ public sealed class DiffusionWorld
     /// <summary>Says the world is set up and its height mapping final.</summary>
     internal void MarkReady() => _ready.TrySetResult();
 
-    /// <summary>The tiles terrain requests are waiting on the model for, shared by every mod's requests.</summary>
-    internal TileRequestQueue Requests { get; }
-
-    /// <summary>Ends the world: every question from here on throws, and every request still waiting fails.</summary>
+    /// <summary>
+    /// Ends the world: every question from here on throws. Requests still waiting on the device fail when its terrain
+    /// is disposed, which follows at once.
+    /// </summary>
     internal void End()
     {
         _ended = true;
         _ready.TrySetCanceled();
-        Requests.Dispose();
     }
 
     /// <summary>

@@ -19,11 +19,17 @@ internal abstract class ResultSlot
 
     /// <summary>Why the product could not be made, when it could not; null otherwise.</summary>
     public Exception Error { get; internal set; }
+
+    /// <summary>
+    /// Whether its requester gave up on it before the request reached the device (a request handle's cancelled task),
+    /// so the request is skipped. Any thread.
+    /// </summary>
+    internal virtual bool Abandoned => false;
 }
 
 /// <summary>A result slot for products of type <typeparamref name="TResult"/>.</summary>
 /// <typeparam name="TResult">The product type.</typeparam>
-internal sealed class ResultSlot<TResult> : ResultSlot
+internal class ResultSlot<TResult> : ResultSlot
 {
     /// <summary>A slot at <paramref name="index"/>.</summary>
     public ResultSlot(int index) : base(index) { }

@@ -144,6 +144,7 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
     public IEnumerable<string> Describe()
     {
         yield return $"Watersheds chunk pins: {WatershedsChunkPins.Describe() ?? "off"}";
+        yield return $"Watersheds device share: {WatershedsTileCaller.Describe() ?? "counted with other mods"}";
         yield return $"Watersheds pause reads: {WatershedsPauseReads.Describe() ?? "off"}";
         yield return $"Watersheds validation: {WatershedsValidation.Describe() ?? "off"}";
         yield return $"Watersheds stream decoration climate: {WatershedsDecorationClimate.Describe() ?? "vanilla's climate noise"}";

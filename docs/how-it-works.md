@@ -80,6 +80,42 @@ excess curvature at pixel centres from 13 % to 2 %; the share of level ground wa
 Ground lowered after the model (Rivers valleys, chunk-edge tapers) is computed on the unrounded height
 and rounded to blocks once.
 
+## Tile scheduling
+
+Terrain is made in tiles by one **device thread**, which owns the models and their caches. It never waits
+for anyone: everything else asks it for tiles and is told when they are made.
+
+- **Consumers.** Every request comes from a consumer, a kind of work asking for tiles:
+
+  | Consumer | Who | Weight | Order |
+  | --- | --- | --- | --- |
+  | World generation | The game's chunk threads; spawn search and placement | 2 | Nearest a player |
+  | Watersheds | Algernon's Watersheds' work items (its stream network) | 2 | Nearest a player |
+  | Terrain sampler | Algernon's Terrain Sampler (Fast Map, ChunkLOD, GhostChunks) | 1 | Nearest a player |
+  | Terrain requests, Background requests | Other mods' `Terrain.ReadAsync` and `Request` ([API](terrain-api.md#priority-and-fair-shares)) | 1 | Nearest a player; as asked |
+  | Commands | `/tdiff` commands | 1 | As asked |
+  | Pregeneration | `/tdiff pregen` | 1 | As asked |
+  | Chunk peeks | Chunk previews | 1 | Nearest a player |
+  | Other mods | Any other thread, the server main thread included | 1 | Nearest a player |
+
+- **Rounds.** Each round, every consumer with tiles waiting is served its share by weight, charged by the
+  model work its tiles actually cost (deficit round robin); a consumer with nothing waiting gives its share
+  to the others. Tiles from several consumers share model windows and batches. No consumer can hold up
+  another's tiles, however much it asks.
+- **Notices, not callbacks.** A request names a slot in the asking thread's own result buffer. The device
+  fills the slot and posts its index to that thread; no code of the asker runs on the device's threads.
+  Other mods' API requests complete tasks instead, so nothing waits on the device at all. A cancelled
+  request is withdrawn, and a tile nobody else wants is never made.
+- **Inputs first.** A tile joins a round only once the river windows steering it are drawn
+  ([river inputs](river-inputs.md#scheduling)) and the tile database has been read. Drawings run other
+  mods' code on drawing threads; a slow or stuck one holds up only the tiles that need it, and one drawing
+  for 30 s is logged with the consumers waiting for it.
+- **Memory.** Made tiles are published for every thread without locks. Speculative tiles (pregeneration,
+  peeks, background requests, the terrain sampler) are evicted first.
+
+`/tdiff status` lists each consumer's share of the device, what it has asked for, what is in flight and
+what is queued.
+
 ## Climate
 
 The model predicts four WorldClim variables alongside elevation; `seasonal` worlds also get the shape of

@@ -459,6 +459,9 @@ public static class WatershedsCompat
         int worldX = chunk.X * 32 + chunkIndex2d % 32;
         int worldZ = chunk.Z * 32 + chunkIndex2d / 32;
 
+        // World generation's, on whichever thread Watersheds' column loop runs it: the loop hands columns to pool
+        // threads, which are no chunk thread of the game's (TerrainCaller).
+        TerrainCallerKind caller = TerrainCaller.Enter(TerrainCallerKind.WorldGeneration);
         try
         {
             TerrainTile tile = _provider.GetTileAt(worldX, worldZ, ref _tile);
@@ -477,6 +480,10 @@ public static class WatershedsCompat
         catch (Exception e) when (StopsTheGame(e))
         {
             throw ChunkBuildFailed(chunk.X, chunk.Z, e);
+        }
+        finally
+        {
+            TerrainCaller.Leave(caller);
         }
 
         return false;

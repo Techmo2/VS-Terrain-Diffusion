@@ -87,8 +87,9 @@ internal abstract class TileConsumer : DeficitRoundRobin.IQueue
     {
         while (_waiting.TryPeek(out PendingProduct product, out _))
         {
-            // Planned for another consumer, or queued twice by this one: already on its way.
-            if (product.State == ProductState.Ready)
+            // Planned for another consumer, or queued twice by this one: already on its way. Withdrawn by this one
+            // since: someone else's to pay for.
+            if (product.State == ProductState.Ready && AskedFor(product))
             {
                 cost = Line.MarginalCost(product);
                 return true;
@@ -98,6 +99,16 @@ internal abstract class TileConsumer : DeficitRoundRobin.IQueue
 
         Statistics.Waiting = 0;
         cost = 0;
+        return false;
+    }
+
+    /// <summary>Whether this consumer still asks for <paramref name="product"/>. Device thread only.</summary>
+    private bool AskedFor(PendingProduct product)
+    {
+        foreach ((TileConsumer consumer, long _) in product.Askers)
+        {
+            if (consumer == this) return true;
+        }
         return false;
     }
 
@@ -126,6 +137,9 @@ internal abstract class TileConsumer : DeficitRoundRobin.IQueue
 /// <typeparam name="TResult">The product type.</typeparam>
 internal sealed class TileConsumer<TResult> : TileConsumer
 {
+    /// <summary>What it asks for.</summary>
+    private readonly ProductLine<TResult> _line;
+
     /// <summary>Each thread's handle, made and registered on its first use.</summary>
     private readonly ThreadLocal<ConsumerHandle<TResult>> _handles;
 
@@ -133,6 +147,7 @@ internal sealed class TileConsumer<TResult> : TileConsumer
     internal TileConsumer(string name, ProductLine<TResult> line, ConsumerOrder order, double weight)
         : base(name, line, order, weight)
     {
+        _line = line;
         _handles = new ThreadLocal<ConsumerHandle<TResult>>(() =>
         {
             var handle = new ConsumerHandle<TResult>(this, line);
@@ -141,8 +156,29 @@ internal sealed class TileConsumer<TResult> : TileConsumer
         });
     }
 
+    /// <summary>The consumer's request handle, for callers that must not wait; made on first use.</summary>
+    private RequestHandle<TResult> _requests;
+
     /// <summary>The calling thread's handle, made on first use.</summary>
     public ConsumerHandle<TResult> ForCurrentThread() => _handles.Value;
+
+    /// <summary>
+    /// The consumer's request handle (<see cref="RequestHandle{TResult}"/>): requests from any thread, answered as
+    /// tasks. Made and registered on first use. Any thread.
+    /// </summary>
+    public RequestHandle<TResult> Requests
+    {
+        get
+        {
+            RequestHandle<TResult> handle = Volatile.Read(ref _requests);
+            if (handle != null) return handle;
+
+            var made = new RequestHandle<TResult>(this, _line);
+            handle = Interlocked.CompareExchange(ref _requests, made, null) ?? made;
+            if (handle == made) Scheduler.Register(made);
+            return handle;
+        }
+    }
 
     /// <summary>The product at <paramref name="key"/>, waiting for it if need be (see <see cref="ConsumerHandle{TResult}.Get"/>).</summary>
     /// <param name="key">What to make.</param>
@@ -154,18 +190,30 @@ internal sealed class TileConsumer<TResult> : TileConsumer
 }
 
 /// <summary>
-/// What a consumer has been served and is waiting for: written by the device thread, read by anyone (status), each
-/// figure on its own, so a reader may see one figure a round newer than another.
+/// What a consumer has been served and is waiting for: written by the device thread (deliveries also by the finishing
+/// workers), read by anyone (status), each figure on its own, so a reader may see one figure a round newer than
+/// another.
 /// </summary>
 internal sealed class ConsumerStatistics
 {
     private long _requests;
+    private long _delivered;
+    private long _withdrawn;
     private long _served;
     private long _costMicro;
     private int _waiting;
 
     /// <summary>Requests received.</summary>
     public long Requests => Volatile.Read(ref _requests);
+
+    /// <summary>Requests answered: with the product, its failure, or the withdrawal's cancellation.</summary>
+    public long Delivered => Interlocked.Read(ref _delivered);
+
+    /// <summary>Requests received and not answered yet: queued, waiting for inputs, being made or being finished.</summary>
+    public long InFlight => Math.Max(0, Requests - Delivered);
+
+    /// <summary>Requests withdrawn before they were delivered (<see cref="RequestHandle{TResult}"/> cancellations).</summary>
+    public long Withdrawn => Volatile.Read(ref _withdrawn);
 
     /// <summary>Products planned on its behalf (not counting those it shared with another consumer's request).</summary>
     public long Served => Volatile.Read(ref _served);
@@ -182,6 +230,12 @@ internal sealed class ConsumerStatistics
 
     /// <summary>Counts a request. Device thread only.</summary>
     internal void CountRequest() => Volatile.Write(ref _requests, _requests + 1);
+
+    /// <summary>Counts a request answered. Any Terrain Diffusion thread.</summary>
+    internal void CountDelivered() => Interlocked.Increment(ref _delivered);
+
+    /// <summary>Counts a request withdrawn. Device thread only.</summary>
+    internal void CountWithdrawn() => Volatile.Write(ref _withdrawn, _withdrawn + 1);
 
     /// <summary>Counts a product planned for it, costing <paramref name="cost"/>. Device thread only.</summary>
     internal void Charge(double cost)

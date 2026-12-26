@@ -164,7 +164,8 @@ public sealed class TerrainMap
 
     /// <summary>
     /// A request's work: waits for the world to be ready, takes the tiles memory and the tile database have,
-    /// queues the rest for the model, and copies the area out of them all.
+    /// asks the device for the rest, and copies the area out of them all. A device that stopped under it is the
+    /// world's end, or a failure.
     /// </summary>
     private async Task<TerrainPatch> Requested(TerrainDiffusionProvider provider, BlockArea area,
                                                RequestPriority priority, CancellationToken cancellation)
@@ -178,12 +179,16 @@ public sealed class TerrainMap
             (Dictionary<(int X, int Z), TerrainTile> tiles, List<(int X, int Z)> missing) =
                 await Task.Run(() => KnownTiles(provider, area), cancellation).ConfigureAwait(false);
 
-            TerrainTile[] made = await _world.Requests.Make(missing, priority, cancellation).ConfigureAwait(false);
+            // Behind the world's own chunks as each kind's share allows (TerrainCallerKind), with no thread waiting.
+            TerrainCallerKind kind = priority == RequestPriority.Background
+                ? TerrainCallerKind.BackgroundRequests
+                : TerrainCallerKind.TerrainRequests;
+            TerrainTile[] made = await provider.RequestTiles(missing, kind, cancellation).ConfigureAwait(false);
             for (int i = 0; i < made.Length; i++) tiles[missing[i]] = made[i];
 
             return CopyColumns(provider, area, (tileX, tileZ) => tiles[(tileX, tileZ)], cancellation);
         }
-        catch (Exception e) when (DiffusionWorld.IsFailure(e))
+        catch (Exception e) when (DiffusionWorld.IsFailure(e) || e is ObjectDisposedException)
         {
             throw _world.Failure($"The terrain over {area}", e);
         }

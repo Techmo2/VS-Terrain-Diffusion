@@ -20,6 +20,9 @@ internal interface IAwaitsDrawings
 
     /// <summary>How many of the windows it waits for are not drawn yet.</summary>
     int MissingDrawings { get; set; }
+
+    /// <summary>The consumers that asked for it, for the stall report (<see cref="DrawingStallWatch"/>).</summary>
+    IReadOnlyList<(TileConsumer Consumer, long Urgency)> Askers { get; }
 }
 
 /// <summary>
@@ -74,6 +77,9 @@ internal sealed class RiverInputDrawing : IRiverControlSource
 
     /// <summary>Wakes the device thread when a drawing comes back or a worker goes idle; set by <see cref="AttachTo"/>.</summary>
     private Action _wake = () => { };
+
+    /// <summary>Reports windows that have been drawing a long time.</summary>
+    private readonly DrawingStallWatch _stalls;
 
     // ---------------------------------------------------------------- the device thread's
 
@@ -146,10 +152,19 @@ internal sealed class RiverInputDrawing : IRiverControlSource
 
         /// <summary>Its place among the unclaimed drawings, while it is there.</summary>
         public LinkedListNode<Entry> UnclaimedNode;
+
+        /// <summary>When it was posted to a worker, in <see cref="Environment.TickCount64"/> milliseconds.</summary>
+        public long DrawingSince;
+
+        /// <summary>When its drawing is next reported as stalled, if still drawing (<see cref="DrawingStallWatch"/>).</summary>
+        public long NextStallReport;
+
+        /// <summary>Where its worker says its drawing is, while drawing.</summary>
+        public DrawingProgress Progress;
     }
 
-    /// <summary>A window posted to a worker, at the urgency it was posted at.</summary>
-    private readonly record struct DrawJob(Entry Entry, long Urgency);
+    /// <summary>A window posted to a worker, at the urgency it was posted at, with the progress its worker keeps.</summary>
+    private readonly record struct DrawJob(Entry Entry, long Urgency, DrawingProgress Progress);
 
     /// <summary>A worker's answer: the drawing, or what stopped it.</summary>
     private readonly record struct DrawResult(Entry Entry, RiverDrawing Drawing, Exception Error);
@@ -168,6 +183,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     {
         _drawer = new RiverWindowDrawer(sources, settings, logger, coarseSea);
         _routing = routing;
+        _stalls = new DrawingStallWatch(logger);
         _workers = new WorkerPool<DrawJob>("tdiff rivers", DrawingWorkers, "river drawing worker", SchedulerThreads.Drawer,
             DrawOne, (job, error) => _drawn.Enqueue(new DrawResult(job.Entry, null, error)), () => _wake());
         // A world with no calibration to come has its heights from the start.
@@ -257,7 +273,8 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <summary>
     /// Takes in the drawings the workers have finished: each waiter whose last missing window this was is
     /// <paramref name="ready"/>; each waiting on a window whose drawing failed is <paramref name="failed"/>. Then posts
-    /// the most urgent waiting windows to idle workers. Device thread only.
+    /// the most urgent waiting windows to idle workers, and reports drawings that have taken very long
+    /// (<see cref="DrawingStallWatch"/>). Device thread only.
     /// </summary>
     public void Drain(Action<IAwaitsDrawings> ready, Action<IAwaitsDrawings, Exception> failed)
     {
@@ -287,6 +304,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource
             }
         }
         Dispatch();
+        _stalls.Look(_entries.Values);
     }
 
     /// <summary>
@@ -348,7 +366,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <inheritdoc/>
     public string Status =>
         $"river inputs {_drawer.Sources}: {_drawer.Status}, {Volatile.Read(ref _drawingCount)} drawing now, " +
-        $"{Volatile.Read(ref _waitingCount)} waiting" + (_routing == null ? "" : "; " + _routing.Status);
+        $"{Volatile.Read(ref _waitingCount)} waiting" + (_routing == null ? "" : "; " + _routing.Status) + _stalls.Status;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -465,9 +483,11 @@ internal sealed class RiverInputDrawing : IRiverControlSource
                 _workers.Start();
                 _started = true;
             }
-            if (!_workers.TryPostToIdle(new DrawJob(entry, urgency))) break;
+            var job = new DrawJob(entry, urgency, new DrawingProgress());
+            if (!_workers.TryPostToIdle(job)) break;
             _queue.Dequeue();
             entry.State = EntryState.Drawing;
+            _stalls.Started(entry, job.Progress);
         }
         CountStates();
     }
@@ -496,8 +516,9 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         Exception error = null;
         try
         {
+            if (_routing != null) job.Progress.Step = "routing on the draft";
             WindowRoutes routes = _routing?.Prepare(job.Entry.Key);
-            drawing = _drawer.Draw(job.Entry.Key, routes, job.Urgency);
+            drawing = _drawer.Draw(job.Entry.Key, routes, job.Urgency, job.Progress);
         }
         catch (Exception e)
         {

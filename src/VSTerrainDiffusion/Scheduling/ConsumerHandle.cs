@@ -5,6 +5,39 @@ using System.Threading;
 namespace VSTerrainDiffusion.Scheduling;
 
 /// <summary>
+/// A connection to the scheduler on behalf of a <see cref="TileConsumer"/>: where requests come from, and how their
+/// submitter is told a product is in its slot. Two kinds: a thread's own (<see cref="ConsumerHandle{TResult}"/>), for
+/// callers that wait, and a consumer's request handle (<see cref="RequestHandle{TResult}"/>), for callers on any thread
+/// that must not.
+///
+/// <para><b>Nothing to hold on to.</b> A notice only says a slot is filled: no code of the consumer runs on Terrain
+/// Diffusion's threads, and the notice itself never waits for anyone.</para>
+/// </summary>
+internal abstract class ConsumerHandle
+{
+    /// <summary>A handle for <paramref name="consumer"/>.</summary>
+    protected ConsumerHandle(TileConsumer consumer) => Consumer = consumer;
+
+    /// <summary>Whom the requests are counted against.</summary>
+    public TileConsumer Consumer { get; }
+
+    /// <summary>Takes the next request submitted, if any. The device thread only.</summary>
+    internal abstract bool TryTakeSubmission(out TileRequest request);
+
+    /// <summary>Whether requests are waiting to be taken. The device thread only.</summary>
+    internal abstract bool HasSubmissions { get; }
+
+    /// <summary>Whether nothing will be submitted any more, so the handle can be forgotten once drained. Any thread.</summary>
+    internal abstract bool IsEnded { get; }
+
+    /// <summary>
+    /// Tells the submitter that <paramref name="slot"/> now holds its product or error. Any Terrain Diffusion thread,
+    /// after writing the slot; never blocks.
+    /// </summary>
+    internal abstract void Notify(ResultSlot slot);
+}
+
+/// <summary>
 /// One thread's connection to the scheduler, on behalf of a <see cref="TileConsumer"/>: io_uring's submission and
 /// completion queues, per thread.
 ///
@@ -26,64 +59,24 @@ namespace VSTerrainDiffusion.Scheduling;
 /// using it from another thread throws, so the single-producer and single-consumer guarantees cannot be broken
 /// quietly.</para>
 /// </summary>
-internal abstract class ConsumerHandle
-{
-    /// <summary>The owning thread's managed id.</summary>
-    private readonly int _ownerId;
-
-    /// <summary>A handle for the current thread.</summary>
-    protected ConsumerHandle(TileConsumer consumer)
-    {
-        Consumer = consumer;
-        Owner = Thread.CurrentThread;
-        _ownerId = Environment.CurrentManagedThreadId;
-    }
-
-    /// <summary>Whom the thread's requests are counted against.</summary>
-    public TileConsumer Consumer { get; }
-
-    /// <summary>The thread that owns the handle; the device thread forgets the handle once it has ended.</summary>
-    internal Thread Owner { get; }
-
-    /// <summary>Requests, from the owner to the device thread.</summary>
-    internal SpscQueue<TileRequest> Submissions { get; } = new();
-
-    /// <summary>Indices of filled slots, from Terrain Diffusion to the owner.</summary>
-    protected MpscQueue<int> Completions { get; } = new();
-
-    /// <summary>What the owner sleeps on while it waits for a notice.</summary>
-    protected Parker Parker { get; } = new();
-
-    /// <summary>
-    /// Posts a filled slot's index and wakes the owner. Any Terrain Diffusion thread, after writing the slot; never
-    /// blocks.
-    /// </summary>
-    /// <param name="slotIndex">The slot now holding its product or error.</param>
-    internal void Notify(int slotIndex)
-    {
-        Completions.Enqueue(slotIndex);
-        Parker.Unpark();
-    }
-
-    /// <summary>Throws unless called on the owning thread.</summary>
-    /// <exception cref="InvalidOperationException">Called from another thread.</exception>
-    protected void CheckOwner()
-    {
-        if (Environment.CurrentManagedThreadId != _ownerId)
-        {
-            throw new InvalidOperationException(
-                $"A {Consumer.Name} handle was used from a thread other than its own; " +
-                "each thread gets its own handle from TileConsumer.ForCurrentThread().");
-        }
-    }
-}
-
 /// <summary>A handle for a consumer of products of type <typeparamref name="TResult"/>.</summary>
 /// <typeparam name="TResult">The product type.</typeparam>
 internal sealed class ConsumerHandle<TResult> : ConsumerHandle
 {
+    /// <summary>The owning thread's managed id.</summary>
+    private readonly int _ownerId;
+
     /// <summary>Where the products come from; read directly for products already made.</summary>
     private readonly ProductLine<TResult> _line;
+
+    /// <summary>Requests, from the owner to the device thread.</summary>
+    private readonly SpscQueue<TileRequest> _submissions = new();
+
+    /// <summary>Indices of filled slots, from Terrain Diffusion to the owner.</summary>
+    private readonly MpscQueue<int> _completions = new();
+
+    /// <summary>What the owner sleeps on while it waits for a notice.</summary>
+    private readonly Parker _parker = new();
 
     /// <summary>The owner's result slots.</summary>
     private readonly ResultBuffer<TResult> _buffer = new();
@@ -95,7 +88,43 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
     private readonly Queue<int> _stashed = new();
 
     /// <summary>A handle for the current thread. Made by its consumer, which registers it.</summary>
-    internal ConsumerHandle(TileConsumer consumer, ProductLine<TResult> line) : base(consumer) => _line = line;
+    internal ConsumerHandle(TileConsumer consumer, ProductLine<TResult> line) : base(consumer)
+    {
+        _line = line;
+        Owner = Thread.CurrentThread;
+        _ownerId = Environment.CurrentManagedThreadId;
+    }
+
+    /// <summary>The thread that owns the handle; the device thread forgets the handle once it has ended.</summary>
+    internal Thread Owner { get; }
+
+    /// <inheritdoc/>
+    internal override bool TryTakeSubmission(out TileRequest request) => _submissions.TryDequeue(out request);
+
+    /// <inheritdoc/>
+    internal override bool HasSubmissions => !_submissions.IsEmpty;
+
+    /// <inheritdoc/>
+    internal override bool IsEnded => !Owner.IsAlive;
+
+    /// <summary>Posts the filled slot's index and wakes the owner.</summary>
+    internal override void Notify(ResultSlot slot)
+    {
+        _completions.Enqueue(slot.Index);
+        _parker.Unpark();
+    }
+
+    /// <summary>Throws unless called on the owning thread.</summary>
+    /// <exception cref="InvalidOperationException">Called from another thread.</exception>
+    private void CheckOwner()
+    {
+        if (Environment.CurrentManagedThreadId != _ownerId)
+        {
+            throw new InvalidOperationException(
+                $"A {Consumer.Name} handle was used from a thread other than its own; " +
+                "each thread gets its own handle from TileConsumer.ForCurrentThread().");
+        }
+    }
 
     /// <summary>Requests submitted and not yet released.</summary>
     public int Outstanding => _buffer.InUse;
@@ -121,7 +150,7 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
         }
         try
         {
-            Submissions.Enqueue(new TileRequest(key, urgency, slot));
+            _submissions.Enqueue(new TileRequest(key, urgency, slot));
         }
         finally
         {
@@ -145,7 +174,7 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
             index = _stashed.Dequeue();
             return true;
         }
-        return Completions.TryDequeue(out index);
+        return _completions.TryDequeue(out index);
     }
 
     /// <summary>Sleeps until a notice arrives, or returns at once if one has. May return early. Owner only.</summary>
@@ -153,7 +182,7 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
     {
         CheckOwner();
         _line.CheckMayWait();
-        if (_stashed.Count == 0 && Completions.IsEmpty) Parker.Park();
+        if (_stashed.Count == 0 && _completions.IsEmpty) _parker.Park();
     }
 
     /// <summary>The slot at <paramref name="index"/>. Owner only.</summary>
@@ -192,12 +221,12 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
         int mine = Submit(key, urgency);
         while (true)
         {
-            while (Completions.TryDequeue(out int done))
+            while (_completions.TryDequeue(out int done))
             {
                 if (done == mine) return Take(mine, key);
                 _stashed.Enqueue(done);
             }
-            Parker.Park();
+            _parker.Park();
         }
     }
 
@@ -235,7 +264,7 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
         Exception failure = null;
         while (waiting.Count > 0)
         {
-            while (waiting.Count > 0 && Completions.TryDequeue(out int done))
+            while (waiting.Count > 0 && _completions.TryDequeue(out int done))
             {
                 if (!waiting.Remove(done, out int position))
                 {
@@ -252,7 +281,7 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
                     failure ??= e;
                 }
             }
-            if (waiting.Count > 0) Parker.Park();
+            if (waiting.Count > 0) _parker.Park();
         }
         if (failure != null) throw failure;
         return results;

@@ -49,67 +49,77 @@ public sealed class TerrainDiffusionCommands
             .RequiresPrivilege(Privilege.controlserver)
             .BeginSubCommand("status")
                 .WithDescription("Show the model, device and world scaling in use")
-                .HandleWith(OnStatus)
+                .HandleWith(Charged(OnStatus))
             .EndSubCommand()
             .BeginSubCommand("gpulimit")
                 .WithDescription("Show or set the share of the time inference may keep the device busy")
                 .WithArgs(parsers.OptionalInt("percent"))
-                .HandleWith(OnGpuLimit)
+                .HandleWith(Charged(OnGpuLimit))
             .EndSubCommand()
             .BeginSubCommand("map")
                 .WithDescription("Show the address of the debug map, if it is running")
-                .HandleWith(OnMap)
+                .HandleWith(Charged(OnMap))
             .EndSubCommand()
             .BeginSubCommand("here")
                 .WithDescription("Show the model's elevation and climate at your position")
                 .RequiresPlayer()
-                .HandleWith(_readouts.OnHere)
+                .HandleWith(Charged(_readouts.OnHere))
             .EndSubCommand()
             .BeginSubCommand("season")
                 .WithDescription("Show the seasonal temperature and rainfall cycle at a position")
                 .WithArgs(parsers.Int("x"), parsers.Int("z"))
-                .HandleWith(_readouts.OnSeason)
+                .HandleWith(Charged(_readouts.OnSeason))
             .EndSubCommand()
             .BeginSubCommand("climate")
                 .WithDescription("Show the climate other mods see at a position: monthly temperature and rain, diurnal range, Köppen class")
                 .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
-                .HandleWith(_readouts.OnClimate)
+                .HandleWith(Charged(_readouts.OnClimate))
             .EndSubCommand()
             .BeginSubCommand("rivers")
                 .WithDescription("Show the Rivers network around a position (diagnostics)")
                 .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
-                .HandleWith(OnRivers)
+                .HandleWith(Charged(OnRivers))
             .EndSubCommand()
             .BeginSubCommand("tiles")
                 .WithDescription("Show this world's tile database, or empty it with 'clear'")
                 .WithArgs(parsers.OptionalWord("clear"))
-                .HandleWith(OnTiles)
+                .HandleWith(Charged(OnTiles))
             .EndSubCommand()
             .BeginSubCommand("pregen")
                 .WithDescription("Pregenerate into the tile database: [circle|square] <radius> [x z], " +
                                  "rect <north/south> <east/west> [x z], or stop. No argument: progress")
                 .WithArgs(parsers.OptionalWord("shape|radius|stop"), parsers.OptionalWord("radius|x"),
                           parsers.OptionalWord("x|z|radius"), parsers.OptionalWord("z|x"), parsers.OptionalWord("z"))
-                .HandleWith(OnPregen)
+                .HandleWith(Charged(OnPregen))
             .EndSubCommand()
             .BeginSubCommand("render")
                 .WithDescription("Top-down PNG render to TerrainDiffusionRenders/<name>: <size> [x z] [name], or stop. " +
                                  "No argument: progress")
                 .WithArgs(parsers.OptionalWord("size|stop"), parsers.OptionalWord("x|name"), parsers.OptionalWord("z|x"),
                           parsers.OptionalWord("name|z"))
-                .HandleWith(OnRender)
+                .HandleWith(Charged(OnRender))
             .EndSubCommand()
             .BeginSubCommand("coast")
                 .WithDescription("Show the nearest coarse-model sea to a position and a shore block (diagnostics)")
                 .WithArgs(parsers.OptionalInt("x"), parsers.OptionalInt("z"))
-                .HandleWith(OnCoast)
+                .HandleWith(Charged(OnCoast))
             .EndSubCommand()
             .BeginSubCommand("column")
                 .WithDescription("Show the generated block column at a position (diagnostics)")
                 .WithArgs(parsers.Int("x"), parsers.Int("z"))
-                .HandleWith(_readouts.OnColumn)
+                .HandleWith(Charged(_readouts.OnColumn))
             .EndSubCommand();
     }
+
+    /// <summary>
+    /// A command handler whose terrain reads are the commands' (<see cref="TerrainCallerKind.Commands"/>): a share of
+    /// the device of their own, so a typed command neither waits behind a flood of other mods' requests nor holds up
+    /// the world's chunks.
+    /// </summary>
+    private static OnCommandDelegate Charged(OnCommandDelegate handler) => args =>
+    {
+        using (TerrainCaller.ActingFor(TerrainCallerKind.Commands)) return handler(args);
+    };
 
     /// <summary>
     /// The block column two optional int arguments name, or the caller's when either is missing.

@@ -19,7 +19,7 @@ namespace VSTerrainDiffusion.Scheduling;
 /// <item>Has each line make its part of the round, in batches across all consumers.</item>
 /// </list>
 /// <para>It sleeps on its own <see cref="Parker"/> when a step serves nothing, and every submission, notice and job
-/// wakes it.</para>
+/// wakes it; so does the passing of <see cref="IdleLookMilliseconds"/>.</para>
 ///
 /// <para><b>What it never does:</b> wait for another thread, take a lock another thread may hold, or run code that is
 /// not Terrain Diffusion's. A product that needs inputs made elsewhere stays out of the round until they have arrived
@@ -33,6 +33,13 @@ internal sealed class DeviceScheduler : IDisposable
 {
     /// <summary>Most submissions taken from one handle per step, so one flooding thread cannot hold up a step.</summary>
     private const int SubmissionsPerHandlePerStep = 4096;
+
+    /// <summary>
+    /// The longest the device thread sleeps with nothing to do before taking a step anyway, so the lines can look
+    /// at what has been waiting a long time on work made elsewhere (a river drawing stuck in another mod's code) even
+    /// when nothing else happens. A step with nothing to do costs microseconds.
+    /// </summary>
+    private const int IdleLookMilliseconds = 5000;
 
     /// <summary>Steps between looks for handles whose threads have ended.</summary>
     private const int StepsBetweenHandlePrunes = 1024;
@@ -138,12 +145,32 @@ internal sealed class DeviceScheduler : IDisposable
     public TileConsumer<TResult> AddConsumer<TResult>(string name, ProductLine<TResult> line,
                                                       ConsumerOrder order = ConsumerOrder.Arrival, double weight = 1)
     {
-        if (line.Scheduler != this) throw new ArgumentException($"The {line.Name} line is not this scheduler's.", nameof(line));
+        TileConsumer<TResult> consumer = NewConsumer(name, line, order, weight);
+        Add(consumer);
+        return consumer;
+    }
 
-        var consumer = new TileConsumer<TResult>(name, line, order, weight);
+    /// <summary>
+    /// Makes a consumer of <paramref name="line"/>'s products without registering it, for a caller that settles
+    /// which of several candidates to keep first: register only the one kept (<see cref="Add"/>), before or after its
+    /// handles are first used. Any thread.
+    /// </summary>
+    /// <inheritdoc cref="AddConsumer{TResult}"/>
+    public TileConsumer<TResult> NewConsumer<TResult>(string name, ProductLine<TResult> line,
+                                                      ConsumerOrder order = ConsumerOrder.Arrival, double weight = 1)
+    {
+        if (line.Scheduler != this) throw new ArgumentException($"The {line.Name} line is not this scheduler's.", nameof(line));
+        return new TileConsumer<TResult>(name, line, order, weight);
+    }
+
+    /// <summary>
+    /// Registers a consumer made by <see cref="NewConsumer{TResult}"/>. Once only. Any thread; it takes part from the
+    /// device thread's next step.
+    /// </summary>
+    public void Add(TileConsumer consumer)
+    {
         _newConsumers.Enqueue(consumer);
         Wake();
-        return consumer;
     }
 
     /// <summary>Wakes the device thread. Any thread; never blocks.</summary>
@@ -217,7 +244,7 @@ internal sealed class DeviceScheduler : IDisposable
         {
             while (Volatile.Read(ref _state) == Running)
             {
-                if (!Step()) _parker.Park();
+                if (!Step()) _parker.Park(IdleLookMilliseconds);
             }
         }
         catch (Exception e)
@@ -291,13 +318,13 @@ internal sealed class DeviceScheduler : IDisposable
         {
             foreach (ConsumerHandle handle in consumer.Handles)
             {
-                for (int n = 0; n < SubmissionsPerHandlePerStep && handle.Submissions.TryDequeue(out TileRequest request); n++)
+                for (int n = 0; n < SubmissionsPerHandlePerStep && handle.TryTakeSubmission(out TileRequest request); n++)
                 {
                     consumer.Line.Accept(request, handle, consumer);
                 }
 
                 // More left: make sure the next step comes, even if nothing else wakes it.
-                if (!handle.Submissions.IsEmpty) Wake();
+                if (handle.HasSubmissions) Wake();
             }
         }
     }
@@ -320,7 +347,7 @@ internal sealed class DeviceScheduler : IDisposable
     {
         foreach (TileConsumer consumer in _consumers)
         {
-            consumer.Handles.RemoveAll(handle => !handle.Owner.IsAlive && handle.Submissions.IsEmpty);
+            consumer.Handles.RemoveAll(handle => handle.IsEnded && !handle.HasSubmissions);
         }
     }
 

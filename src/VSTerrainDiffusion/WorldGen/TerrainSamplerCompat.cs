@@ -106,6 +106,12 @@ public static class TerrainSamplerCompat
             if (modHeight != null) _harmony.Patch(modHeight, prefix: answerHeight);
             if (modSample != null && _sampleHeight is { CanWrite: true } && _sampleHeight.PropertyType == typeof(int))
                 _harmony.Patch(modSample, postfix: new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(AfterSampleColumn)));
+            if (modSample != null)
+            {
+                _harmony.Patch(modSample,
+                    prefix: new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(EnterSampler)),
+                    finalizer: new HarmonyMethod(typeof(TerrainSamplerCompat), nameof(LeaveSampler)));
+            }
 
             api.Logger.Notification(
                 "[{0}] Algernon's Terrain Sampler {1} is installed; its heights now come from the model ({2}).",
@@ -141,16 +147,34 @@ public static class TerrainSamplerCompat
         m => m.Name == name && m.GetParameters() is { Length: 1 } p && p[0].ParameterType.Name == "WorldMapCoordinate");
 
     /// <summary>
-    /// The surface Y the model gives a <c>WorldMapCoordinate</c>, in the configured sampler mode.
+    /// The surface Y the model gives a <c>WorldMapCoordinate</c>, in the configured sampler mode. Tiles it makes are
+    /// the sampler's (<see cref="TerrainCallerKind.TerrainSampler"/>): its own share of the device, behind none of
+    /// world generation's and never holding it up.
     /// </summary>
-    private static int Height(object coordinate) =>
-        _provider.SampleSurfaceY((int)_x.GetValue(coordinate), (int)_z.GetValue(coordinate),
-            DiffusionConfig.Instance.TerrainSamplerHeight switch
-            {
-                "coarse" => SurfaceSampleMode.Coarse,
-                "stored" => SurfaceSampleMode.Stored,
-                _ => SurfaceSampleMode.Full
-            });
+    private static int Height(object coordinate)
+    {
+        using (TerrainCaller.ActingFor(TerrainCallerKind.TerrainSampler))
+        {
+            return _provider.SampleSurfaceY((int)_x.GetValue(coordinate), (int)_z.GetValue(coordinate),
+                DiffusionConfig.Instance.TerrainSamplerHeight switch
+                {
+                    "coarse" => SurfaceSampleMode.Coarse,
+                    "stored" => SurfaceSampleMode.Stored,
+                    _ => SurfaceSampleMode.Full
+                });
+        }
+    }
+
+    /// <summary>
+    /// Harmony prefix of the sampler's public <c>SampleColumn</c>: everything the sample reads from this mod -
+    /// through Watersheds' answers too, when the sampler hands it the column - is the sampler's, until
+    /// <see cref="LeaveSampler"/>.
+    /// </summary>
+    private static void EnterSampler(out TerrainCallerKind __state) =>
+        __state = TerrainCaller.Enter(TerrainCallerKind.TerrainSampler);
+
+    /// <summary>Harmony finalizer pairing <see cref="EnterSampler"/>, run whether the sample returned or threw.</summary>
+    private static void LeaveSampler(TerrainCallerKind __state) => TerrainCaller.Leave(__state);
 
     /// <summary>
     /// Harmony prefix of both <c>GetBlockColumnHeight</c>s: the whole answer, so neither the sampler's vanilla

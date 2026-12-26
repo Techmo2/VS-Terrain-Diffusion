@@ -54,8 +54,11 @@ new Watersheds worlds drain to it.
 - Nothing is drawn while a new world's height calibration can still change the block-to-metre mapping.
   Terrain generated before then (spawn search, calibration probes) is discarded and regenerated with
   rivers.
-- `/tdiff status` reports windows drawn, drawing and waiting, source failures a retry recovered, and each
-  terrain consumer's share of the device.
+- A window drawing for 30 s is logged with the source drawing it and the consumers whose tiles wait for
+  it, and again each time its time doubles. Report only: a slow drawing finishes on its own, and a stuck
+  one is the source's to fix.
+- `/tdiff status` reports windows drawn, drawing and waiting, source failures a retry recovered, a long
+  drawing in progress, and each terrain consumer's share of the device and queue.
 
 ## Writing a source
 

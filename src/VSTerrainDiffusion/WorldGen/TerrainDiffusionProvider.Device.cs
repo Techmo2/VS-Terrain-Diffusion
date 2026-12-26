@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Scheduling;
 using VSTerrainDiffusion.WorldGen.Device;
@@ -13,8 +16,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// what happens around a finished tile).
 ///
 /// <para><b>Consumers</b> are the units of fairness (<see cref="TileConsumer"/>): each with work gets a fair share of
-/// the device every round, and one with none gives its share to the others. The calling thread's consumer is chosen
-/// by what it is doing (<see cref="ConsumerForCaller"/>).</para>
+/// the device every round, and one with none gives its share to the others. Tiles have one consumer per kind of work
+/// asking for them (<see cref="TerrainCallerKind"/>), made the first time that kind asks; the calling thread's is chosen
+/// by what it is doing (<see cref="TerrainCaller"/>).</para>
 /// </summary>
 public sealed partial class TerrainDiffusionProvider : ITileLineHost
 {
@@ -27,14 +31,14 @@ public sealed partial class TerrainDiffusionProvider : ITileLineHost
     /// <summary>The model's draft, block by block; null in a world whose model reads no rivers.</summary>
     private DraftLine _draftLine;
 
-    /// <summary>Tiles for chunk generation and every other caller in earnest.</summary>
-    private TileConsumer<TerrainTile> _worldGeneration;
+    /// <summary>Each kind of work's tile consumer, made the first time it asks. Read without locks.</summary>
+    private readonly ConcurrentDictionary<TerrainCallerKind, TileConsumer<TerrainTile>> _tileConsumers = new();
 
-    /// <summary>Tiles for chunk peeks (<see cref="ChunkPeekScope"/>): speculative, thrown away.</summary>
-    private TileConsumer<TerrainTile> _peeks;
-
-    /// <summary>Tiles for pregeneration and background requests: speculative, for later, in the order asked.</summary>
-    private TileConsumer<TerrainTile> _pregeneration;
+    /// <summary>
+    /// The kind of work behind each tile consumer, for the tile line's questions about who asked (speculatively, for
+    /// pregeneration). Entered before the consumer can be seen, so it is always there for one that can.
+    /// </summary>
+    private readonly ConcurrentDictionary<TileConsumer, TerrainCallerKind> _callerKinds = new();
 
     /// <summary>Draft blocks for river routing, asked by the drawing workers and code inside a drawing.</summary>
     private TileConsumer<float[]> _routingDraft;
@@ -63,9 +67,8 @@ public sealed partial class TerrainDiffusionProvider : ITileLineHost
         _device = new DeviceScheduler("TerrainDiffusion", lines, () => _tileLine.NominalCost, DeviceFaulted);
         _riverInputs?.AttachTo(_device);
 
-        _worldGeneration = _device.AddConsumer("World generation", _tileLine, ConsumerOrder.Urgency);
-        _peeks = _device.AddConsumer("Chunk peeks", _tileLine, ConsumerOrder.Urgency);
-        _pregeneration = _device.AddConsumer("Pregeneration", _tileLine, ConsumerOrder.Arrival);
+        // World generation's consumer first, so it leads the round-robin order (a tie-break only).
+        TileConsumerFor(TerrainCallerKind.WorldGeneration);
         if (_draftLine != null)
         {
             _routingDraft = _device.AddConsumer("River routing", _draftLine, ConsumerOrder.Urgency);
@@ -74,20 +77,67 @@ public sealed partial class TerrainDiffusionProvider : ITileLineHost
         _device.Start();
     }
 
+    /// <summary>The tile consumer the calling thread asks through: its kind of work's (<see cref="TerrainCaller"/>).</summary>
+    private TileConsumer<TerrainTile> ConsumerForCaller() => TileConsumerFor(TerrainCaller.Current);
+
     /// <summary>
-    /// The tile consumer the calling thread asks through: pregeneration's when it pregenerates, the peeks' inside a
-    /// chunk peek, world generation's otherwise.
+    /// <paramref name="kind"/>'s tile consumer, made and added to the device's rounds the first time it is asked for.
+    /// Any thread. Two threads making the same kind's at once both get the one that was entered first; the other is
+    /// never added.
     /// </summary>
-    private TileConsumer<TerrainTile> ConsumerForCaller() =>
-        _pregenerating ? _pregeneration : ChunkPeekScope.Active ? _peeks : _worldGeneration;
+    internal TileConsumer<TerrainTile> TileConsumerFor(TerrainCallerKind kind)
+    {
+        if (_tileConsumers.TryGetValue(kind, out TileConsumer<TerrainTile> consumer)) return consumer;
+
+        TileConsumer<TerrainTile> made = _device.NewConsumer(kind.Name, _tileLine, kind.Order, kind.Weight);
+        _callerKinds[made] = kind;
+        if (!_tileConsumers.TryAdd(kind, made))
+        {
+            _callerKinds.TryRemove(made, out _);
+            return _tileConsumers[kind];
+        }
+        _device.Add(made);
+        return made;
+    }
+
+    /// <summary>
+    /// Asks for tiles without waiting for them, on behalf of <paramref name="kind"/>: through its consumer's request
+    /// handle (<see cref="RequestHandle{TResult}"/>), so no thread waits on the device. Each tile is ordered by its
+    /// distance from the nearest player, among the kind's own requests. Any thread; never blocks.
+    /// </summary>
+    /// <param name="tiles">Tile coordinates.</param>
+    /// <param name="kind">Whose request it is.</param>
+    /// <param name="cancellation">Withdraws every tile not yet delivered; one nobody else waits for is not made.</param>
+    /// <returns>
+    /// The tiles, in the order asked; or fails with a <see cref="ProductFailedException"/> for a tile that could not
+    /// be made, or <see cref="ObjectDisposedException"/> once the terrain is disposed; or is cancelled.
+    /// </returns>
+    internal Task<TerrainTile[]> RequestTiles(IReadOnlyList<(int X, int Z)> tiles, TerrainCallerKind kind,
+                                              CancellationToken cancellation)
+    {
+        if (tiles.Count == 0) return Task.FromResult(Array.Empty<TerrainTile>());
+
+        RequestHandle<TerrainTile> requests = TileConsumerFor(kind).Requests;
+        var made = new Task<TerrainTile>[tiles.Count];
+        using (TerrainCaller.ActingFor(kind)) // so a tile already kept is read as the kind reads
+        {
+            for (int i = 0; i < made.Length; i++)
+            {
+                (int tileX, int tileZ) = tiles[i];
+                made[i] = requests.Request(TileLine.KeyOf(tileX, tileZ), UrgencyOf(tileX, tileZ), cancellation);
+            }
+        }
+        return Task.WhenAll(made);
+    }
 
     /// <summary>The device thread died of an exception: a bug, after which no terrain can be made. Stops the game.</summary>
     private void DeviceFaulted(Exception error) =>
         throw DiffusionFailure.Fatal(_logger, "Terrain Diffusion's device thread failed, so no terrain can be made.", error);
 
     /// <summary>
-    /// Each consumer's share of the device so far, and what it waits for, for <c>/tdiff status</c>: one line per
-    /// consumer that has asked for anything.
+    /// Each consumer's share of the device so far and its queue, for <c>/tdiff status</c>: one line per consumer that
+    /// has asked for anything. "In flight" is asked and not answered yet - queued for the device, waiting for river
+    /// drawings or the tile database, or being made; "queued" is the part ready and waiting for its turn.
     /// </summary>
     public IReadOnlyList<string> DeviceShares
     {
@@ -101,8 +151,10 @@ public sealed partial class TerrainDiffusionProvider : ITileLineHost
                 ConsumerStatistics stats = consumer.Statistics;
                 if (stats.Requests == 0) continue;
                 double share = total <= 0 ? 0 : stats.ServedCost * 100 / total;
-                lines.Add($"{consumer.Name}: {stats.Served} of {stats.Requests} served, {share:0}% of the device, " +
-                          $"{stats.Waiting} waiting");
+                long withdrawn = stats.Withdrawn;
+                lines.Add($"{consumer.Name}: {share:0}% of the device, {stats.Served:N0} made for it; " +
+                          $"{stats.Requests:N0} asked, {stats.InFlight:N0} in flight ({stats.Waiting:N0} queued)" +
+                          (withdrawn == 0 ? "" : $", {withdrawn:N0} withdrawn"));
             }
             return lines;
         }
@@ -158,11 +210,13 @@ public sealed partial class TerrainDiffusionProvider : ITileLineHost
     }
 
     /// <inheritdoc/>
-    bool ITileLineHost.IsSpeculative(TileConsumer consumer) => consumer == _peeks || consumer == _pregeneration;
+    bool ITileLineHost.IsSpeculative(TileConsumer consumer) =>
+        _callerKinds.TryGetValue(consumer, out TerrainCallerKind kind) && kind.Speculative;
 
     /// <inheritdoc/>
-    bool ITileLineHost.IsPregeneration(TileConsumer consumer) => consumer == _pregeneration;
+    bool ITileLineHost.IsPregeneration(TileConsumer consumer) =>
+        _callerKinds.TryGetValue(consumer, out TerrainCallerKind kind) && kind == TerrainCallerKind.Pregeneration;
 
     /// <inheritdoc/>
-    bool ITileLineHost.ReadsSpeculatively => _pregenerating || ChunkPeekScope.Active;
+    bool ITileLineHost.ReadsSpeculatively => TerrainCaller.Current.Speculative;
 }

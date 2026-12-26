@@ -102,7 +102,9 @@ internal sealed class RiverWindowDrawer
     /// <param name="key">The window: first native row, first column, side.</param>
     /// <param name="routes">What its routed sources need routed; null without routed sources.</param>
     /// <param name="urgency">The window's urgency, for device work its sources ask for (the draft beyond their own).</param>
-    public RiverDrawing Draw((int Row, int Column, int Size) key, WindowRoutes routes, long urgency)
+    /// <param name="progress">Told which source is drawing, for the stall report; or null.</param>
+    public RiverDrawing Draw((int Row, int Column, int Size) key, WindowRoutes routes, long urgency,
+                             DrawingProgress progress = null)
     {
         var timer = Stopwatch.StartNew();
         Easel easel = EaselFor(key.Size);
@@ -110,7 +112,7 @@ internal sealed class RiverWindowDrawer
 
         Dictionary<IRiverInputSource, int> failures = null;
         var sourceHashes = RiverDrawingDump.Enabled ? new System.Text.StringBuilder() : null;
-        while (!TryDrawSources(easel.Canvas, key, routes, urgency, ref failures, sourceHashes)) { }
+        while (!TryDrawSources(easel.Canvas, key, routes, urgency, progress, ref failures, sourceHashes)) { }
         if (failures != null)
         {
             foreach (int count in failures.Values) Interlocked.Add(ref _sourceRetries, count);
@@ -139,13 +141,14 @@ internal sealed class RiverWindowDrawer
     /// a source fails part way and has tries left. Stops the game when it has none.
     /// </summary>
     private bool TryDrawSources(RiverCanvas canvas, (int Row, int Column, int Size) key, WindowRoutes routes,
-                                long urgency, ref Dictionary<IRiverInputSource, int> failures,
+                                long urgency, DrawingProgress progress, ref Dictionary<IRiverInputSource, int> failures,
                                 System.Text.StringBuilder sourceHashes)
     {
         canvas.Begin(key.Row, key.Column);
         sourceHashes?.Clear();
         foreach (IRiverInputSource source in _sources.Sources)
         {
+            if (progress != null) progress.Step = $"source \"{source.Id}\"";
             try
             {
                 // Marks the drawing, so a question that would wait on it fails at once instead of hanging, and device

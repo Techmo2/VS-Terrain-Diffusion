@@ -5,7 +5,7 @@ namespace VSTerrainDiffusion.Scheduling;
 
 /// <summary>
 /// Puts one thread to sleep until another says there is something for it: a single permit, like Java's
-/// <c>LockSupport.park</c>/<c>unpark</c>. <see cref="Unpark"/> grants the permit; <see cref="Park"/> takes it,
+/// <c>LockSupport.park</c>/<c>unpark</c>. <see cref="Unpark"/> grants the permit; <see cref="Park()"/> takes it,
 /// sleeping only if it is not there. A permit granted before the sleeper parks is kept, so a wake is never lost.
 ///
 /// <para><b>What holds what.</b> The permit and the sleeper's flag are plain words changed with atomic exchanges;
@@ -14,7 +14,7 @@ namespace VSTerrainDiffusion.Scheduling;
 /// the runtime, for a few instructions, and only while a sleeper is actually blocked. No code from any mod - this
 /// one included - ever runs while it is held. An <see cref="Unpark"/> with nobody asleep costs one exchange.</para>
 ///
-/// <para><b>Spurious returns.</b> <see cref="Park"/> may return without a fresh permit (a late wake meant for the
+/// <para><b>Spurious returns.</b> <see cref="Park()"/> may return without a fresh permit (a late wake meant for the
 /// previous sleep). Callers always look at what they wait for and park again if it is not there, so this costs a
 /// loop, never a missed item.</para>
 ///
@@ -45,7 +45,14 @@ internal sealed class Parker : IDisposable
     /// Takes the permit, sleeping until there is one. May return spuriously (see the class remarks). The sleeping
     /// thread only.
     /// </summary>
-    public void Park()
+    public void Park() => Park(Timeout.Infinite);
+
+    /// <summary>
+    /// Takes the permit, sleeping until there is one or <paramref name="timeoutMilliseconds"/> have passed, for a
+    /// sleeper that also has something to look at now and then. May return spuriously. The sleeping thread only.
+    /// </summary>
+    /// <param name="timeoutMilliseconds">The longest sleep; <see cref="Timeout.Infinite"/> for none.</param>
+    public void Park(int timeoutMilliseconds)
     {
         if (Interlocked.Exchange(ref _permit, 0) == 1) return;
 
@@ -54,7 +61,7 @@ internal sealed class Parker : IDisposable
 
         // Looked at again after saying it sleeps: a permit granted between the first look and now was granted by
         // an Unpark that may have read _sleeping as 0 and not set the event.
-        if (Interlocked.Exchange(ref _permit, 0) == 0) _event.Wait();
+        if (Interlocked.Exchange(ref _permit, 0) == 0) _event.Wait(timeoutMilliseconds);
 
         // Takes the permit that woke it. A permit granted after waking is taken too, which loses nothing: taking
         // it with an exchange makes everything its granter did first visible here, so the caller's next look at

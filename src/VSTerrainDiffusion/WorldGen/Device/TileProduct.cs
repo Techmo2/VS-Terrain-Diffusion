@@ -45,6 +45,9 @@ internal sealed class TileProduct : PendingProduct<TerrainTile>, IAwaitsDrawings
     /// <inheritdoc/>
     public int MissingDrawings { get; set; }
 
+    /// <inheritdoc/>
+    IReadOnlyList<(TileConsumer Consumer, long Urgency)> IAwaitsDrawings.Askers => Askers;
+
     /// <summary>
     /// The tile line's <see cref="TileLine.Epoch"/> the tile is being made under: a tile made under an older one (the
     /// height mapping has changed since) is delivered to those who asked before, never published.

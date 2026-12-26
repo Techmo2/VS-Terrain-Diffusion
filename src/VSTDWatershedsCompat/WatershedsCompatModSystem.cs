@@ -64,12 +64,14 @@ public sealed class WatershedsCompatModSystem : ModSystem
 
         // Before Watersheds opens its databases, so every connection gets a cache of its own
         // (WatershedsContention); before it builds any stream map (WatershedsCoastFix); before its first work
-        // item, so every chunk an item uses stays in memory (WatershedsChunkPins), what it reads does not depend
+        // item, so every chunk an item uses stays in memory (WatershedsChunkPins), the terrain it asks for is its
+        // own share of the device (WatershedsTileCaller), what it reads does not depend
         // on when the game was paused (WatershedsPauseReads), and a chunk it gives up on stops the game instead
         // of becoming vanilla terrain (WatershedsGiveUpGuard).
         WatershedsContention.Install(api);
         WatershedsCoastFix.Install(api);
         WatershedsChunkPins.Install(api);
+        WatershedsTileCaller.Install(api);
         WatershedsPauseReads.Install(api);
         WatershedsGiveUpGuard.Install(_api);
         WatershedsDryShallows.Install(api);
@@ -107,6 +109,7 @@ public sealed class WatershedsCompatModSystem : ModSystem
             WatershedsContention.Uninstall();
             WatershedsCoastFix.Uninstall();
             WatershedsChunkPins.Uninstall();
+            WatershedsTileCaller.Uninstall();
             WatershedsPauseReads.Uninstall();
             WatershedsGiveUpGuard.Uninstall();
             WatershedsStableHash.Uninstall();

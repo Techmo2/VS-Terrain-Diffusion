@@ -43,7 +43,7 @@ internal static class TerrainDiffusionHook
 | `Routing.BlockYAt` | Routing surface as a block height | Coarse map | Allowed | Throws |
 | `Routing.RainfallAt` | Rainfall (0–1) to route rivers by, from the coarse map alone | Coarse map | Allowed | Allowed |
 | `Terrain.Column`, `Terrain.Read` | Elevation and surface Y per column | Terrain tiles | Throws | Throws |
-| `Terrain.ReadAsync`, `Terrain.Request` | Same, queued | Terrain tiles | Throws | Waits for `Ready` |
+| `Terrain.ReadAsync`, `Terrain.Request` | Same, without blocking | Terrain tiles | Throws | Waits for `Ready` |
 | `Terrain.EstimateSurfaceY` | Surface Y from the coarse map; never generates | Coarse map | Throws | Throws |
 | `Draft.ElevationAt` | The model's draft (first latent step, no rivers), metres, latent resolution | Draft blocks | Allowed | Allowed |
 | `Draft.BlockYAt`, `Draft.ExactBlockYAt` | Same, as a block height | Draft blocks | Allowed | Throws |
@@ -51,8 +51,8 @@ internal static class TerrainDiffusionHook
 
 - **Coarse map:** produced by the coarse model in overlapping windows and cached in memory and in the
   world's tile database. Cached cells read in microseconds; an uncached window costs one coarse-model
-  pass. The coarse stage has its own lock and bypasses the inference scheduler, so these queries never
-  wait for terrain generation.
+  pass. The coarse stage has its own lock and bypasses the device thread, so these queries never wait for
+  terrain generation.
 - **Terrain tiles:** each tile comes from memory, then the tile database, then the base model and
   decoder. Only generation is slow: seconds or more per tile.
 - **Draft blocks:** the base model's first latent step without rivers, in blocks of 64 × 64 latent pixels
@@ -75,28 +75,36 @@ ignored. Exceptions thrown by either callback are logged.
 Terrain tasks and callbacks:
 
 - return tiles already in memory at once and read stored tiles on the thread pool;
-- queue only tiles that must be generated, in one queue shared by all mods; no thread blocks on a
-  queued tile;
-- generate a tile once, however many requests include it;
-- drop a queued tile once every request for it is cancelled;
+- ask the device for the rest without blocking any thread: each tile's request completes a task when the
+  tile is made;
+- generate a tile once, however many requests, mods or chunks need it;
+- withdraw a cancelled request's tiles; a tile nobody else waits for is not generated;
 - wait for `Ready` if issued before it.
 
-### Priority
+### Priority and fair shares
 
-| `RequestPriority` | Scheduling | Use |
-| --- | --- | --- |
-| `Normal` (default) | With chunk generation, nearest a player first | Terrain needed now |
-| `Background` | Behind all player-driven generation; held in memory only until the space is needed (kept in the tile database) | Prefetching, maps of unexplored areas |
+The device is shared among consumers (kinds of work asking for tiles): world generation, Watersheds' work
+items, the terrain sampler, commands, pregeneration, chunk peeks, the two request priorities below, and
+"Other mods" for any other thread. Every round, each consumer with tiles waiting is served its share by
+weight (world generation and Watersheds 2, the rest 1); a consumer with nothing waiting gives its share to
+the others. No consumer can hold up another's tiles, however much it asks.
 
-Each priority has its own worker. A `Normal` request for a tile queued at `Background` moves it to the
-normal queue; a tile the background worker has started finishes at background priority.
+| `RequestPriority` | Consumer | Order | Use |
+| --- | --- | --- | --- |
+| `Normal` (default) | Terrain requests | Nearest a player first | Terrain needed now |
+| `Background` | Background requests | As asked; held in memory only until the space is needed (kept in the tile database) | Prefetching, maps of unexplored areas |
+
+All mods' requests at one priority share its consumer. Blocking calls (`Terrain.Column`, `Terrain.Read`,
+`Climate`) count against the calling thread's consumer: world generation on the game's chunk threads,
+"Other mods" on the server main thread and mods' own threads. `/tdiff status` lists each consumer's share
+and queue.
 
 ## River drawings
 
-Terrain generation waits for river input sources (`IRiverInputSource.Draw`) while holding the inference
-device, so a `Terrain` or `Climate` query from inside a drawing would deadlock. Such queries throw
-`InvalidOperationException` instead. `Grid`, `Coarse`, `Sea`, `Routing` and `Draft` never wait on a drawing.
-`Draft` may wait for the device; a tile holding the device while it waits for a drawing runs that work for it.
+A tile is made only once the river windows steering it are drawn (`IRiverInputSource.Draw`), so a
+`Terrain` or `Climate` query from inside a drawing would wait on itself. Such queries throw
+`InvalidOperationException` instead. `Grid`, `Coarse`, `Sea`, `Routing` and `Draft` never wait on a drawing:
+`Draft` waits only for the device, which never waits for a drawing.
 
 The check follows the execution context into tasks and `Parallel` loops started by `Draw`. It cannot see
 other threads a drawing waits on, such as a river network another mod builds under its own lock. That

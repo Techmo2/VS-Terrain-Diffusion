@@ -23,9 +23,6 @@ public sealed partial class TerrainDiffusionProvider
     /// <summary>Tiles generated so far, so a lookup that raced one does not record it as absent.</summary>
     private long _generatedForStore;
 
-    /// <summary>Set on the thread running <see cref="Pregenerate"/>.</summary>
-    [ThreadStatic] private static bool _pregenerating;
-
     /// <summary>Backs <see cref="TilesGeneratedOutsideStore"/>.</summary>
     private long _generatedOutsideStore;
 
@@ -157,26 +154,6 @@ public sealed partial class TerrainDiffusionProvider
     }
 
     /// <summary>
-    /// The tile at a tile coordinate, as <see cref="GetTile"/> has it, but asked for as pregeneration asks: through
-    /// its consumer, and kept as a speculative tile. For terrain asked for well ahead of need
-    /// (<see cref="Api.RequestPriority.Background"/>).
-    /// </summary>
-    /// <param name="tileX">Tile X.</param>
-    /// <param name="tileZ">Tile Z.</param>
-    internal TerrainTile GetTileInBackground(int tileX, int tileZ)
-    {
-        _pregenerating = true;
-        try
-        {
-            return GetTile(tileX, tileZ);
-        }
-        finally
-        {
-            _pregenerating = false;
-        }
-    }
-
-    /// <summary>
     /// Makes sure a tile is in the tile database, generating it if it is not, through pregeneration's consumer, and
     /// kept as a speculative tile. Returns true if the model ran.
     /// </summary>
@@ -184,15 +161,7 @@ public sealed partial class TerrainDiffusionProvider
     {
         if (HasTile(tileX, tileZ)) return false;
 
-        _pregenerating = true;
-        try
-        {
-            GetTile(tileX, tileZ);
-        }
-        finally
-        {
-            _pregenerating = false;
-        }
+        using (TerrainCaller.ActingFor(TerrainCallerKind.Pregeneration)) GetTile(tileX, tileZ);
         return true;
     }
 
