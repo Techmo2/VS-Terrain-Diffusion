@@ -17,8 +17,9 @@ namespace VSTerrainDiffusion.WorldGen.Device;
 /// <item><b>Asked for.</b> Already published, it is delivered at once. Otherwise it is looked for in the tile database,
 /// by the database reader (<see cref="ITileLineHost.Store"/>); found, it is published and delivered.</item>
 /// <item><b>Its inputs.</b> Not stored, it claims the river windows its read is steered by
-/// (<see cref="RiverInputDrawing.Claim"/>) and waits, in no consumer's queue, until they are drawn. Without river
-/// control it is ready at once.</item>
+/// (<see cref="RiverInputDrawing.Claim"/>) and waits, in no consumer's queue on the device, until they are drawn. The
+/// windows are queued for every consumer that asks for the tile, and drawn in fair shares among consumers
+/// (<see cref="DrawingShares"/>). Without river control it is ready at once.</item>
 /// <item><b>A round.</b> Ready, it waits in the queue of every consumer that asked, and the scheduler picks rounds by
 /// deficit round robin over the consumers. A round checks each tile's windows again - one cached when the tile was found
 /// ready may have been dropped since, so its drawing is needed after all, and the tile is put back to wait for it
@@ -255,6 +256,14 @@ internal sealed class TileLine : ProductLine<TerrainTile>
     }
 
     /// <inheritdoc/>
+    protected override void OnAskedWhileAwaitingInputs(PendingProduct<TerrainTile> product, TileConsumer consumer, long urgency)
+    {
+        // Waiting in the tile database's queue, it claims for every asker once it is found missing.
+        var tile = (TileProduct)product;
+        if (tile.Stage == TileStage.Drawing) _drawings?.AddAsker(tile, consumer, urgency);
+    }
+
+    /// <inheritdoc/>
     protected override double EstimateCost(PendingProduct product)
     {
         var tile = (TileProduct)product;
@@ -362,7 +371,7 @@ internal sealed class TileLine : ProductLine<TerrainTile>
         }
 
         IReadOnlyList<(int Row, int Column, int Size)> windows = _builder.RiverWindowsFor(tile.TileX, tile.TileZ);
-        bool ready = _drawings.Claim(tile, windows, UrgencyOf(tile)) == 0;
+        bool ready = _drawings.Claim(tile, windows) == 0;
         tile.Stage = ready ? TileStage.Ready : TileStage.Drawing;
         return ready;
     }
@@ -424,14 +433,6 @@ internal sealed class TileLine : ProductLine<TerrainTile>
     {
         _published.Set(key, tile, speculative);
         if (_published.Count > _capacity) _published.TrimTo(_capacity - _capacity / 16, SpeculativeReserve);
-    }
-
-    /// <summary>The most urgent of the tile's requests: what its windows are drawn at.</summary>
-    private static long UrgencyOf(TileProduct tile)
-    {
-        long urgency = long.MaxValue;
-        foreach ((TileConsumer _, long asked) in tile.Askers) urgency = Math.Min(urgency, asked);
-        return urgency;
     }
 
     /// <summary>Whether only speculative consumers asked for the tile.</summary>

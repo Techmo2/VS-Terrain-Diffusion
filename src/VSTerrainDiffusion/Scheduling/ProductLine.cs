@@ -166,6 +166,7 @@ internal abstract class ProductLine<TResult> : ProductLine
                 case ProductState.AwaitingInputs:
                     product.Waiters.Add(waiter);
                     product.Askers.Add((consumer, request.Urgency));
+                    OnAskedWhileAwaitingInputs(product, consumer, request.Urgency);
                     return;
                 case ProductState.Ready:
                     product.Waiters.Add(waiter);
@@ -335,6 +336,13 @@ internal abstract class ProductLine<TResult> : ProductLine
     /// them with <see cref="InputsArrived"/>. Device thread only.
     /// </summary>
     protected virtual bool InputsReady(PendingProduct<TResult> product) => true;
+
+    /// <summary>
+    /// Called when another consumer asks for a product still waiting for its inputs, after it joined
+    /// <see cref="PendingProduct.Askers"/>: a line whose inputs are made in shares per consumer (river drawings) queues
+    /// them for this consumer too. Device thread only.
+    /// </summary>
+    protected virtual void OnAskedWhileAwaitingInputs(PendingProduct<TResult> product, TileConsumer consumer, long urgency) { }
 
     /// <summary>Called as a product joins the round, for lines that plan their work as they go. Device thread only.</summary>
     protected virtual void OnPlanned(PendingProduct<TResult> product) { }

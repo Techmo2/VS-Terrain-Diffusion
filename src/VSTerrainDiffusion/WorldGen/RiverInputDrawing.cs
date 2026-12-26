@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using Vintagestory.API.Common;
 using VSTerrainDiffusion.Api;
@@ -32,10 +33,14 @@ internal interface IAwaitsDrawings
 /// <para><b>Owned by the device thread.</b> The table of windows - waiting, being drawn, drawn and kept - the claims on
 /// them and the queue of windows to draw are the device thread's alone, so nothing here is locked. Drawing runs other
 /// mods' code, which the device thread never does: it posts a window to an idle drawing worker
-/// (<see cref="DrawingWorkers"/> of them, most urgent window first), and the worker posts the drawing back
-/// (<see cref="RiverWindowDrawer"/>). A tile claims the windows it is steered by before it is made
-/// (<see cref="Claim"/>) and is made only once they are all drawn, so the model's reads here
-/// (<see cref="Window"/>) never wait: a slow or stuck drawing holds up the tiles that need it, and nothing else.</para>
+/// (<see cref="DrawingWorkers"/> of them), and the worker posts the drawing back (<see cref="RiverWindowDrawer"/>). A
+/// tile claims the windows it is steered by before it is made (<see cref="Claim"/>) and is made only once they are all
+/// drawn, so the model's reads here (<see cref="Window"/>) never wait: a slow or stuck drawing holds up the tiles that
+/// need it, and nothing else.</para>
+///
+/// <para><b>Shared fairly.</b> The windows waiting are queued by the consumers whose tiles wait on them, and the workers'
+/// time is shared among those consumers by weight, as the device's is (<see cref="DrawingShares"/>): one consumer's flood
+/// of tiles cannot hold another's behind its drawings.</para>
 ///
 /// <para><b>Kept.</b> Both latent steps read the same windows, and neighbouring tiles share windows. A window a tile
 /// has claimed is kept until the tile lets it go; besides those, the last <see cref="CachedWindows"/> drawings are
@@ -89,11 +94,8 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <summary>The drawn windows nothing has claimed, least recently used first: the ones to forget.</summary>
     private readonly LinkedList<Entry> _unclaimed = new();
 
-    /// <summary>
-    /// The windows waiting to be drawn, most urgent first. A window made more urgent is queued again, and the copy left
-    /// behind is skipped when it comes up.
-    /// </summary>
-    private readonly PriorityQueue<Entry, long> _queue = new();
+    /// <summary>The windows waiting to be drawn, by consumer, and whose turn it is.</summary>
+    private readonly DrawingShares _shares;
 
     /// <summary>Waiters whose windows were forgotten (<see cref="Reset"/>), for their line to claim again.</summary>
     private readonly List<IAwaitsDrawings> _orphans = new();
@@ -135,11 +137,10 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         /// <summary>Where its drawing is.</summary>
         public EntryState State = EntryState.Waiting;
 
-        /// <summary>The most urgent claim's urgency (distance in blocks); smaller is drawn sooner.</summary>
-        public long Urgency = long.MaxValue;
-
-        /// <summary>Whether it has been queued to be drawn: its first claim queues it, at whatever urgency.</summary>
-        public bool Queued;
+        /// <summary>
+        /// The consumers it is queued for, while waiting, each at its most urgent queued copy (<see cref="DrawingShares"/>).
+        /// </summary>
+        public readonly List<(TileConsumer Consumer, long Urgency)> QueuedFor = new(2);
 
         /// <summary>How many waiters hold it. A held window is not forgotten.</summary>
         public int Claims;
@@ -163,11 +164,15 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         public DrawingProgress Progress;
     }
 
-    /// <summary>A window posted to a worker, at the urgency it was posted at, with the progress its worker keeps.</summary>
-    private readonly record struct DrawJob(Entry Entry, long Urgency, DrawingProgress Progress);
+    /// <summary>
+    /// A window posted to a worker, at the urgency it was posted at, with the progress its worker keeps and what its
+    /// consumer was charged for it.
+    /// </summary>
+    private readonly record struct DrawJob(Entry Entry, long Urgency, DrawingProgress Progress, DrawingShares.Charge Charge);
 
-    /// <summary>A worker's answer: the drawing, or what stopped it.</summary>
-    private readonly record struct DrawResult(Entry Entry, RiverDrawing Drawing, Exception Error);
+    /// <summary>A worker's answer: the drawing, or what stopped it, and how long it took.</summary>
+    private readonly record struct DrawResult(Entry Entry, RiverDrawing Drawing, Exception Error, DrawingShares.Charge Charge,
+                                              double ElapsedMs);
 
     /// <summary>Draws a world's sources in its grid.</summary>
     /// <param name="sources">The world's sources.</param>
@@ -184,8 +189,10 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         _drawer = new RiverWindowDrawer(sources, settings, logger, coarseSea);
         _routing = routing;
         _stalls = new DrawingStallWatch(logger);
+        _shares = new DrawingShares(IsCurrent);
         _workers = new WorkerPool<DrawJob>("tdiff rivers", DrawingWorkers, "river drawing worker", SchedulerThreads.Drawer,
-            DrawOne, (job, error) => _drawn.Enqueue(new DrawResult(job.Entry, null, error)), () => _wake());
+            DrawOne, (job, error) => _drawn.Enqueue(new DrawResult(job.Entry, null, error, job.Charge, job.Charge.EstimateMs)),
+            () => _wake());
         // A world with no calibration to come has its heights from the start.
         _open = !settings.WantsCalibration;
     }
@@ -211,16 +218,15 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     // ---------------------------------------------------------------- claims
 
     /// <summary>
-    /// Claims <paramref name="windows"/> for <paramref name="waiter"/>, queueing those not drawn yet at
-    /// <paramref name="urgency"/> (or raising theirs to it), and counts how many it still waits for. Windows it already
-    /// holds are not claimed twice. Closed, nothing is drawn, so nothing is claimed: every window says nothing. Device
-    /// thread only; the windows are posted to the workers by <see cref="Dispatch"/>.
+    /// Claims <paramref name="windows"/> for <paramref name="waiter"/>, queueing those not drawn yet for every consumer
+    /// that asked for it, at that consumer's urgency (<see cref="IAwaitsDrawings.Askers"/>), and counts how many it still
+    /// waits for. Windows it already holds are not claimed twice. Closed, nothing is drawn, so nothing is claimed: every
+    /// window says nothing. Device thread only; the windows are posted to the workers by <see cref="Dispatch"/>.
     /// </summary>
     /// <param name="waiter">The tile.</param>
     /// <param name="windows">The windows its read would ask for (first row, first column, side).</param>
-    /// <param name="urgency">Its urgency, a distance in blocks: smaller is drawn sooner.</param>
     /// <returns>How many are not drawn yet; it is told as they are, through <see cref="Drain"/>.</returns>
-    public int Claim(IAwaitsDrawings waiter, IReadOnlyCollection<(int Row, int Column, int Size)> windows, long urgency)
+    public int Claim(IAwaitsDrawings waiter, IReadOnlyCollection<(int Row, int Column, int Size)> windows)
     {
         if (!_open || _stopped)
         {
@@ -237,15 +243,28 @@ internal sealed class RiverInputDrawing : IRiverControlSource
 
             missing++;
             entry.Waiters.Add(waiter);
-            if (entry.State == EntryState.Waiting && (!entry.Queued || urgency < entry.Urgency))
-            {
-                entry.Urgency = urgency;
-                entry.Queued = true;
-                _queue.Enqueue(entry, urgency);
-            }
+            if (entry.State != EntryState.Waiting) continue;
+            foreach ((TileConsumer consumer, long urgency) in waiter.Askers) _shares.Queue(entry, consumer, urgency);
         }
         waiter.MissingDrawings = missing;
         return missing;
+    }
+
+    /// <summary>
+    /// Another consumer has asked for <paramref name="waiter"/> while it waits for its drawings: the windows it still
+    /// waits on are queued for that consumer too, at its urgency, so they are drawn on its turns as well. Device thread
+    /// only.
+    /// </summary>
+    /// <param name="waiter">The tile, which has claimed its windows (<see cref="Claim"/>).</param>
+    /// <param name="consumer">The consumer that asked.</param>
+    /// <param name="urgency">Its urgency for the tile.</param>
+    public void AddAsker(IAwaitsDrawings waiter, TileConsumer consumer, long urgency)
+    {
+        if (!_open || _stopped) return;
+        foreach (Entry entry in waiter.HeldWindows)
+        {
+            if (entry.State == EntryState.Waiting && IsCurrent(entry)) _shares.Queue(entry, consumer, urgency);
+        }
     }
 
     /// <summary>Whether every one of <paramref name="windows"/> is drawn and kept now. Device thread only.</summary>
@@ -273,13 +292,14 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <summary>
     /// Takes in the drawings the workers have finished: each waiter whose last missing window this was is
     /// <paramref name="ready"/>; each waiting on a window whose drawing failed is <paramref name="failed"/>. Then posts
-    /// the most urgent waiting windows to idle workers, and reports drawings that have taken very long
+    /// waiting windows to idle workers, each consumer in its turn, and reports drawings that have taken very long
     /// (<see cref="DrawingStallWatch"/>). Device thread only.
     /// </summary>
     public void Drain(Action<IAwaitsDrawings> ready, Action<IAwaitsDrawings, Exception> failed)
     {
         while (_drawn.TryDequeue(out DrawResult result))
         {
+            _shares.Drawn(result.Charge, result.ElapsedMs);
             Entry entry = result.Entry;
             bool current = IsCurrent(entry);
             IAwaitsDrawings[] waiters = new IAwaitsDrawings[entry.Waiters.Count];
@@ -366,7 +386,8 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     /// <inheritdoc/>
     public string Status =>
         $"river inputs {_drawer.Sources}: {_drawer.Status}, {Volatile.Read(ref _drawingCount)} drawing now, " +
-        $"{Volatile.Read(ref _waitingCount)} waiting" + (_routing == null ? "" : "; " + _routing.Status) + _stalls.Status;
+        $"{Volatile.Read(ref _waitingCount)} waiting" + (_routing == null ? "" : "; " + _routing.Status) + _shares.Status +
+        _stalls.Status;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -390,7 +411,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource
 
         _entries.Clear();
         _unclaimed.Clear();
-        _queue.Clear();
+        _shares.Clear();
         _routing?.Reset();
         CountStates();
     }
@@ -434,7 +455,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource
                 Remember(entry);
                 break;
             case EntryState.Waiting:
-                _entries.Remove(entry.Key); // its queued copy is skipped when it comes up
+                _entries.Remove(entry.Key); // its queued copies are skipped when they come up
                 break;
             case EntryState.Drawing:
                 break; // joins the kept ones when it comes back
@@ -465,29 +486,24 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     // ---------------------------------------------------------------- the workers
 
     /// <summary>
-    /// Posts the most urgent waiting windows to idle workers, skipping copies left behind by a raised urgency and
-    /// windows forgotten since they were queued. Device thread only.
+    /// Posts waiting windows to idle workers, one at a time, each from the consumer whose turn it is
+    /// (<see cref="DrawingShares"/>). Device thread only.
     /// </summary>
     private void Dispatch()
     {
-        while (!_stopped && _queue.TryPeek(out Entry entry, out long urgency))
+        while (!_stopped && _shares.TryNext(out DrawingShares.Turn turn))
         {
-            if (entry.State != EntryState.Waiting || urgency != entry.Urgency || !IsCurrent(entry))
-            {
-                _queue.Dequeue();
-                continue;
-            }
-
             if (!_started)
             {
                 _workers.Start();
                 _started = true;
             }
-            var job = new DrawJob(entry, urgency, new DrawingProgress());
+            DrawingShares.Charge charge = _shares.ChargeFor(turn);
+            var job = new DrawJob(turn.Entry, turn.Urgency, new DrawingProgress(), charge);
             if (!_workers.TryPostToIdle(job)) break;
-            _queue.Dequeue();
-            entry.State = EntryState.Drawing;
-            _stalls.Started(entry, job.Progress);
+            _shares.Take(turn, charge);
+            turn.Entry.State = EntryState.Drawing;
+            _stalls.Started(turn.Entry, job.Progress);
         }
         CountStates();
     }
@@ -514,6 +530,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource
     {
         RiverDrawing drawing = null;
         Exception error = null;
+        long start = Stopwatch.GetTimestamp();
         try
         {
             if (_routing != null) job.Progress.Step = "routing on the draft";
@@ -524,7 +541,8 @@ internal sealed class RiverInputDrawing : IRiverControlSource
         {
             error = e;
         }
-        _drawn.Enqueue(new DrawResult(job.Entry, drawing, error));
+        double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        _drawn.Enqueue(new DrawResult(job.Entry, drawing, error, job.Charge, elapsedMs));
         _wake();
     }
 }

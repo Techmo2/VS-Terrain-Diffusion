@@ -40,8 +40,11 @@ new Watersheds worlds drain to it.
 
 - One device thread owns the models and their caches. A tile claims the windows it is steered by and
   joins a device round only once they are drawn; the device never waits for a drawing.
-- Windows are drawn by two drawing threads, most urgent tile first. A slow or stuck drawing holds up only
-  the tiles that need its window.
+- Windows are drawn by two drawing threads, shared among terrain consumers by the device's weights
+  (stride scheduling, charged by drawing time). A window is queued for every consumer whose tiles wait on
+  it, in that consumer's order (nearest a player, or as asked), and drawn once. A flood of one
+  consumer's tiles cannot hold another's behind its drawings. A slow or stuck drawing holds up only the
+  tiles that need its window.
 - A tile keeps its windows until made; 24 further windows are cached.
 - Windows are drawn concurrently on separate canvases, so `Draw` must be thread safe.
 - **Layering.** Drawing sits below terrain: a drawing may wait for the draft and the coarse map (made by
@@ -57,8 +60,9 @@ new Watersheds worlds drain to it.
 - A window drawing for 30 s is logged with the source drawing it and the consumers whose tiles wait for
   it, and again each time its time doubles. Report only: a slow drawing finishes on its own, and a stuck
   one is the source's to fix.
-- `/tdiff status` reports windows drawn, drawing and waiting, source failures a retry recovered, a long
-  drawing in progress, and each terrain consumer's share of the device and queue.
+- `/tdiff status` reports windows drawn, drawing and waiting, each consumer's part of the drawing time,
+  source failures a retry recovered, a long drawing in progress, and each terrain consumer's share of the
+  device and queue.
 
 ## Writing a source
 

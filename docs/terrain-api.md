@@ -87,7 +87,8 @@ The device is shared among consumers (kinds of work asking for tiles): world gen
 items, the terrain sampler, commands, pregeneration, chunk peeks, the two request priorities below, and
 "Other mods" for any other thread. Every round, each consumer with tiles waiting is served its share by
 weight (world generation and Watersheds 2, the rest 1); a consumer with nothing waiting gives its share to
-the others. No consumer can hold up another's tiles, however much it asks.
+the others. The river drawings tiles wait on are shared the same way. No consumer can hold up another's
+tiles, however much it asks.
 
 | `RequestPriority` | Consumer | Order | Use |
 | --- | --- | --- | --- |

@@ -108,8 +108,9 @@ for anyone: everything else asks it for tiles and is told when they are made.
   request is withdrawn, and a tile nobody else wants is never made.
 - **Inputs first.** A tile joins a round only once the river windows steering it are drawn
   ([river inputs](river-inputs.md#scheduling)) and the tile database has been read. Drawings run other
-  mods' code on drawing threads; a slow or stuck one holds up only the tiles that need it, and one drawing
-  for 30 s is logged with the consumers waiting for it.
+  mods' code on drawing threads, shared among consumers by the same weights, charged by drawing time. A
+  slow or stuck drawing holds up only the tiles that need it, and one drawing for 30 s is logged with the
+  consumers waiting for it.
 - **Memory.** Made tiles are published for every thread without locks. Speculative tiles (pregeneration,
   peeks, background requests, the terrain sampler) are evicted first.
 
