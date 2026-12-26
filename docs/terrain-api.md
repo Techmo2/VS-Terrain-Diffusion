@@ -95,9 +95,9 @@ the others. No consumer can hold up another's tiles, however much it asks.
 | `Background` | Background requests | As asked; held in memory only until the space is needed (kept in the tile database) | Prefetching, maps of unexplored areas |
 
 All mods' requests at one priority share its consumer. Blocking calls (`Terrain.Column`, `Terrain.Read`,
-`Climate`) count against the calling thread's consumer: world generation on the game's chunk threads,
-"Other mods" on the server main thread and mods' own threads. `/tdiff status` lists each consumer's share
-and queue.
+`Climate`) count against the calling thread's consumer: world generation while the game generates a chunk
+column (on its chunk threads, or the main thread for a new world's spawn area), "Other mods" otherwise on
+the server main thread and mods' own threads. `/tdiff status` lists each consumer's share and queue.
 
 ## River drawings
 

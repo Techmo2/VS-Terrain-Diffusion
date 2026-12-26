@@ -17,9 +17,10 @@ namespace VSTerrainDiffusion.WorldGen;
 internal sealed class TerrainCallerKind
 {
     /// <summary>
-    /// The game's chunk generation threads (<see cref="TerrainCaller.IsWorldGenerationThread"/>) and world setup on the
-    /// main thread (spawn search and placement): what players wait for. Twice the share of any other kind, so while
-    /// every kind has tiles waiting it still gets the largest part of the device.
+    /// The game's chunk generation threads (<see cref="TerrainCaller.IsWorldGenerationThread"/>), every column the game
+    /// generates on another thread (the spawn area, on the main thread: <see cref="ChunkGenerationCaller"/>) and world
+    /// setup (spawn search and placement): what players wait for. Twice the share of any other kind, so while every kind
+    /// has tiles waiting it still gets the largest part of the device.
     /// </summary>
     public static readonly TerrainCallerKind WorldGeneration = new("World generation", ConsumerOrder.Urgency, weight: 2);
 
@@ -88,7 +89,8 @@ internal sealed class TerrainCallerKind
 /// <list type="number">
 /// <item>Inside a chunk peek, <see cref="TerrainCallerKind.ChunkPeeks"/>.</item>
 /// <item>Acting for a kind (<see cref="ActingFor"/>): set around the entry points of work that is not the thread's own
-/// - the terrain sampler's, a Watersheds work item, a typed command, the pregeneration job.</item>
+/// - the terrain sampler's, a Watersheds work item, a typed command, the pregeneration job, a chunk column the game
+/// generates off its chunk threads.</item>
 /// <item>One of the game's chunk generation threads: <see cref="TerrainCallerKind.WorldGeneration"/>.</item>
 /// <item>Anything else: <see cref="TerrainCallerKind.OtherMods"/>.</item>
 /// </list>

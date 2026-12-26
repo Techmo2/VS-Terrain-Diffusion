@@ -276,6 +276,9 @@ public class TerrainDiffusionModSystem : ModSystem
         // are standing on is generated only once all of that has drained.
         _provider.TileUrgency = (x, z) => PlayerProximity.Urgency(_api?.World, x, z);
 
+        // Count every column the game generates as world generation, whichever thread generates it: the spawn
+        // area, generated as soon as this returns, is built on the server's main thread.
+        ChunkGenerationCaller.Install(_api);
 
         _water = CreateWater();
         _generator = new GenDiffusionTerra(_api, _provider, _settings, _water);
@@ -777,6 +780,7 @@ public class TerrainDiffusionModSystem : ModSystem
             water?.Dispose();
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
+            ChunkGenerationCaller.Uninstall();
             StoryTeleportCompat.Uninstall();
             DryShallowsCompat.Uninstall();
             HillsideRivuletCompat.Uninstall();

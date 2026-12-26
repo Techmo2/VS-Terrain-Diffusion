@@ -89,7 +89,7 @@ for anyone: everything else asks it for tiles and is told when they are made.
 
   | Consumer | Who | Weight | Order |
   | --- | --- | --- | --- |
-  | World generation | The game's chunk threads; spawn search and placement | 2 | Nearest a player |
+  | World generation | Chunk generation on any thread (the spawn area is built on the main thread); spawn search and placement | 2 | Nearest a player |
   | Watersheds | Algernon's Watersheds' work items (its stream network) | 2 | Nearest a player |
   | Terrain sampler | Algernon's Terrain Sampler (Fast Map, ChunkLOD, GhostChunks) | 1 | Nearest a player |
   | Terrain requests, Background requests | Other mods' `Terrain.ReadAsync` and `Request` ([API](terrain-api.md#priority-and-fair-shares)) | 1 | Nearest a player; as asked |
