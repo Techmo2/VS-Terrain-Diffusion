@@ -182,6 +182,16 @@ blocks, which covers the model's wider river valleys) form 8-connected bodies:
 Each tile is classified over a window 320 blocks past its edges, so every column gets the same answer from
 any tile. Watersheds' water follows the same rule.
 
+### Rivulets
+
+Vanilla's rivulets are kept off hillsides (`HillsideRivuletCompat`):
+
+- **Springs.** A rivulet that would open above the terrain surface of the column beside it is not placed;
+  the block stays rock. Springs opening into caves, water and lava, are placed as in vanilla.
+- **Mountainside streams.** Not dug.
+
+Every remaining spring is where vanilla puts it. Chunks generated earlier keep their rivulets.
+
 ### Older worlds
 
 | Created with | Result |

@@ -417,6 +417,7 @@ public class TerrainDiffusionModSystem : ModSystem
         StoredTerrainGate.Install(_api, _provider, () => _water);
         StoryTeleportCompat.Install(_api, _provider);
         DryShallowsCompat.Install(_settings.DryShallowsFill, _api.Logger);
+        HillsideRivuletCompat.Install(_api);
         if (!_settings.DryShallowsFill)
         {
             _api.Logger.Notification("[{0}] Vanilla's filling of dry-climate shallows is off: the model's water stays water.",
@@ -775,6 +776,7 @@ public class TerrainDiffusionModSystem : ModSystem
             TerrainSamplerCompat.Uninstall();
             StoryTeleportCompat.Uninstall();
             DryShallowsCompat.Uninstall();
+            HillsideRivuletCompat.Uninstall();
             TreeHeightFrame.Uninstall();
             SurfaceClimateCompat.Uninstall();
             ClimateScale.Uninstall();
