@@ -161,6 +161,9 @@ public sealed partial class WorldPipeline
     /// <summary>The decoder's residual map.</summary>
     private readonly InfiniteTensor _residual;
 
+    /// <summary>The decoder's residual map's tensor id.</summary>
+    private const string ResidualId = "init_residual_map";
+
     /// <summary>Where the sea goes, or null to let the model decide.</summary>
     private readonly ILandmaskSource _landmask;
 
@@ -293,7 +296,7 @@ public sealed partial class WorldPipeline
 
         _coarse = BuildCoarseStage();
         _latents = BuildLatentStage();
-        _residual = BuildDecoderStage(_latents, "init_residual_map");
+        _residual = BuildDecoderStage(_latents, ResidualId);
     }
 
     /// <summary>

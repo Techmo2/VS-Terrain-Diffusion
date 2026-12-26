@@ -85,10 +85,9 @@ public sealed partial class WorldPipeline
         : $", river control [{_controlledModel.Backend}] {_controlledModel.RunCount} calls/{_controlledModel.RunItems} items/" +
           $"{_controlledModel.RunMilliseconds} ms{DraftTimingSummary}, {RiverInputs?.Status ?? "no river inputs"}";
 
-    /// <summary>Forgets the drawings and the draft they may be routed on (the world or its seed changed).</summary>
-    private void ResetRivers()
-    {
-        ResetDraft();
-        RiverInputs?.Reset();
-    }
+    /// <summary>
+    /// Forgets the drawings (the world or its seed changed). The draft blocks they may be routed on are kept by the
+    /// provider's draft line, which forgets them with the caches it clears.
+    /// </summary>
+    private void ResetRivers() => RiverInputs?.Reset();
 }

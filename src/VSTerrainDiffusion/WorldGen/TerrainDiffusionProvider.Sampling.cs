@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Pipeline;
 using static VSTerrainDiffusion.Core.IntMath;
@@ -44,8 +45,8 @@ public sealed partial class TerrainDiffusionProvider
     /// Sea-level temperature is the number worth having when checking a latitude band, because the
     /// band is a statement about a belt and a mountain in that belt is legitimately colder than it.
     /// It costs a pipeline query rather than a tile lookup - the tile keeps the answer, not the
-    /// arithmetic - which is affordable here because nothing but a typed command calls it, and the
-    /// caches for a chunk somebody is standing in are already warm.
+    /// arithmetic - which is affordable here because nothing but a typed command calls it. The tile
+    /// over the column is had first, so what the query reads is computed, and its rivers drawn.
     /// </summary>
     /// <returns>Null if the pipeline could not be sampled.</returns>
     public ColumnDetail? GetColumnDetail(int worldBlockX, int worldBlockZ)
@@ -54,23 +55,19 @@ public sealed partial class TerrainDiffusionProvider
         int i = FloorDiv(worldBlockZ - _settings.OriginBlockZ, scale);
         int j = FloorDiv(worldBlockX - _settings.OriginBlockX, scale);
 
-        WorldPipeline.Sample sample;
-        _scheduler.Enter();
+        GetTileAt(worldBlockX, worldBlockZ);
+        WorldPipeline.Sample? read;
         try
         {
-            sample = _pipeline.Get(i, j, i + 1, j + 1, true);
+            read = ReadPipeline(i, j, i + 1, j + 1, withClimate: true);
         }
         catch (Exception e)
         {
             throw DiffusionFailure.Fatal(_logger,
                 $"The model failed while reading the column at ({worldBlockX}, {worldBlockZ}).", e);
         }
-        finally
-        {
-            _scheduler.Exit();
-        }
 
-        if (sample.Climate == null) return null;
+        if (read is not { Climate: not null } sample) return null;
 
         // Channel 4 of the climate sample is the local lapse rate in degrees per metre, negative
         // going up, and the surface value was built as baseline + lapse * elevation.
@@ -80,6 +77,27 @@ public sealed partial class TerrainDiffusionProvider
         float seaLevel = surface - lapse * Math.Max(0f, elevation);
 
         return new ColumnDetail(elevation, surface, seaLevel, -lapse * 1000f);
+    }
+
+    /// <summary>
+    /// Reads the pipeline over native pixels [i1, i2) x [j1, j2) on the device thread, between rounds, for the
+    /// diagnostics and surveys that want the model's raw output rather than a tile. Null when the read would need a
+    /// river drawing not drawn now: the device never waits for one, and the tiles that need them claim them first
+    /// (<see cref="Device.TileLine"/>). What the read uses is pinned while it runs, so it needs no drawing beyond those
+    /// checked (<see cref="WorldPipeline.PinElevation"/>).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The read failed (wrapped).</exception>
+    private WorldPipeline.Sample? ReadPipeline(int i1, int j1, int i2, int j2, bool withClimate)
+    {
+        WorldPipeline.Sample? sample = null;
+        _device.Run(() =>
+        {
+            var window = new List<(int, int, int, int)> { (i1, j1, i2, j2) };
+            using IDisposable pinned = _pipeline.PinElevation(window);
+            if (_riverInputs is { IsOpen: true } && !_riverInputs.AllDrawn(_pipeline.RiverWindowsToDraw(i1, j1, i2, j2))) return;
+            sample = _pipeline.Get(i1, j1, i2, j2, withClimate);
+        });
+        return sample;
     }
 
     /// <summary>

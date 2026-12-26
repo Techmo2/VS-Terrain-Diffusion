@@ -156,7 +156,6 @@ public sealed partial class WorldPipeline
             float[] scaledIn = EdmScheduler.PreconditionInputs(sample, sigma);
             Array.Copy(scaledIn, 0, xIn, 0, channels * plane);
 
-            InferencePreemption.ThrowIfPreempted();
             float[] modelOut = _coarseModel.RunModel(
                 xIn, new long[] { 1, channels + 5, s, s }, new[] { cNoise }, condInputs, condShapes);
             sample = scheduler.Step(modelOut, sample);

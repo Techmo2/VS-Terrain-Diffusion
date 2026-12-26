@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using VSTerrainDiffusion.Api;
@@ -25,10 +26,10 @@ namespace VSTerrainDiffusion.Pipeline;
 /// square root to metres. The decoder's detail is left out: it would cost a decoder run per window for what
 /// routing barely uses (valleys narrower than a latent pixel), and the second step redraws the detail anyway.</para>
 ///
-/// <para><b>Its own cache.</b> Draft blocks (<see cref="DraftBlockPixels"/> latent pixels square, 16 KB) are kept
-/// apart from the tile store, which drops windows under memory pressure and is not thread safe: a drawing reads
-/// the draft it was given, on threads that never touch the device. A block is computed only on a thread holding
-/// the scheduler, as for any read.</para>
+/// <para><b>In blocks.</b> The draft is computed in blocks (<see cref="DraftBlockPixels"/> latent pixels square,
+/// 16 KB), on the device thread, as for any read (<see cref="ComputeDraftBlock"/>). The blocks are kept and published
+/// by the provider's draft line, apart from the tile store, which drops windows under memory pressure and is the device
+/// thread's alone: a drawing reads published blocks, on threads that never touch the device.</para>
 ///
 /// <para><b>Deterministic</b>: a pixel of the first step is the sum of the same windows in the same order whatever
 /// slice reads it, so a block is the same whichever request computes it.</para>
@@ -38,12 +39,6 @@ public sealed partial class WorldPipeline
     /// <summary>Latent pixels along a draft block's side: one latent window, 512 native pixels.</summary>
     public const int DraftBlockPixels = LatentTileSize;
 
-    /// <summary>
-    /// Draft blocks kept: 16 MB, some 240,000 km² at 30 m - far more than the drawings around the generated area
-    /// read, so a block is computed once in a session however the drawings come.
-    /// </summary>
-    private const int DraftCachedBlocks = 1024;
-
     /// <summary>The unsteered first step, the draft's source for <see cref="DraftFinish.Redraw"/>.</summary>
     private const string DraftLatentId = "draft_latent_map";
 
@@ -52,9 +47,6 @@ public sealed partial class WorldPipeline
 
     /// <summary>The unsteered first step, a map of its own: the draft's source for <see cref="DraftFinish.Redraw"/>.</summary>
     private InfiniteTensor _draftLatents;
-
-    /// <summary>The draft, in blocks; built with the latent stage.</summary>
-    private RegionCache<float[]> _draftBlocks;
 
     /// <summary>Draft blocks computed, for <see cref="DraftTimingSummary"/>.</summary>
     private long _draftBlocksComputed;
@@ -82,40 +74,18 @@ public sealed partial class WorldPipeline
     public int LatentCompression => _latentCompression;
 
     /// <summary>Whether this pipeline has a draft: its base model reads rivers.</summary>
-    public bool HasDraft => _draftBlocks != null;
+    public bool HasDraft => RiverControlOn;
 
     /// <summary>
-    /// A draft block (<see cref="DraftBlockPixels"/> latent pixels square, elevation in metres, row-major) if it is
-    /// kept, without computing it; null otherwise. Needs no scheduler: what is kept never changes.
-    /// </summary>
-    /// <param name="blockRow">The block's row: its first latent row over <see cref="DraftBlockPixels"/>.</param>
-    /// <param name="blockColumn">The block's column.</param>
-    public float[] KeptDraftBlock(int blockRow, int blockColumn) => DraftBlocks.TryGet(blockRow, blockColumn);
-
-    /// <summary>
-    /// A draft block, computed if it is not kept (running the first latent step where it has not run), so only on a
-    /// thread holding the scheduler.
-    /// </summary>
-    /// <param name="blockRow">The block's row: its first latent row over <see cref="DraftBlockPixels"/>.</param>
-    /// <param name="blockColumn">The block's column.</param>
-    public float[] DraftBlock(int blockRow, int blockColumn) => DraftBlocks.Get(blockRow, blockColumn);
-
-    /// <summary>The draft's blocks; throws for a pipeline without a draft.</summary>
-    private RegionCache<float[]> DraftBlocks =>
-        _draftBlocks ?? throw new InvalidOperationException("This pipeline has no draft: its base model reads no rivers.");
-
-    /// <summary>
-    /// The draft's elevation over latent pixels [row0, row1) x [column0, column1), metres, row-major. Computes the
-    /// blocks not kept, running the first latent step where it has not run, so only on a thread holding the
-    /// scheduler.
+    /// Copies the draft over latent pixels [row0, row1) x [column0, column1) out of its blocks, metres, row-major.
     /// </summary>
     /// <param name="row0">First latent row.</param>
     /// <param name="column0">First latent column.</param>
     /// <param name="row1">Latent row after the last.</param>
     /// <param name="column1">Latent column after the last.</param>
-    public float[] ReadDraft(int row0, int column0, int row1, int column1)
+    /// <param name="block">The block at (row, column) among blocks (<see cref="ComputeDraftBlock"/>'s), however had.</param>
+    public static float[] AssembleDraft(int row0, int column0, int row1, int column1, Func<int, int, float[]> block)
     {
-        RegionCache<float[]> blocks = DraftBlocks;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(row1, row0);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(column1, column0);
 
@@ -125,13 +95,22 @@ public sealed partial class WorldPipeline
         for (int blockRow = FloorDiv(row0, b); blockRow <= FloorDiv(row1 - 1, b); blockRow++)
         for (int blockColumn = FloorDiv(column0, b); blockColumn <= FloorDiv(column1 - 1, b); blockColumn++)
         {
-            float[] block = blocks.Get(blockRow, blockColumn);
+            float[] values = block(blockRow, blockColumn);
             int r0 = Math.Max(row0, blockRow * b), r1 = Math.Min(row1, (blockRow + 1) * b);
             int c0 = Math.Max(column0, blockColumn * b), c1 = Math.Min(column1, (blockColumn + 1) * b);
             for (int r = r0; r < r1; r++)
-                Array.Copy(block, (r - blockRow * b) * b + (c0 - blockColumn * b), output, (r - row0) * width + (c0 - column0), c1 - c0);
+                Array.Copy(values, (r - blockRow * b) * b + (c0 - blockColumn * b), output, (r - row0) * width + (c0 - column0), c1 - c0);
         }
         return output;
+    }
+
+    /// <summary>The blocks among draft blocks that cover latent pixels [row0, row1) x [column0, column1).</summary>
+    public static IEnumerable<(int Row, int Column)> DraftBlocksCovering(int row0, int column0, int row1, int column1)
+    {
+        const int b = DraftBlockPixels;
+        for (int blockRow = FloorDiv(row0, b); blockRow <= FloorDiv(row1 - 1, b); blockRow++)
+        for (int blockColumn = FloorDiv(column0, b); blockColumn <= FloorDiv(column1 - 1, b); blockColumn++)
+            yield return (blockRow, blockColumn);
     }
 
     /// <summary>Draft blocks computed and their cost, for <see cref="ModelTimingSummary"/>; empty before the first.</summary>
@@ -154,19 +133,61 @@ public sealed partial class WorldPipeline
     {
         _initialLatents = initialLatents;
         _draftLatents = draftLatents;
-        if (RiverControlOn) _draftBlocks = new RegionCache<float[]>(ComputeDraftBlock, DraftCachedBlocks);
     }
 
-    /// <summary>Forgets the draft (the world or its seed changed).</summary>
-    private void ResetDraft() => _draftBlocks?.Clear();
+    /// <summary>The map the draft is read from, as <see cref="Finish"/> calls for.</summary>
+    private InfiniteTensor DraftSource =>
+        !RiverControlOn ? throw new InvalidOperationException("This pipeline has no draft: its base model reads no rivers.")
+        : FirstStepIsDraft ? _initialLatents : _draftLatents;
+
+    /// <summary>The latent pixels one draft block reads: channels 4 and 5 (low frequency, weight) over its square.</summary>
+    private static int[][] DraftBlockRange(int blockRow, int blockColumn)
+    {
+        const int b = DraftBlockPixels;
+        int row0 = blockRow * b, column0 = blockColumn * b;
+        return new[] { new[] { 4, 6 }, new[] { row0, row0 + b }, new[] { column0, column0 + b } };
+    }
+
+    /// <summary>
+    /// Computes, in one pass, the first-step windows every block of <paramref name="blocks"/> reads, so they share
+    /// the base model's batches. The device thread only.
+    /// </summary>
+    /// <param name="blocks">The blocks about to be computed.</param>
+    internal void EnsureDraftBlocks(IReadOnlyList<(int Row, int Column)> blocks)
+    {
+        var ranges = new List<int[][]>(blocks.Count);
+        foreach ((int row, int column) in blocks) ranges.Add(DraftBlockRange(row, column));
+        DraftSource.EnsureComputed(ranges);
+    }
+
+    /// <summary>
+    /// The device time, in milliseconds, computing a draft block would cost (see <see cref="ElevationCost"/>). The
+    /// device thread only.
+    /// </summary>
+    /// <param name="blockRow">The block's row.</param>
+    /// <param name="blockColumn">The block's column.</param>
+    /// <param name="planned">Windows already counted this round.</param>
+    /// <param name="plan">Whether to add this block's windows to <paramref name="planned"/>.</param>
+    internal double DraftBlockCost(int blockRow, int blockColumn, ISet<string> planned, bool plan)
+    {
+        double cost = 0;
+        DraftSource.CollectUncomputed(new[] { DraftBlockRange(blockRow, blockColumn) }, TileStoreIds, (id, windowIndex) =>
+        {
+            string key = WindowKey(id, windowIndex);
+            if (plan ? !planned.Add(key) : planned.Contains(key)) return;
+            cost += WindowCost(id);
+        });
+        return cost;
+    }
 
     /// <summary>
     /// One draft block: the first step's low-frequency channel over its latent pixels, divided by the blend weight
-    /// and decoded to metres.
+    /// and decoded to metres; a new array, never changed after. Runs the first step where it has not run, so the
+    /// device thread only.
     /// </summary>
     /// <param name="blockRow">The block's row: its first latent row over <see cref="DraftBlockPixels"/>.</param>
     /// <param name="blockColumn">The block's column.</param>
-    private float[] ComputeDraftBlock(int blockRow, int blockColumn)
+    internal float[] ComputeDraftBlock(int blockRow, int blockColumn)
     {
         long start = Stopwatch.GetTimestamp();
         const int b = DraftBlockPixels, plane = b * b;
@@ -174,8 +195,7 @@ public sealed partial class WorldPipeline
 
         using var work = new Scratch();
         // Channels 4 and 5: the low-frequency elevation and the blend weight.
-        InfiniteTensor source = FirstStepIsDraft ? _initialLatents : _draftLatents;
-        FloatTensor slice = source.GetSlice(new[] { 4, row0, column0 }, new[] { 6, row0 + b, column0 + b }, work);
+        FloatTensor slice = DraftSource.GetSlice(new[] { 4, row0, column0 }, new[] { 6, row0 + b, column0 + b }, work);
         var block = new float[plane];
         for (int k = 0; k < plane; k++)
         {

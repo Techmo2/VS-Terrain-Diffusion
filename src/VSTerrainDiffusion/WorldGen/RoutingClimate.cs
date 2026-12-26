@@ -7,27 +7,29 @@ using static VSTerrainDiffusion.Core.IntMath;
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// The rainfall the game's climate map would give a column if the terrain were the routing surface
-/// (<see cref="RoutingSurface"/>), for mods that route rivers by rainfall before there is terrain to read
-/// it from.
+/// The rainfall rivers are routed by: the game's rainfall byte, worked out from the coarse map alone, for mods
+/// that size or place rivers by rainfall while those rivers are drawn into the model.
 ///
-/// <para><b>Why not the climate map.</b> The climate map is read from terrain tiles
-/// (<see cref="DiffusionClimateMapLayer"/>), and a tile waits for the rivers drawn into it: a river mod
-/// asking the map where its rivers should run, while they are being drawn, would wait on itself. The
-/// rainfall here is worked out the way a tile's is, but over the routing surface instead of the model's
-/// ground: the pipeline's climate for the native pixels (<see cref="WorldPipeline.GetClimate(int, int, int, int, float[])"/>:
-/// the coarse map's precipitation and seasonality interpolated, its temperature brought to the given
-/// ground with the local lapse rate, story locations blended in), then the world's climate settings and
-/// latitude bands (<see cref="DiffusionWorldSettings.WorldTemperature"/>,
-/// <see cref="DiffusionWorldSettings.WorldPrecipitation"/>), then the climate map's own mapping onto the
-/// rainfall byte (<see cref="RainfallScale"/>). It differs from the climate map only as far as the
-/// finished ground stands above or below the routing surface, through the temperature that weighs the
-/// moisture.</para>
+/// <para><b>Why the coarse map.</b> The climate map is read from terrain tiles
+/// (<see cref="DiffusionClimateMapLayer"/>), and a tile waits for the rivers drawn into it: a river mod asking
+/// the map where its rivers should run, while they are being drawn, would wait on itself. The coarse map is the
+/// model's own climate before any terrain, so it stays the truth while needing nothing a drawing could wait on.
+/// Only river routing reads it; the game's climate map, and everything else that reads climate, keeps the full
+/// climate over the model's terrain.</para>
 ///
-/// <para><b>Regions.</b> Computed in fixed regions of <see cref="RegionPixels"/> native pixels, each always
-/// over the same window, so every answer is the same however the questions arrive; a column takes the
-/// value of the native pixel it lies in. Thread safe, and never waits on the inference scheduler or on a
-/// river drawing: it reads only the coarse map and the routing surface.</para>
+/// <para><b>How.</b> As a tile takes its climate (<see cref="Device.TileBuilder"/>), but with no ground:
+/// the pipeline's coarse climate (<see cref="WorldPipeline.GetCoarseClimate"/>: the coarse map's temperature,
+/// precipitation and seasonality interpolated between cells, story locations blended in), then the world's
+/// climate settings and latitude bands (<see cref="DiffusionWorldSettings.WorldTemperature"/>,
+/// <see cref="DiffusionWorldSettings.WorldPrecipitation"/>), then the climate map's own mapping onto the rainfall
+/// byte (<see cref="RainfallScale"/>). Precipitation is the climate map's exactly; the byte differs from the
+/// map's only where the mapping weighs precipitation by temperature (the moisture basis), as far as the
+/// finished ground stands above or below its coarse cell's mean elevation.</para>
+///
+/// <para><b>Regions.</b> Computed in fixed regions of <see cref="RegionPixels"/> native pixels, each always over
+/// the same window, so every answer is the same however the questions arrive; a column takes the value of the
+/// native pixel it lies in. Thread safe, and never waits on the inference device or on a river drawing: it
+/// reads only the coarse map, on the calling thread.</para>
 /// </summary>
 internal sealed class RoutingClimate
 {
@@ -40,9 +42,6 @@ internal sealed class RoutingClimate
     /// <summary>The climate pipeline, for the coarse map's climate over native pixels.</summary>
     private readonly WorldPipeline _pipeline;
 
-    /// <summary>The ground the climate is worked out for.</summary>
-    private readonly RoutingSurface _surface;
-
     /// <summary>The world's grid and climate settings.</summary>
     private readonly DiffusionWorldSettings _settings;
 
@@ -54,29 +53,26 @@ internal sealed class RoutingClimate
 
     /// <summary>The routing rainfall of one world.</summary>
     /// <param name="pipeline">The world's pipeline.</param>
-    /// <param name="surface">The world's routing surface.</param>
     /// <param name="settings">The world's settings.</param>
     /// <param name="rainfall">The climate map's rainfall mapping.</param>
-    public RoutingClimate(WorldPipeline pipeline, RoutingSurface surface, DiffusionWorldSettings settings,
-                          RainfallScale rainfall)
+    public RoutingClimate(WorldPipeline pipeline, DiffusionWorldSettings settings, RainfallScale rainfall)
     {
         _pipeline = pipeline;
-        _surface = surface;
         _settings = settings;
         _rainfall = rainfall;
         _regions = new RegionCache<byte[]>(ComputeRegion, CachedRegions);
     }
 
     /// <summary>
-    /// What the routing rainfall is, for a river input source's identity: the method, and the rainfall
-    /// mapping the config sets, since rivers routed by rainfall move when either changes. The world's own
-    /// climate settings are not in it: Terrain Diffusion keeps its stored terrain by those itself.
+    /// What the routing rainfall is, for a river input source's identity: the method, and the rainfall mapping
+    /// the config sets, since rivers routed by rainfall move when either changes. The world's own climate settings
+    /// are not in it: Terrain Diffusion keeps its stored terrain by those itself.
     /// </summary>
     /// <param name="rainfall">The climate map's rainfall mapping.</param>
     public static string IdentityFor(RainfallScale rainfall) => string.Create(CultureInfo.InvariantCulture,
-        $"rainfall(region{RegionPixels},native,{rainfall.Identity})");
+        $"rainfall(coarse,region{RegionPixels},native,{rainfall.Identity})");
 
-    /// <summary>The climate map's rainfall byte, 0 to 255, at a block column.</summary>
+    /// <summary>The routing rainfall byte, 0 to 255, at a block column.</summary>
     /// <param name="blockX">World block X.</param>
     /// <param name="blockZ">World block Z.</param>
     public int RainfallAt(int blockX, int blockZ)
@@ -90,8 +86,8 @@ internal sealed class RoutingClimate
     }
 
     /// <summary>
-    /// One region's rainfall: the routing surface at the centre of each native pixel, the pipeline's climate
-    /// for that ground, the world's settings, and the climate map's rainfall mapping, per pixel.
+    /// One region's rainfall: the pipeline's coarse climate for the region, then the world's settings and the
+    /// climate map's rainfall mapping, per native pixel.
     /// </summary>
     private byte[] ComputeRegion(int regionRow, int regionColumn)
     {
@@ -99,18 +95,8 @@ internal sealed class RoutingClimate
         int scale = Math.Max(1, _settings.Scale);
         int i0 = regionRow * RegionPixels, j0 = regionColumn * RegionPixels;
 
-        var elevation = new float[pixels];
-        for (int r = 0; r < RegionPixels; r++)
-        {
-            int blockZ = PixelCentreBlock(_settings.OriginBlockZ, i0 + r, scale);
-            for (int c = 0; c < RegionPixels; c++)
-                elevation[r * RegionPixels + c] = _surface.ElevationAt(PixelCentreBlock(_settings.OriginBlockX, j0 + c, scale), blockZ);
-        }
-
-        // A coarse read that fails is reported, not retried, by whoever asked: no preemption part way.
-        float[] climate;
-        using (InferencePreemption.Suspend())
-            climate = _pipeline.GetClimate(i0, j0, i0 + RegionPixels, j0 + RegionPixels, elevation);
+        // From the coarse map alone, on the calling thread (TerrainDiffusionProvider.CoarseSlice).
+        float[] climate = _pipeline.GetCoarseClimate(i0, j0, i0 + RegionPixels, j0 + RegionPixels);
 
         var rainfall = new byte[pixels];
         for (int r = 0; r < RegionPixels; r++)
@@ -120,7 +106,7 @@ internal sealed class RoutingClimate
             {
                 int index = r * RegionPixels + c;
 
-                // As a tile takes its climate (TerrainDiffusionProvider.Generation), with the routing surface for the ground.
+                // As a tile takes its climate (TileBuilder), with the coarse map's temperature for the ground's.
                 float temperature = _settings.WorldTemperature(climate[ClimatePlane.Temperature * pixels + index], blockZ);
                 float precipitation = Math.Max(0f, _settings.WorldPrecipitation(climate[ClimatePlane.Precipitation * pixels + index], blockZ));
                 var bioclim = new Bioclim(temperature, climate[ClimatePlane.TemperatureSeasonality * pixels + index],

@@ -115,6 +115,11 @@
     <InternalsVisibleTo Include="VSTDWatershedsCompat" />
   </ItemGroup>
 
+  <!-- tools/SchedulingCheck stress-tests the lock-free scheduling primitives, which are internal. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="SchedulingCheck" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="modinfo.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="modicon.png" Condition="Exists('modicon.png')" CopyToOutputDirectory="PreserveNewest" />

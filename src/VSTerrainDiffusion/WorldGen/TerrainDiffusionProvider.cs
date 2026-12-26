@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -9,34 +8,38 @@ using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Native;
 using VSTerrainDiffusion.Pipeline;
 using VSTerrainDiffusion.Pipeline.Rivers;
+using VSTerrainDiffusion.Scheduling;
+using VSTerrainDiffusion.WorldGen.Device;
 using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.WorldGen;
 
 /// <summary>
-/// Turns the diffusion pipeline into block-space terrain tiles, with an LRU cache and a single
-/// inference thread so that the pipeline's tile store is never touched concurrently.
+/// Turns the diffusion pipeline into block-space terrain tiles, made on one device thread that owns the pipeline's
+/// latent and decoder stages, and published for any thread to read without a lock.
 /// </summary>
 /// <remarks>
-/// Split by concern across partial files: this one holds construction, the tile cache and
-/// scheduling; <c>.Storage</c> the tile database; <c>.Generation</c> building a tile; <c>.Coarse</c>
-/// and <c>.Sampling</c> queries that do not need a tile; <c>.Calibration</c> and <c>.SpawnSearch</c>
-/// the start-of-world surveys.
+/// <para><b>Ownership.</b> The pipeline's tile store, the river drawing table and the queues of work are the device
+/// thread's alone (<see cref="DeviceScheduler"/>); every other thread asks for products - tiles, draft blocks - through
+/// consumers, and waits on a signal of its own while they are made. Nothing another mod runs ever runs on the device
+/// thread or under anything it holds, so no caller can hold up a tile for anyone else.</para>
+///
+/// <para>Split by concern across partial files: this one holds construction and the tiles; <c>.Device</c> the
+/// scheduler, its consumers and what the tile line asks of the provider; <c>.Storage</c> the tile database;
+/// <c>.Generation</c> the statistics of tiles made; <c>.Draft</c> the model's draft; <c>.Coarse</c> and
+/// <c>.Sampling</c> queries that do not need a tile; <c>.Calibration</c> and <c>.SpawnSearch</c> the start-of-world
+/// surveys.</para>
 /// </remarks>
 public sealed partial class TerrainDiffusionProvider : IDisposable
 {
     /// <summary>
-    /// The diffusion pipeline every tile is sampled from. Only touched under <see cref="_scheduler"/>.
+    /// The diffusion pipeline every tile is sampled from. Its latent and decoder stages are the device thread's; its
+    /// coarse stage has a lock of its own (<see cref="CoarseSlice"/>).
     /// </summary>
     private readonly WorldPipeline _pipeline;
 
-    /// <summary>The rivers other mods draw for the pipeline's model, or null when it reads none.</summary>
+    /// <summary>The rivers other mods draw for the pipeline's model, or null when it reads none. The device thread's.</summary>
     private readonly RiverInputDrawing _riverInputs;
-
-
-    /// <summary>Amplifies the model's detail on flat ground (<see cref="DetailAmplification"/>); null when off.</summary>
-    private readonly DetailAmplification _detailAmplification;
-
 
     /// <summary>The world's settings: scale, origin, height mapping and climate corrections.</summary>
     private readonly DiffusionWorldSettings _settings;
@@ -50,44 +53,25 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     private readonly int _tileSize;
 
     /// <summary>
-    /// The tiles kept in memory, by <see cref="TileKey"/>: as many as <c>terrainTileCacheMegabytes</c> holds,
-    /// and at least 16.
-    /// </summary>
-    private readonly TerrainTileCache _tiles;
-
-    /// <summary>
-    /// Raised for each tile the moment it is generated or read back from the tile database, before
-    /// it can be evicted. Nothing in world generation subscribes; this is for the debug map, and a
-    /// handler that throws is that handler's problem to catch.
+    /// Raised for each tile when it is generated or read back from the tile database, on a thread of its own
+    /// (<see cref="TileEventRelay"/>), never on one that makes tiles. Nothing in world generation subscribes; this is
+    /// for the debug map. A handler that falls far behind misses tiles rather than holding anything up.
     /// </summary>
     public event Action<TerrainTile> TileGenerated;
 
-    /// <summary>Serialises all pipeline work; the tile store is not thread safe.</summary>
-    private readonly InferenceScheduler _scheduler = new();
-
     /// <summary>
-    /// How far a tile is from the nearest player, in blocks, which is what decides the order tiles
-    /// are generated in. Supplied by the mod system, which is the part that can see the players.
-    /// Until it is set everything ranks alike and the order is arrival order, as it used to be.
+    /// How far a tile is from the nearest player, in blocks, which is what decides the order a consumer's tiles are
+    /// made in. Supplied by the mod system, which is the part that can see the players. Until it is set everything
+    /// ranks alike and the order is arrival order.
     /// </summary>
     public System.Func<int, int, long> TileUrgency { get; set; }
 
-    /// <summary>How many tiles have been dropped part way through for something closer.</summary>
-    public long PreemptionCount => _scheduler.PreemptionCount;
-
-    /// <summary>How many times a tile gave the device back while the rivers it is steered by were drawn.</summary>
-    public long StepAsideCount => _scheduler.StepAsideCount;
-
     /// <summary>
-    /// How urgent a tile is for the scheduler: its centre's distance to the nearest player, or the lowest
-    /// priority for a peek or pregeneration. Lower runs first.
+    /// How urgent a tile is among its consumer's requests: its centre's distance to the nearest player. Lower is made
+    /// first.
     /// </summary>
     internal long UrgencyOf(int tileX, int tileZ)
     {
-        // Terrain generated to serve a chunk peek is speculative and thrown away, and pregeneration
-        // is for later. Both always yield.
-        if (ChunkPeekScope.Active || _pregenerating) return long.MaxValue / 4;
-
         System.Func<int, int, long> urgency = TileUrgency;
         if (urgency == null) return 0;
 
@@ -101,13 +85,7 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         }
     }
 
-    /// <summary>Tiles generated by the model this session, for statistics.</summary>
-    private long _tilesGenerated;
-
-    /// <summary>Wall time spent generating those tiles, in milliseconds.</summary>
-    private long _totalInferenceMillis;
-
-    /// <summary>Builds the pipeline for a world and sizes the tile cache.</summary>
+    /// <summary>Builds the pipeline and the device that makes its tiles, and sizes the tile cache.</summary>
     /// <param name="seed">The world seed.</param>
     /// <param name="models">The loaded models.</param>
     /// <param name="settings">The world's settings.</param>
@@ -119,24 +97,28 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <param name="conditioningSites">Story structure conditioning, or null.</param>
     /// <param name="riverInputs">
     /// The rivers other mods draw for a base model that reads them (<see cref="Api.RiverInputs"/>), or null
-    /// for none: the world's base model does not read rivers, or this mod routes them itself.
+    /// for none: the world's base model does not read rivers.
     /// </param>
     public TerrainDiffusionProvider(ulong seed, PipelineModels models, DiffusionWorldSettings settings,
                                     ILogger logger, ILandmaskSource landmask = null,
                                     int? tileSize = null, IReadOnlyList<CoarseConditioningSite> conditioningSites = null,
                                     Api.RiverInputSet riverInputs = null)
     {
+        _settings = settings;
+        _logger = logger;
+
         // Read through CoarseSlice, which needs nothing more than the pipeline built below. Every world's
-        // drawing reads the coarse sea (rivers over it are lowered to its seabed); only worlds that pin it
-        // end their rivers there.
+        // drawing reads the coarse sea (rivers over it are lowered to its seabed).
         var coarseSea = new CoarseSea(CoarseSlice, CoarseCellNativePixels);
-        CoarseSea = settings.ModelSea ? coarseSea : null;
+        CoarseSea = coarseSea;
         // Sources routing on the model's draft make the first latent step the draft, for every source
-        // (IRoutedRiverSource: draft, route, draw, finalize).
+        // (IRoutedRiverSource: draft, route, draw, finalize). Their drawing workers read the draft from the device.
         IRoutedRiverSource[] routed = riverInputs?.Sources.OfType<IRoutedRiverSource>().ToArray() ?? Array.Empty<IRoutedRiverSource>();
-        DraftRouting routing = routed.Length == 0 ? null : new DraftRouting(routed, settings, () => _pipeline, DraftBlock);
+        DraftRouting routing = routed.Length == 0
+            ? null
+            : new DraftRouting(routed, settings, WorldPipelineModelConfig.Instance.LatentCompression, ReadDraft, DraftBlock);
         _riverInputs = riverInputs is { IsEmpty: false }
-            ? new RiverInputDrawing(riverInputs, settings, logger, _scheduler, coarseSea, routing)
+            ? new RiverInputDrawing(riverInputs, settings, logger, coarseSea, routing)
             : null;
         _pipeline = new WorldPipeline(seed, models, landmask, settings.Climate, settings.Latitude,
                                       settings.CoarsePooling,
@@ -150,10 +132,8 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
             CoarseSlice, _pipeline.CoarseSpec.WeightChannel, () => _pipeline.Seed, settings,
             _pipeline.NativeResolution, CoarseCellNativePixels));
         _routingClimate = new Lazy<RoutingClimate>(() => new RoutingClimate(
-            _pipeline, RoutingSurface, settings, RainfallScale.FromConfig(DiffusionConfig.Instance.WorldGen)));
-        _settings = settings;
-        _logger = logger;
-        _detailAmplification = DetailAmplification.For(settings);
+            _pipeline, settings, RainfallScale.FromConfig(DiffusionConfig.Instance.WorldGen)));
+
         int configuredTileSize = DiffusionConfig.Instance.TerrainTileSizeBlocks;
         int machineTileSize = configuredTileSize > 0
             ? configuredTileSize
@@ -167,9 +147,11 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         }
 
         long budget = (long)DiffusionConfig.Instance.TerrainTileCacheMegabytes * 1024 * 1024;
-        _tiles = new TerrainTileCache((int)Math.Max(16, budget / TerrainTile.EstimateBytes(_tileSize)));
+        int capacity = (int)Math.Max(16, budget / TerrainTile.EstimateBytes(_tileSize));
+        StartDevice(capacity);
+
         logger.Notification("[{0}] Terrain tile cache: up to {1} tiles of {2}x{2} blocks ({3} MB budget)",
-            DiffusionPaths.ModId, _tiles.Capacity, _tileSize, DiffusionConfig.Instance.TerrainTileCacheMegabytes);
+            DiffusionPaths.ModId, _tileLine.Capacity, _tileSize, DiffusionConfig.Instance.TerrainTileCacheMegabytes);
         logger.Notification("[{0}] Pipeline tensor cache: {1} MB total; latent batch size: {2}",
             DiffusionPaths.ModId, DiffusionConfig.Instance.TileCacheMegabytes, _pipeline.LatentBatchSize);
         OpenSea = new OpenSea(this);
@@ -183,19 +165,6 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
 
     /// <summary>The world's settings.</summary>
     public DiffusionWorldSettings Settings => _settings;
-
-    /// <summary>Tiles generated by the model this session.</summary>
-    public long TilesGenerated => Interlocked.Read(ref _tilesGenerated);
-
-    /// <summary>Mean wall time per generated tile, in milliseconds; 0 before the first.</summary>
-    public long AverageTileMillis
-    {
-        get
-        {
-            long tiles = Interlocked.Read(ref _tilesGenerated);
-            return tiles == 0 ? 0 : Interlocked.Read(ref _totalInferenceMillis) / tiles;
-        }
-    }
 
     /// <summary>Edge of a tile in blocks.</summary>
     public int TileSize => _tileSize;
@@ -212,19 +181,6 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <summary>One line of per-model inference timings.</summary>
     public string ModelTimingSummary => _pipeline.ModelTimingSummary;
 
-    /// <summary>
-    /// How much of the time spent generating tiles went to the models rather than to this mod's own
-    /// arithmetic. A low number means the bottleneck is here, not on the GPU.
-    /// </summary>
-    public long InferenceSharePercent
-    {
-        get
-        {
-            long total = Interlocked.Read(ref _totalInferenceMillis);
-            return total == 0 ? 0 : Math.Min(100, _pipeline.TotalModelInferenceMilliseconds * 100 / total);
-        }
-    }
-
     /// <summary>Returns the tile covering the given block position, generating it if needed.</summary>
     public TerrainTile GetTileAt(int blockX, int blockZ)
     {
@@ -236,7 +192,7 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// <summary>
     /// Returns the tile covering a position, reusing <paramref name="current"/> when it already
     /// covers it. Callers that walk a chunk or a run of map pixels should thread the same variable
-    /// through, so a whole chunk costs one cache lookup instead of one per block.
+    /// through, so a whole chunk costs one lookup instead of one per block.
     /// </summary>
     public TerrainTile GetTileAt(int blockX, int blockZ, ref TerrainTile current)
     {
@@ -252,6 +208,27 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     }
 
     /// <summary>
+    /// The tile at a tile coordinate: published, at once and without a lock; otherwise from the tile database or the
+    /// model, asked for through the calling thread's consumer (<see cref="ConsumerForCaller"/>) and waited for on the
+    /// thread's own signal.
+    /// </summary>
+    /// <param name="tileX">Tile X (block X / tile size, rounded down).</param>
+    /// <param name="tileZ">Tile Z.</param>
+    /// <returns>The tile; never null.</returns>
+    /// <exception cref="ProductFailedException">It could not be made.</exception>
+    /// <exception cref="ObjectDisposedException">The world is closing.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Asked from a thread that may not wait for a tile: one that makes them, or one drawing rivers
+    /// (<see cref="SchedulerThreads"/>, <see cref="DrawingGuard"/>).
+    /// </exception>
+    public TerrainTile GetTile(int tileX, int tileZ)
+    {
+        long key = TileLine.KeyOf(tileX, tileZ);
+        if (_tileLine.TryGetPublished(key, out TerrainTile tile)) return tile;
+        return ConsumerForCaller().Get(key, UrgencyOf(tileX, tileZ));
+    }
+
+    /// <summary>
     /// Says the world's metre-to-block mapping is final for this session (calibrated, or not to be), so the
     /// rivers other mods draw may begin (<see cref="RiverInputDrawing"/>). Anything the model made before,
     /// without them - the spawn search's tiles, the calibration's probes - is dropped along with every
@@ -260,22 +237,21 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// </summary>
     public void HeightsSettled()
     {
-        if (_riverInputs == null || !_riverInputs.Open()) return;
+        if (_riverInputs == null) return;
 
-        _scheduler.Enter();
-        try
+        int dropped = -1;
+        _device.Run(() =>
         {
+            if (!_riverInputs.Open()) return;
             _pipeline.ClearCaches();
-            InvalidateTiles();
-        }
-        finally
-        {
-            _scheduler.Exit();
-        }
+            _draftLine?.Clear();
+            dropped = _tileLine.Invalidate();
+        });
+        if (dropped < 0) return;
 
         _logger.Notification(
-            "[{0}] Dropped the terrain made before the height mapping was settled, which other mods' rivers " +
-            "are drawn by: it is made again with them.", DiffusionPaths.ModId);
+            "[{0}] Dropped the terrain made before the height mapping was settled ({1} tiles), which other mods' " +
+            "rivers are drawn by: it is made again with them.", DiffusionPaths.ModId, dropped);
     }
 
     /// <summary>
@@ -286,11 +262,13 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     /// so a tile that survives a change to that mapping records a different landscape from its
     /// neighbours, and the join between them is a cliff. The pipeline's own windows are in metres
     /// and are not affected, so this throws away the cheap half of the work and keeps the model
-    /// inference that produced it.
+    /// inference that produced it. Tiles being finished as this runs still reach whoever asked, but are
+    /// not kept.
     /// </summary>
     public void InvalidateTiles()
     {
-        int dropped = _tiles.Clear();
+        int dropped = 0;
+        _device.Run(() => dropped = _tileLine.Invalidate());
 
         // Coarse windows are in metres, so they stay.
         _store?.Clear(coarse: false);
@@ -304,55 +282,25 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     }
 
     /// <summary>
-    /// The tile at a tile coordinate, from the cache, the tile database or the model. Marks it peeked
-    /// when a peek or pregeneration asked first (see <see cref="TerrainTileCache"/>), and trims the cache
-    /// back to its budget.
+    /// Stops the device - every thread still waiting is told the world is closing - drops the caches, and flushes and
+    /// closes the tile database.
     /// </summary>
-    /// <param name="tileX">Tile X (block X / tile size, rounded down).</param>
-    /// <param name="tileZ">Tile Z.</param>
-    /// <returns>The tile; never null.</returns>
-    public TerrainTile GetTile(int tileX, int tileZ)
-    {
-        long key = TileKey(tileX, tileZ);
-        bool speculative = ChunkPeekScope.Active || _pregenerating;
-        Lazy<TerrainTile> lazy = _tiles.Find(key, claim: !speculative) ?? AddTile(key, tileX, tileZ, speculative);
-
-        TerrainTile tile = lazy.Value;
-        _tiles.Trim(key);
-        return tile;
-    }
-
-    /// <summary>
-    /// Caches a tile not in memory yet, to be loaded or generated on first use; returns the tile cached,
-    /// which is another thread's if it got there first. Kept out of <see cref="GetTile"/> so that a cache
-    /// hit allocates nothing.
-    /// </summary>
-    private Lazy<TerrainTile> AddTile(long key, int tileX, int tileZ, bool speculative)
-    {
-        var tile = new Lazy<TerrainTile>(() => LoadOrGenerateTile(tileX, tileZ), LazyThreadSafetyMode.ExecutionAndPublication);
-        return _tiles.Add(key, tile, peeked: speculative, out _);
-    }
-
-    /// <summary>One 64-bit cache key from a tile coordinate.</summary>
-    private static long TileKey(int tileX, int tileZ) => ((long)tileX << 32) ^ (uint)tileZ;
-
-    /// <summary>Stops generation, drops the caches, and flushes and closes the tile database.</summary>
     public void Dispose()
     {
-        _tiles.Clear();
+        // Stops the device thread and the finishing workers and waits for them; the drawing workers are told to stop
+        // but not waited for (they run other mods' code).
+        _device.Dispose();
+        _events.Stop();
         _absent.Clear();
-        _scheduler.Dispose();
 
         // Up to TileCacheMegabytes of tensors. Released here rather than left to the collector,
         // because something outside this mod can keep a closed world reachable - VSImGui 1.2.7's
         // mouse wheel handler on the game window holds every world loaded since the game started -
-        // and then this would go with it.
+        // and then this would go with it. The device thread has ended, so nothing else touches them.
         _pipeline.ClearCaches();
 
-        // After the scheduler, so nothing more is generated; this writes out what is still queued.
+        // After the device, so nothing more is generated; this writes out what is still queued.
         _store?.Dispose();
         _store = null;
-        // After the scheduler, so no tile asks for more; fails what is still waiting, so no tile waits on it.
-        _riverInputs?.Dispose();
     }
 }

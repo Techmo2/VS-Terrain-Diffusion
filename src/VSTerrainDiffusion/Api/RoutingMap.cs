@@ -14,8 +14,8 @@ namespace VSTerrainDiffusion.Api;
 /// valleys where the rivers were routed, so the finished terrain follows them, though not this surface:
 /// it has the detail this does not.
 ///
-/// <para>The surface has a rainfall too (<see cref="RainfallAt"/>), for mods that size or place rivers by
-/// rainfall: the climate map's, as it would be over this ground.</para>
+/// <para>There is a rainfall to route by too (<see cref="RainfallAt"/>), for mods that size or place rivers
+/// by rainfall: the model's, from the coarse map alone.</para>
 ///
 /// <para>May be asked from anywhere, river drawing included: it never waits on the inference device or on
 /// any river. Fixed for a world: the same place always gets the same answer, in any order, on any thread.
@@ -58,11 +58,13 @@ public sealed class RoutingMap
     }
 
     /// <summary>
-    /// The game's rainfall at a column, 0 to 1, as the climate map would give it if the ground were the
-    /// routing surface: the rainfall byte over 255, as <c>ClimateCondition.Rainfall</c> reads it. The world's
-    /// climate settings and latitude bands are in it; it never builds terrain. It differs from the built
-    /// climate map only as far as the finished ground stands above or below this surface, through the
-    /// temperature that weighs the moisture. Constant over each native pixel.
+    /// The rainfall to route rivers by at a column, 0 to 1: the game's rainfall byte over 255, as
+    /// <c>ClimateCondition.Rainfall</c> reads it, worked out from the coarse map alone, with the coarse map's
+    /// temperature where the climate map has the finished ground's. The world's climate settings and latitude
+    /// bands are in it; it never builds terrain. Precipitation is the climate map's; the byte differs from the
+    /// map's only where the rainfall mapping weighs precipitation by temperature, as far as the finished
+    /// ground stands above or below its coarse cell's mean elevation. Constant over each native pixel. For
+    /// routing only: anything else should read the game's climate, which has the full terrain in it.
     /// </summary>
     /// <param name="blockX">The column's X.</param>
     /// <param name="blockZ">The column's Z.</param>

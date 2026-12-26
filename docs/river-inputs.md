@@ -38,19 +38,24 @@ new Watersheds worlds drain to it.
 
 ### Scheduling
 
-- Windows are drawn ahead of inference by two drawing threads, most urgent tile first. A tile whose
-  windows are not drawn yet steps aside, the device serves other tiles, and the tile is requeued at the
-  same position once they are drawn. After 4 step-asides a tile keeps the device and waits for the rest,
-  running any device work they ask for meanwhile (a route reading the draft).
-- A tile keeps its windows until done; 24 further windows are cached.
+- One device thread owns the models and their caches. A tile claims the windows it is steered by and
+  joins a device round only once they are drawn; the device never waits for a drawing.
+- Windows are drawn by two drawing threads, most urgent tile first. A slow or stuck drawing holds up only
+  the tiles that need its window.
+- A tile keeps its windows until made; 24 further windows are cached.
 - Windows are drawn concurrently on separate canvases, so `Draw` must be thread safe.
+- **Layering.** Drawing sits below terrain: a drawing may wait for the draft and the coarse map (made by
+  the device, which waits for nothing), never for a terrain tile. Asking for a tile from a drawing throws
+  (`DrawingGuard`). A source must not wait on anything a terrain consumer may hold while it waits for a
+  tile: a lock shared with map layers or chunk generation, another mod's region cache. Such a cycle
+  stalls every tile that needs the window, and Terrain Diffusion cannot break it.
 - A source that throws gets the window redrawn from scratch, up to 3 tries; then the game stops. A
   window is never drawn without one of its sources: the stored tile would lack those rivers for good.
 - Nothing is drawn while a new world's height calibration can still change the block-to-metre mapping.
   Terrain generated before then (spawn search, calibration probes) is discarded and regenerated with
   rivers.
-- `/tdiff status` reports windows drawn ahead, drawing and waiting, tiles that stepped aside, and source
-  failures a retry recovered.
+- `/tdiff status` reports windows drawn, drawing and waiting, source failures a retry recovered, and each
+  terrain consumer's share of the device.
 
 ## Writing a source
 
@@ -130,7 +135,7 @@ internal static class TerrainDiffusionHook
 
 A source routing its own rivers can query ground that exists before any river is drawn: `Sea.FindNearest`
 for the coast, `Coarse.Read` for the coarse map, `Routing.ElevationAt` for the 90 m routing surface used
-for Watersheds, `Routing.RainfallAt` for the climate map's rainfall over it. If the rivers follow the
+for Watersheds, `Routing.RainfallAt` for rainfall from the coarse map alone. If the rivers follow the
 routing surface or its rainfall, include `TerrainDiffusion.RoutingIdentity` in `Identity`.
 
 These surfaces are not the model's terrain: rivers routed on them may cross ridges the model then has to

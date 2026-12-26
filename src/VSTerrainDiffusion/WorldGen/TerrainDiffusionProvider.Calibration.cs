@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.Pipeline;
 using VSTerrainDiffusion.Tensors;
 using static VSTerrainDiffusion.Core.IntMath;
 
@@ -153,25 +154,25 @@ public sealed partial class TerrainDiffusionProvider
         return cells;
     }
 
-    /// <summary>Runs the full pipeline over a small window, or null if it could not be sampled.</summary>
+    /// <summary>
+    /// Runs the full pipeline over a small window (<see cref="ReadPipeline"/>). Calibration runs before other mods'
+    /// rivers are drawn, so the read needs none.
+    /// </summary>
     private float[] Probe(int centerI, int centerJ, int windowPixels)
     {
         int half = windowPixels / 2;
-
-        _scheduler.Enter();
+        WorldPipeline.Sample? sample;
         try
         {
-            return _pipeline.Get(centerI - half, centerJ - half, centerI + half, centerJ + half, false).Elevation;
+            sample = ReadPipeline(centerI - half, centerJ - half, centerI + half, centerJ + half, withClimate: false);
         }
         catch (Exception e)
         {
             throw DiffusionFailure.Fatal(_logger,
                 $"The model failed on the terrain probe at native ({centerJ}, {centerI}).", e);
         }
-        finally
-        {
-            _scheduler.Exit();
-        }
+        return sample?.Elevation ?? throw new InvalidOperationException(
+            "The height calibration ran after other mods' rivers began to be drawn; it must run before.");
     }
 
     /// <summary>

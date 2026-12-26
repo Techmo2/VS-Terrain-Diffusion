@@ -324,16 +324,12 @@ public sealed partial class TerrainDiffusionProvider
     /// The coarse map over cells [ci0, ci1) x [cj0, cj1) (<see cref="WorldPipeline.GetCoarseSlice"/>): what
     /// every coarse question in this class reads.
     ///
-    /// Never takes the scheduler. Some questions are asked while the terrain waits on the asker: other
-    /// mods' river routing and drawing (<see cref="Api.IRiverInputSource"/>), the API's coarse map and sea.
-    /// A tile drawing rivers holds the scheduler waiting on whatever the drawing waits on - Rivers building
-    /// a region inside a lock of its own, Watersheds' worker threads - and a question from there that took
-    /// the scheduler would wait for ever. The coarse stage has a lock of its own instead
-    /// (<see cref="WorldPipeline"/>'s remarks), so the rest need not take the scheduler either: a coarse
-    /// read never holds up a tile for longer than the coarse windows it computes.
-    ///
-    /// Not abandoned by preemption, even inside a tile's attempt: Rivers keeps a failure for the life of
-    /// the region, and every other caller reports one rather than trying again.
+    /// Read on the calling thread, never through the device. Some questions are asked by the threads tiles wait
+    /// on - other mods' river drawing (<see cref="Api.IRiverInputSource"/>), the draft line's routing - and the
+    /// device itself reads the coarse map while it makes tiles. The coarse stage has a lock of its own instead
+    /// (<see cref="WorldPipeline"/>'s remarks), held only while coarse windows are computed or copied, and nothing
+    /// waits on anything while holding it, so a coarse read never waits for longer than the coarse windows it
+    /// computes.
     /// </summary>
     /// <param name="ci0">First cell row.</param>
     /// <param name="cj0">First cell column.</param>
@@ -341,13 +337,13 @@ public sealed partial class TerrainDiffusionProvider
     /// <param name="cj1">Column past the last.</param>
     internal FloatTensor CoarseSlice(int ci0, int cj0, int ci1, int cj1)
     {
-        using IDisposable noPreemption = InferencePreemption.Suspend();
         return _pipeline.GetCoarseSlice(ci0, cj0, ci1, cj1);
     }
 
     /// <summary>
-    /// The model's own sea, where every river ends in a world that pins it
-    /// (<see cref="DiffusionWorldSettings.ModelSea"/>); null in a world that does not.
+    /// The model's own sea, from the coarse map alone: where every river ends in a world that pins it
+    /// (<see cref="DiffusionWorldSettings.ModelSea"/>), and in any world where rivers are routed before the
+    /// terrain exists, since it never waits on the inference device.
     /// </summary>
     internal CoarseSea CoarseSea { get; }
 
@@ -361,8 +357,8 @@ public sealed partial class TerrainDiffusionProvider
     private readonly Lazy<RoutingSurface> _routingSurface;
 
     /// <summary>
-    /// The climate map's rainfall over the routing surface (<see cref="WorldGen.RoutingClimate"/>), for mods that
-    /// route rivers by rainfall while they are drawn into the model; built on first use.
+    /// The rainfall rivers are routed by, from the coarse map alone (<see cref="WorldGen.RoutingClimate"/>), for
+    /// mods that route rivers by rainfall while they are drawn into the model; built on first use.
     /// </summary>
     internal RoutingClimate RoutingClimate => _routingClimate.Value;
 

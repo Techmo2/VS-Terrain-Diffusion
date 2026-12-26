@@ -14,13 +14,12 @@ namespace VSTerrainDiffusion.WorldGen;
 /// The route step of the draft workflow (<see cref="IRoutedRiverSource"/>) for one world: each routed source's
 /// regions, routed once over the draft and kept, and handed to the drawings of the windows around them.
 ///
-/// <para><b>Two threads, two halves.</b> A region's draft needs the base model's first step, so it is read on a
-/// thread holding the scheduler, before the window is drawn (<see cref="Prepare"/>, called by
-/// <see cref="RiverInputDrawing"/> when a tile claims the window, or when a window is drawn on the tile's own
-/// thread). Routing then runs on whichever thread draws the window - usually a drawing thread, off the device -
-/// over the draft it was given: <see cref="RegionRoute.Value"/>. A route reading beyond that draft waits for the
-/// device as served work (<see cref="InferenceScheduler.RunServed"/>), which a tile waiting on its drawing runs for
-/// it. So the device never waits on a source's routing, and a route never waits on a tile that waits on it.</para>
+/// <para><b>On the drawing workers.</b> A window's regions are prepared by the drawing worker about to draw it
+/// (<see cref="Prepare"/>, called by <see cref="RiverInputDrawing"/>): a region not kept gets its draft, read from the
+/// device's draft line, which computes the blocks not made yet in its rounds. Routing then runs on whichever thread
+/// draws the window over the draft it was given: <see cref="RegionRoute.Value"/>; a route reading beyond that draft
+/// reads more blocks the same way. The draft waits on nothing but the device, and the device never waits on a source's
+/// routing, so a route never waits on anything that waits on it.</para>
 ///
 /// <para><b>Kept.</b> A region's route is kept per source, the least recently used dropped beyond the source's
 /// <see cref="RouteLayout.CachedRegions"/>. A window's drawing holds its regions from preparation to drawing, so a
@@ -33,10 +32,13 @@ internal sealed class DraftRouting
     private readonly DiffusionWorldSettings _settings;
 
     /// <summary>
-    /// The world's pipeline, which holds the draft. Read when a draft is first needed: the drawing this routing
-    /// serves is made before the pipeline it is handed to.
+    /// Reads the world's draft over latent pixels [row0, row1) x [column0, column1), waiting for the device's draft
+    /// line where blocks are not made yet (<see cref="TerrainDiffusionProvider.ReadDraft"/>).
     /// </summary>
-    private readonly Func<WorldPipeline> _pipeline;
+    private readonly Func<int, int, int, int, float[]> _readDraft;
+
+    /// <summary>Native pixels per latent pixel: the draft's resolution.</summary>
+    private readonly int _latentCompression;
 
     /// <summary>Each routed source's layout and kept routes, in drawing order.</summary>
     private readonly SourceRoutes[] _sources;
@@ -56,24 +58,26 @@ internal sealed class DraftRouting
     /// <summary>The route step for a world's routed sources.</summary>
     /// <param name="sources">The world's routed sources, in drawing order.</param>
     /// <param name="settings">The world's grid.</param>
-    /// <param name="pipeline">The world's pipeline, once built.</param>
+    /// <param name="latentCompression">Native pixels per latent pixel: the draft's resolution.</param>
+    /// <param name="readDraft">Reads the draft over a range of latent pixels, from any drawing worker.</param>
     /// <param name="draftBlock">
     /// Reads a block of the world's draft from any thread, waiting for the device if it must
     /// (<see cref="TerrainDiffusionProvider.DraftBlock"/>): what a route reads beyond the draft read ahead for it.
     /// </param>
-    public DraftRouting(IEnumerable<IRoutedRiverSource> sources, DiffusionWorldSettings settings, Func<WorldPipeline> pipeline,
-                        Func<int, int, float[]> draftBlock)
+    public DraftRouting(IEnumerable<IRoutedRiverSource> sources, DiffusionWorldSettings settings, int latentCompression,
+                        Func<int, int, int, int, float[]> readDraft, Func<int, int, float[]> draftBlock)
     {
         _settings = settings;
-        _pipeline = pipeline;
+        _latentCompression = latentCompression;
+        _readDraft = readDraft;
         _draftBlock = draftBlock;
         _sources = sources.Select(source => new SourceRoutes(this, source)).ToArray();
     }
 
     /// <summary>
     /// What a window's drawing needs routed: for each routed source, the regions within its reach of the canvas,
-    /// with each region's kept route, or the draft to route it with. Reads the draft for the regions not kept, so
-    /// only on a thread holding the scheduler.
+    /// with each region's kept route, or the draft to route it with. Reads the draft for the regions not kept,
+    /// waiting for the device's draft line: a drawing worker, or any thread above the draft's layer.
     /// </summary>
     /// <param name="window">The window (first native row, first column, side).</param>
     public WindowRoutes Prepare((int Row, int Column, int Size) window)
@@ -127,12 +131,10 @@ internal sealed class DraftRouting
         long start = Stopwatch.GetTimestamp();
         int minX = region.MinBlockX - marginBlocks, minZ = region.MinBlockZ - marginBlocks;
         int maxX = region.MaxBlockX + marginBlocks, maxZ = region.MaxBlockZ + marginBlocks;
-        WorldPipeline pipeline = _pipeline();
-        int latentCompression = pipeline.LatentCompression;
         (int row0, int column0, int row1, int column1) =
-            RiverDraft.PixelsFor(_settings, latentCompression, minX, minZ, maxX, maxZ);
-        float[] elevation = pipeline.ReadDraft(row0, column0, row1, column1);
-        var draft = new RiverDraft(elevation, row0, column0, row1 - row0, column1 - column0, _settings, latentCompression,
+            RiverDraft.PixelsFor(_settings, _latentCompression, minX, minZ, maxX, maxZ);
+        float[] elevation = _readDraft(row0, column0, row1, column1);
+        var draft = new RiverDraft(elevation, row0, column0, row1 - row0, column1 - column0, _settings, _latentCompression,
                                    minX, minZ, maxX, maxZ, _draftBlock);
         Interlocked.Increment(ref _draftsRead);
         Interlocked.Add(ref _draftTicks, Stopwatch.GetTimestamp() - start);

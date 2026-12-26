@@ -96,9 +96,8 @@ public sealed partial class WorldPipeline
     /// </summary>
     public Sample Get(int i1, int j1, int i2, int j2, bool withClimate, Scratch scratch)
     {
-        float[] elevation = ComputeElevation(_residual, _latents, i1, j1, i2, j2, scratch);
-        int h = i2 - i1, w = j2 - j1;
-        float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, h, w, scratch) : null;
+        float[] elevation = ComputeElevation(i1, j1, i2, j2, scratch);
+        float[] climate = withClimate ? ComputeClimate(i1, j1, i2, j2, elevation, scratch) : null;
         return new Sample(elevation, climate);
     }
 
@@ -111,7 +110,7 @@ public sealed partial class WorldPipeline
 
     /// <summary><see cref="GetElevation(int, int, int, int)"/>, borrowed from <paramref name="scratch"/>.</summary>
     public float[] GetElevation(int i1, int j1, int i2, int j2, Scratch scratch) =>
-        ComputeElevation(_residual, _latents, i1, j1, i2, j2, scratch);
+        ComputeElevation(i1, j1, i2, j2, scratch);
 
     /// <summary>
     /// The climate <see cref="Get(int, int, int, int, bool)"/> returns, over [i1,i2) x [j1,j2), for that window's elevation as
@@ -127,7 +126,21 @@ public sealed partial class WorldPipeline
 
     /// <summary><see cref="GetClimate(int, int, int, int, float[])"/>, borrowed from <paramref name="scratch"/>.</summary>
     public float[] GetClimate(int i1, int j1, int i2, int j2, float[] elevation, Scratch scratch) =>
-        ComputeClimate(i1, j1, i2, j2, elevation, i2 - i1, j2 - j1, scratch);
+        ComputeClimate(i1, j1, i2, j2, elevation, scratch);
+
+    /// <summary>
+    /// The climate of the coarse map alone, over [i1,i2) x [j1,j2): as <see cref="GetClimate(int, int, int, int, float[])"/>,
+    /// but with each column's temperature the coarse map's own, interpolated between cells (the temperature at a
+    /// cell's mean elevation), rather than brought to any ground with the lapse rate. The other channels and the
+    /// story locations are as there. Needs no terrain, so a caller that may not wait on the inference device (a river
+    /// drawing) can read it: it reads only the coarse map, on the calling thread.
+    /// </summary>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    public float[] GetCoarseClimate(int i1, int j1, int i2, int j2) =>
+        ComputeClimate(i1, j1, i2, j2, elevation: null, Scratch.Unpooled);
 
     /// <summary>The blur, in latent pixels, the low-frequency channel is denoised against the residual with.</summary>
     private const float LowFrequencySigma = 5.0f;
@@ -153,8 +166,8 @@ public sealed partial class WorldPipeline
     /// reading the elevation of [i1,i2) x [j1,j2) would ask to be drawn: those of the steered latent windows it
     /// would compute, which are not cached yet. Computes nothing. Empty when the latent steps are not steered.
     ///
-    /// <para>For drawing them before the read starts, away from the device (the provider's tile preparation).
-    /// The answer holds while the caches do, so the caller holds the scheduler, as for any read.</para>
+    /// <para>For drawing them before the read starts, away from the device (the tile line's inputs). The answer holds
+    /// while the caches do: the latent and decoder stages' thread only (the device thread).</para>
     /// </summary>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>
@@ -180,43 +193,98 @@ public sealed partial class WorldPipeline
 
     /// <summary>
     /// Elevation over a window: the decoder's residual plus the latents' low-frequency channel, smoothed and
-    /// upsampled, then decoded from the model's signed square-root scale to metres. The window is
-    /// padded by the smoothing's reach and cropped, so a pixel's value hardly depends on the window
-    /// (the edge extrapolation still reaches it, with a weight of about 0.002).
+    /// upsampled, then decoded from the model's signed square-root scale to metres (<see cref="ReadElevationInputs"/>
+    /// then <see cref="DecodeElevation"/>).
     /// </summary>
-    /// <param name="residualMap">The residual map.</param>
-    /// <param name="latentMap">The latent map it was decoded from.</param>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>
     /// <param name="i2">Row after the last.</param>
     /// <param name="j2">Column after the last.</param>
     /// <param name="scratch">Where the result comes from; the rasters in between come from a scratch of its own.</param>
     /// <returns>Metres, row-major.</returns>
-    private float[] ComputeElevation(InfiniteTensor residualMap, InfiniteTensor latentMap, int i1, int j1, int i2, int j2,
-                                     Scratch scratch)
+    private float[] ComputeElevation(int i1, int j1, int i2, int j2, Scratch scratch)
+    {
+        using var work = new Scratch();
+        return DecodeElevation(ReadElevationInputs(i1, j1, i2, j2, work), scratch);
+    }
+
+    /// <summary>
+    /// What the elevation of one window is decoded from, copied out of the latent and decoder stages: the residual
+    /// and the latents over the window's read range (<see cref="ElevationReadRange"/>). Holding these, the decoding
+    /// (<see cref="DecodeElevation"/>) needs nothing more from the stages, so it can run on any thread while they
+    /// move on.
+    /// </summary>
+    internal sealed class ElevationInputs
+    {
+        /// <summary>The window asked for: first row, first column, row and column after the last.</summary>
+        public required (int I1, int J1, int I2, int J2) Window { get; init; }
+
+        /// <summary>The native pixels read for it (<see cref="ElevationReadRange"/>).</summary>
+        public required (int I1, int J1, int I2, int J2) Read { get; init; }
+
+        /// <summary>The decoder's residual over <see cref="Read"/>: [2, rows, columns], the residual then its blend weight.</summary>
+        public required FloatTensor Residual { get; init; }
+
+        /// <summary>The final latents over <see cref="Read"/> in latent pixels: [6, rows, columns].</summary>
+        public required FloatTensor Latents { get; init; }
+    }
+
+    /// <summary>
+    /// Copies out what the elevation of [i1,i2) x [j1,j2) is decoded from, computing the windows not cached. The
+    /// latent and decoder stages' thread only (the device thread).
+    /// </summary>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    /// <param name="scratch">Where the copies come from; they live as long as it does.</param>
+    internal ElevationInputs ReadElevationInputs(int i1, int j1, int i2, int j2, Scratch scratch)
     {
         int lc = _latentCompression;
         (int pi1, int pj1, int pi2, int pj2) = ElevationReadRange(i1, j1, i2, j2);
+        return new ElevationInputs
+        {
+            Window = (i1, j1, i2, j2),
+            Read = (pi1, pj1, pi2, pj2),
+            Residual = _residual.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 }, scratch),
+            Latents = _latents.GetSlice(new[] { 0, pi1 / lc, pj1 / lc }, new[] { 6, pi2 / lc, pj2 / lc }, scratch),
+        };
+    }
+
+    /// <summary>
+    /// Decodes a window's elevation from what <see cref="ReadElevationInputs"/> copied out: the low-frequency channel
+    /// denoised against the residual, the two recombined, the read range cropped back to the window, and the signed
+    /// square root undone. The read range pads the window by the smoothing's reach, so a pixel's value hardly depends
+    /// on the window (the edge extrapolation still reaches it, with a weight of about 0.002). Any thread: reads only
+    /// the pipeline's fixed constants.
+    /// </summary>
+    /// <param name="inputs">The window's inputs.</param>
+    /// <param name="scratch">Where the result comes from; the rasters in between come from a scratch of its own.</param>
+    /// <returns>Metres, row-major.</returns>
+    internal float[] DecodeElevation(ElevationInputs inputs, Scratch scratch)
+    {
+        int lc = _latentCompression;
+        (int pi1, int pj1, int pi2, int pj2) = inputs.Read;
+        (int i1, int j1, int i2, int j2) = inputs.Window;
         int ph = pi2 - pi1, pw = pj2 - pj1;
         using var work = new Scratch();
 
-        FloatTensor residualSlice = residualMap.GetSlice(new[] { 0, pi1, pj1 }, new[] { 2, pi2, pj2 }, work);
+        float[] residualData = inputs.Residual.Data;
         Grid residual = Grid.Create(ph, pw, work);
         for (int idx = 0; idx < ph * pw; idx++)
         {
-            float w = residualSlice.Data[ph * pw + idx];
-            float v = w > 1e-6f ? residualSlice.Data[idx] / w : 0f;
+            float w = residualData[ph * pw + idx];
+            float v = w > 1e-6f ? residualData[idx] / w : 0f;
             residual.Values[idx] = v * _residualStd + _residualMean;
         }
 
         int lh = ph / lc, lw = pw / lc;
-        FloatTensor latentSlice = latentMap.GetSlice(
-            new[] { 0, pi1 / lc, pj1 / lc }, new[] { 6, pi2 / lc, pj2 / lc }, work);
+        float[] latentData = inputs.Latents.Data;
         Grid lowFrequency = Grid.Create(lh, lw, work);
         for (int idx = 0; idx < lh * lw; idx++)
         {
-            float w = latentSlice.Data[5 * lh * lw + idx];
-            float v = w > 1e-6f ? latentSlice.Data[4 * lh * lw + idx] / w : 0f;
+            float w = latentData[5 * lh * lw + idx];
+            float v = w > 1e-6f ? latentData[4 * lh * lw + idx] / w : 0f;
             lowFrequency.Values[idx] = v * LowFreqStd + LowFreqMean;
         }
 
@@ -239,39 +307,211 @@ public sealed partial class WorldPipeline
     }
 
     /// <summary>
-    /// Climate over a window, from the coarse map: temperature corrected to the window's own elevation with a
-    /// locally fitted lapse rate, the other channels interpolated.
+    /// Computes, in one pass, every latent and decoder window the elevation reads of <paramref name="windows"/> need,
+    /// so the latent stage runs its batches across all of them (a batch's windows may come from different reads;
+    /// <see cref="InfiniteTensor"/> always runs full batches, so the result does not depend on how they are grouped).
+    /// The reads then find their windows cached, unless the cache is too small to hold them all, when they compute
+    /// again what was dropped. The latent and decoder stages' thread only (the device thread).
+    /// </summary>
+    /// <param name="windows">The windows to be read (first row, first column, row and column after the last).</param>
+    internal void EnsureElevation(IReadOnlyList<(int I1, int J1, int I2, int J2)> windows)
+    {
+        (List<int[][]> residualRanges, List<int[][]> latentRanges) = ElevationReadRanges(windows);
+        _residual.EnsureComputed(residualRanges);
+        _latents.EnsureComputed(latentRanges);
+    }
+
+    /// <summary>
+    /// Pins, until disposed, every cached window the elevation reads of <paramref name="windows"/> would use, down to
+    /// what the uncached ones are computed from (<see cref="InfiniteTensor.PinFrontier"/>): reading them then asks for
+    /// exactly the river drawings <see cref="RiverWindowsToDraw"/> finds now, however much else is computed meanwhile.
+    /// The latent and decoder stages' thread only (the device thread).
+    /// </summary>
+    internal IDisposable PinElevation(IReadOnlyList<(int I1, int J1, int I2, int J2)> windows)
+    {
+        (List<int[][]> residualRanges, List<int[][]> latentRanges) = ElevationReadRanges(windows);
+        IDisposable residual = _residual.PinFrontier(residualRanges);
+        try
+        {
+            return new Pins(residual, _latents.PinFrontier(latentRanges));
+        }
+        catch
+        {
+            residual.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Two pins released together.</summary>
+    private sealed class Pins : IDisposable
+    {
+        private readonly IDisposable _first, _second;
+        public Pins(IDisposable first, IDisposable second) => (_first, _second) = (first, second);
+
+        public void Dispose()
+        {
+            _second.Dispose();
+            _first.Dispose();
+        }
+    }
+
+    /// <summary>The residual and latent slices the elevation reads of <paramref name="windows"/> copy.</summary>
+    private (List<int[][]> Residual, List<int[][]> Latent) ElevationReadRanges(IReadOnlyList<(int I1, int J1, int I2, int J2)> windows)
+    {
+        int lc = _latentCompression;
+        var residualRanges = new List<int[][]>(windows.Count);
+        var latentRanges = new List<int[][]>(windows.Count);
+        foreach ((int i1, int j1, int i2, int j2) in windows)
+        {
+            (int pi1, int pj1, int pi2, int pj2) = ElevationReadRange(i1, j1, i2, j2);
+            residualRanges.Add(new[] { new[] { 0, 2 }, new[] { pi1, pi2 }, new[] { pj1, pj2 } });
+            latentRanges.Add(new[] { new[] { 0, 6 }, new[] { pi1 / lc, pi2 / lc }, new[] { pj1 / lc, pj2 / lc } });
+        }
+        return (residualRanges, latentRanges);
+    }
+
+    /// <summary>
+    /// The device time, in milliseconds, that reading the elevation of [i1,i2) x [j1,j2) would cost: the latent and
+    /// decoder windows it would compute, each at its model's measured time per window, leaving out those already in
+    /// <paramref name="planned"/> (windows other reads of the same round compute). Computes nothing. The latent and
+    /// decoder stages' thread only (the device thread).
     /// </summary>
     /// <param name="i1">First row.</param>
     /// <param name="j1">First column.</param>
     /// <param name="i2">Row after the last.</param>
     /// <param name="j2">Column after the last.</param>
-    /// <param name="elevation">The window's elevation, from <see cref="ComputeElevation"/>.</param>
-    /// <param name="h">Rows.</param>
-    /// <param name="w">Columns.</param>
+    /// <param name="planned">Windows already counted this round, by <see cref="WindowKey"/>.</param>
+    /// <param name="plan">Whether to add this read's windows to <paramref name="planned"/>: it joins the round.</param>
+    internal double ElevationCost(int i1, int j1, int i2, int j2, ISet<string> planned, bool plan)
+    {
+        int lc = _latentCompression;
+        (int pi1, int pj1, int pi2, int pj2) = ElevationReadRange(i1, j1, i2, j2);
+        double cost = 0;
+        void Found(string id, int[] windowIndex)
+        {
+            string key = WindowKey(id, windowIndex);
+            if (plan ? !planned.Add(key) : planned.Contains(key)) return;
+            cost += WindowCost(id);
+        }
+
+        _residual.CollectUncomputed(new[] { new[] { new[] { 0, 2 }, new[] { pi1, pi2 }, new[] { pj1, pj2 } } },
+                                    TileStoreIds, Found);
+        _latents.CollectUncomputed(new[] { new[] { new[] { 0, 6 }, new[] { pi1 / lc, pi2 / lc }, new[] { pj1 / lc, pj2 / lc } } },
+                                   TileStoreIds, Found);
+        return cost;
+    }
+
+    /// <summary>Names one window of one stage, for sets of windows planned.</summary>
+    private static string WindowKey(string tensorId, int[] windowIndex) => tensorId + ":" + string.Join(",", windowIndex);
+
+    /// <summary>The latent and decoder stages' tensors, whose windows a read's cost counts.</summary>
+    private static readonly IReadOnlySet<string> TileStoreIds =
+        new HashSet<string> { InitialLatentId, DraftLatentId, SteppedLatentId, ResidualId };
+
+    /// <summary>
+    /// Measured milliseconds per window of the stage <paramref name="tensorId"/>: its model's time over the items it
+    /// has run (a padded batch counts all its items, so this errs high); 1 before the model has run.
+    /// </summary>
+    private double WindowCost(string tensorId)
+    {
+        IModelRunner model = tensorId == ResidualId ? _decoderModel
+            : RiverControlOn && SteeredLatentIds.Contains(tensorId) ? _controlledModel
+            : tensorId == DraftLatentId && RiverControlOn ? _controlledModel
+            : _baseModel;
+        long items = model.RunItems;
+        return items == 0 ? 1.0 : Math.Max(0.01, (double)model.RunMilliseconds / items);
+    }
+
+    /// <summary>
+    /// Climate over a window, from the coarse map (<see cref="ReadClimateInputs"/> then <see cref="DecodeClimate"/>).
+    /// </summary>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    /// <param name="elevation">
+    /// The window's elevation, from <see cref="ComputeElevation"/>; null for the coarse map's own temperature
+    /// (<see cref="GetCoarseClimate"/>).
+    /// </param>
     /// <param name="scratch">Where the result comes from.</param>
     /// <returns>The climate channels, channel-major.</returns>
-    private float[] ComputeClimate(int i1, int j1, int i2, int j2, float[] elevation, int h, int w, Scratch scratch)
+    private float[] ComputeClimate(int i1, int j1, int i2, int j2, float[] elevation, Scratch scratch)
+    {
+        using var work = new Scratch();
+        return DecodeClimate(ReadClimateInputs(i1, j1, i2, j2, work), elevation, scratch);
+    }
+
+    /// <summary>Rows and columns of coarse cells the lapse-rate fit reads around a window (its 15-cell window's reach).</summary>
+    private const int ClimateFitPad = (15 - 1) / 2 + 1;
+
+    /// <summary>
+    /// What the climate of one window is worked out from: the coarse map around it, copied out, so the working out
+    /// (<see cref="DecodeClimate"/>) needs nothing more from the pipeline.
+    /// </summary>
+    internal sealed class ClimateInputs
+    {
+        /// <summary>The window: first row, first column, row and column after the last, in native pixels.</summary>
+        public required (int I1, int J1, int I2, int J2) Window { get; init; }
+
+        /// <summary>The coarse cells covering it: first row, first column, row and column after the last.</summary>
+        public required (int I1, int J1, int I2, int J2) Cells { get; init; }
+
+        /// <summary>
+        /// The coarse map over <see cref="Cells"/> widened by the fit's reach and the coast fill's
+        /// (<see cref="ClimateFitPad"/>, <see cref="CoastFill.Radius"/>): its channels then the blend weight.
+        /// </summary>
+        public required FloatTensor Coarse { get; init; }
+    }
+
+    /// <summary>
+    /// Copies out the coarse map a window's climate is worked out from, computing the coarse windows not cached. Any
+    /// thread, like every coarse read.
+    /// </summary>
+    /// <param name="i1">First row.</param>
+    /// <param name="j1">First column.</param>
+    /// <param name="i2">Row after the last.</param>
+    /// <param name="j2">Column after the last.</param>
+    /// <param name="scratch">Where the copy comes from; it lives as long as it does.</param>
+    internal ClimateInputs ReadClimateInputs(int i1, int j1, int i2, int j2, Scratch scratch)
     {
         int s = 32 * _latentCompression; // native pixels covered by one coarse pixel
+        int ci1 = FloorDiv(i1, s), cj1 = FloorDiv(j1, s);
+        int ci2 = -FloorDiv(-i2, s), cj2 = -FloorDiv(-j2, s);
 
-        int ci1 = FloorDiv(i1, s);
-        int cj1 = FloorDiv(j1, s);
-        int ci2 = -FloorDiv(-i2, s);
-        int cj2 = -FloorDiv(-j2, s);
+        // Fetched wider by the coast fill's reach, so every cell kept sees all the land the fill looks at whichever
+        // tile asks, and then cropped back (DecodeClimate).
+        const int reach = ClimateFitPad + CoastFill.Radius;
+        FloatTensor coarse = _coarse.GetSlice(
+            new[] { 0, ci1 - reach, cj1 - reach },
+            new[] { _coarseChannels + 1, ci2 + reach, cj2 + reach }, scratch);
+        return new ClimateInputs { Window = (i1, j1, i2, j2), Cells = (ci1, cj1, ci2, cj2), Coarse = coarse };
+    }
+
+    /// <summary>
+    /// Works out a window's climate from its coarse map: temperature corrected to the window's own elevation with a
+    /// locally fitted lapse rate, the other channels interpolated. Any thread: reads only the pipeline's fixed
+    /// settings.
+    /// </summary>
+    /// <param name="inputs">The window's coarse map (<see cref="ReadClimateInputs"/>).</param>
+    /// <param name="elevation">
+    /// The window's elevation, metres, row-major; null to leave temperature at the coarse map's own, interpolated
+    /// between cells, with no lapse correction (<see cref="GetCoarseClimate"/>).
+    /// </param>
+    /// <param name="scratch">Where the result comes from.</param>
+    /// <returns>The climate channels, channel-major.</returns>
+    internal float[] DecodeClimate(ClimateInputs inputs, float[] elevation, Scratch scratch)
+    {
+        int s = 32 * _latentCompression; // native pixels covered by one coarse pixel
+        (int i1, int j1, int i2, int j2) = inputs.Window;
+        (int ci1, int cj1, int ci2, int cj2) = inputs.Cells;
+        int h = i2 - i1, w = j2 - j1;
 
         const int window = 15;
-        const int pad = (window - 1) / 2 + 1;
+        const int pad = ClimateFitPad;
 
         int channels = _coarseChannels;
-
-        // Fetched wider by the coast fill's reach, so every cell kept below sees all the land the
-        // fill looks at whichever tile asks, and then cropped back.
         const int margin = CoastFill.Radius;
-        using var work = new Scratch();
-        FloatTensor coarseSlice = _coarse.GetSlice(
-            new[] { 0, ci1 - pad - margin, cj1 - pad - margin },
-            new[] { channels + 1, ci2 + pad + margin, cj2 + pad + margin }, work);
+        FloatTensor coarseSlice = inputs.Coarse;
         int fh = ci2 - ci1 + 2 * (pad + margin), fw = cj2 - cj1 + 2 * (pad + margin);
         int fetchedPlane = fh * fw;
         var fetched = new float[channels][];
@@ -336,7 +576,6 @@ public sealed partial class WorldPipeline
                 float gridX = (j1 + c + 0.5f) / s - cj1 + 0.5f;
                 int idx = r * w + c;
 
-                float tBase = BilinearSample2D(lapse[0], lh, lw, gridY, gridX);
                 // Altitude cooling adds to the model's own fitted rate rather than scaling it: that
                 // rate is often shallow, a few degrees a kilometre, and tripling it barely showed,
                 // while the air above the ground cooled at the game-side reference rate times the
@@ -344,14 +583,20 @@ public sealed partial class WorldPipeline
                 float beta = BilinearSample2D(lapse[1], lh, lw, gridY, gridX)
                              - (_altitudeCooling - 1f) * ClimateScale.ReferenceLapseCPerKm / 1000f;
 
-                climate[idx] = tBase + beta * Math.Max(0f, elevation[idx]);
+                // The coarse map's temperature: the temperature at the cell's mean elevation. It is the
+                // column's own without a ground to correct it to, and what story sites move from.
+                float coarseTemperature = elevation == null || sites != null
+                    ? BilinearSample2D(centralCoarse[2], cenH, cenW, gridY, gridX)
+                    : 0f;
+                climate[idx] = elevation == null
+                    ? coarseTemperature
+                    : BilinearSample2D(lapse[0], lh, lw, gridY, gridX) + beta * Math.Max(0f, elevation[idx]);
                 climate[plane + idx] = BilinearSample2D(centralCoarse[3], cenH, cenW, gridY, gridX);
                 climate[2 * plane + idx] = BilinearSample2D(centralCoarse[4], cenH, cenW, gridY, gridX);
                 climate[3 * plane + idx] = BilinearSample2D(centralCoarse[5], cenH, cenW, gridY, gridX);
                 climate[4 * plane + idx] = beta;
                 if (sites != null)
                 {
-                    float coarseTemperature = BilinearSample2D(centralCoarse[2], cenH, cenW, gridY, gridX);
                     CoarseConditioningSite.BlendColumn(sites, (i1 + r + 0.5f) * toModel, (j1 + c + 0.5f) * toModel,
                         coarseTemperature, climate, plane, idx);
                 }

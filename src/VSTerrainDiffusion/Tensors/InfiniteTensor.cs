@@ -138,6 +138,99 @@ public sealed class InfiniteTensor
         }
     }
 
+    /// <summary>
+    /// Ensures every window intersecting any of <paramref name="pixelRanges"/> is cached, with their dependencies, in
+    /// one pass: windows of several reads computed together share the batches of every stage they need. For a caller
+    /// about to read all of them (a round of tiles).
+    /// </summary>
+    /// <param name="pixelRanges">The reads, each per dimension [start, end).</param>
+    internal void EnsureComputed(IReadOnlyList<int[][]> pixelRanges) => EnsureComputedRanges(pixelRanges);
+
+    /// <summary>
+    /// Pins, until the result is disposed, every cached window computing <paramref name="pixelRanges"/> would read: the
+    /// cached windows under the ranges, and for those not cached, the cached windows their computation reads, down
+    /// through this store's tensors - the same walk as <see cref="CollectUncomputed"/>, keeping what it stops at. None of
+    /// them is evicted meanwhile, whatever else is computed (<see cref="MemoryTileStore.BeginRead"/>), so computing the
+    /// ranges needs exactly the windows <see cref="CollectUncomputed"/> found missing when this was called. For a caller
+    /// that prepared inputs for those windows alone (the river drawings of the steered ones) and must not need more.
+    /// </summary>
+    /// <param name="pixelRanges">The reads, each per dimension [start, end).</param>
+    internal IDisposable PinFrontier(IReadOnlyList<int[][]> pixelRanges)
+    {
+        using MemoryTileStore.Access access = _store.Enter();
+        var scope = new PinScope(_store);
+        try
+        {
+            PinFrontierRanges(pixelRanges, scope);
+        }
+        catch
+        {
+            scope.Unpin();
+            throw;
+        }
+        return scope;
+    }
+
+    /// <summary>One tensor's part of <see cref="PinFrontier"/>: pins its cached windows, walks on below the others.</summary>
+    private void PinFrontierRanges(IReadOnlyList<int[][]> pixelRanges, PinScope scope)
+    {
+        var cached = new List<int[]>();
+        var pendingSet = new HashSet<string>();
+        var pending = new List<int[]>();
+        foreach (int[][] range in pixelRanges)
+        {
+            int[] lo = _outputWindow.GetLowestIntersection(range);
+            int[] hi = _outputWindow.GetHighestIntersection(range);
+            IterateWindows(lo, hi, wi =>
+            {
+                if (!pendingSet.Add(string.Join(",", wi))) return;
+                if (_store.IsWindowCached(_id, wi)) cached.Add(wi);
+                else pending.Add(wi);
+            });
+        }
+        scope.Pin(_id, cached);
+
+        if (pending.Count == 0) return;
+        for (int i = 0; i < _deps.Length; i++)
+        {
+            if (_deps[i]._store != _store) continue;
+            var depRanges = new List<int[][]>(pending.Count);
+            foreach (int[] wi in pending) depRanges.Add(_depWindows[i].GetBounds(wi));
+            _deps[i].PinFrontierRanges(depRanges, scope);
+        }
+    }
+
+    /// <summary>The windows <see cref="PinFrontier"/> pinned, per tensor, unpinned once.</summary>
+    private sealed class PinScope : IDisposable
+    {
+        private readonly MemoryTileStore _store;
+        private List<(string Id, List<int[]> Windows)> _pins = new();
+
+        public PinScope(MemoryTileStore store) => _store = store;
+
+        /// <summary>Pins <paramref name="windows"/> of tensor <paramref name="id"/>; the caller holds the store's access.</summary>
+        public void Pin(string id, List<int[]> windows)
+        {
+            if (windows.Count == 0) return;
+            _store.BeginRead(id, windows);
+            _pins.Add((id, windows));
+        }
+
+        /// <summary>Unpins everything; the caller holds the store's access.</summary>
+        public void Unpin()
+        {
+            if (_pins == null) return;
+            foreach ((string id, List<int[]> windows) in _pins) _store.EndRead(id, windows);
+            _pins = null;
+        }
+
+        public void Dispose()
+        {
+            using MemoryTileStore.Access access = _store.Enter();
+            Unpin();
+        }
+    }
+
     /// <summary>Ensures every window touching a pixel range is cached.</summary>
     /// <param name="pixelRange">Per dimension, [start, end).</param>
     private void EnsureComputed(int[][] pixelRange)
@@ -188,7 +281,7 @@ public sealed class InfiniteTensor
     ///
     /// <para>Dependencies in another store are not followed: they have locks of their own, which this must
     /// not wait on, and nothing watched lives there. The answer holds until this store's caches next change,
-    /// so the caller holds whatever serialises it (the inference scheduler for the terrain's stages).</para>
+    /// so the caller is whatever serialises it (the device thread for the terrain's stages).</para>
     /// </summary>
     /// <param name="pixelRanges">The reads, each per dimension [start, end).</param>
     /// <param name="watched">The ids of the tensors whose windows are wanted.</param>

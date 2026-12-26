@@ -75,7 +75,6 @@ public sealed partial class WorldPipeline
         // a megabyte of copying for every window the decoder produces.
         NearestUpsampleInto(latents, 4, sl, sl, s, s, modelIn, plane);
 
-        InferencePreemption.ThrowIfPreempted();
         float[] rawPrediction = _decoderModel.RunModel(modelIn, new long[] { 1, 5, s, s }, new[] { t }, null, null);
 
         var result = new FloatTensor(new[] { 2, s, s });

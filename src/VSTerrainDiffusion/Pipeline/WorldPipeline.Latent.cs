@@ -154,10 +154,9 @@ public sealed partial class WorldPipeline
         float[] predictionBatch;
         if (steered)
         {
-            // The rivers first. A tile asks for its windows to be drawn before it takes the device
-            // (RiverWindowsToDraw), so they are normally waiting; one that is not is drawn here.
+            // The rivers first. A tile is made only once the windows it is steered by are drawn
+            // (RiverWindowsToDraw), so they are always waiting here: reading them never waits.
             (float[] control, float[] scale) = RiverControlBatch(windowIndices, work, drawn);
-            InferencePreemption.ThrowIfPreempted();
             int c = s * _latentCompression;
             predictionBatch = _controlledModel.RunModel(
                 modelInBatch, new long[] { batch, 5, s, s }, noiseLabels,
@@ -166,7 +165,6 @@ public sealed partial class WorldPipeline
         }
         else
         {
-            InferencePreemption.ThrowIfPreempted();
             predictionBatch = _baseModel.RunModel(
                 modelInBatch, new long[] { batch, 5, s, s },
                 noiseLabels, new[] { condInputBatch }, new[] { new long[] { batch, 58 } });

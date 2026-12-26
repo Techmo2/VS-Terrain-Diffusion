@@ -170,8 +170,7 @@ public sealed class TerrainDiffusionCommands
             $"Pipeline windows computed: {provider.PipelineComputedWindows}",
             $"Translocator search: {TranslocatorSearchCompat.Describe()}",
             $"Stored terrain only: {StoredTerrainGate.Describe()}",
-            $"Tiles dropped for closer work: {provider.PreemptionCount}",
-            $"Tiles that stepped aside while their rivers were drawn: {provider.StepAsideCount}",
+            $"Device: {provider.DeviceStatus}",
             $"Device limit: {InferenceThrottle.Describe()}",
             $"Settings screen: {(ConfigLibCompat.IsPresent(_api) ? "ConfigLib" : "not installed")}",
             $"Debug map: {(debugMap?.IsRunning == true ? debugMap.Url : "off")}",
@@ -194,6 +193,10 @@ public sealed class TerrainDiffusionCommands
             $"Linear up to: {settings.LinearRangeMeters:0} m of elevation",
             $"Climate: {settings.ClimateMode.ToString().ToLowerInvariant()}"
         };
+
+        // Each consumer's share of the device, under the device's own line.
+        lines.InsertRange(lines.FindIndex(line => line.StartsWith("Device:")) + 1,
+            provider.DeviceShares.Select(share => "  " + share));
 
         // A mod that fills the terrain itself reports beside the water and sea it took over.
         if (TerrainTakeovers.For(_api) is { } takeover)

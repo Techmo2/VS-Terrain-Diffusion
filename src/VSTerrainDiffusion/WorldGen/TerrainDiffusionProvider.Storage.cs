@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Threading;
-using VSTerrainDiffusion.Pipeline;
+using VSTerrainDiffusion.WorldGen.Device;
 using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -15,8 +14,9 @@ public sealed partial class TerrainDiffusionProvider
 
     /// <summary>
     /// Tiles looked for in the tile database and not found, so a caller that only wants stored
-    /// terrain - a sampler query per column, a translocator candidate - asks the file once per tile.
-    /// A tile leaves the set when it is generated.
+    /// terrain - a sampler query per column, a translocator candidate - asks the file once per tile,
+    /// and the tile line does not look for a tile it is about to make. A tile leaves the set when it is
+    /// generated.
     /// </summary>
     private readonly ConcurrentDictionary<long, byte> _absent = new();
 
@@ -55,7 +55,7 @@ public sealed partial class TerrainDiffusionProvider
         _store = store;
         _pipeline.CoarseWindowStore = store.CoarseWindows(CoarseVariant);
 
-        foreach (TerrainTile tile in _tiles.MadeTiles)
+        foreach (TerrainTile tile in _tileLine.PublishedTiles())
         {
             store.Save(FloorDiv(tile.BlockX, _tileSize), FloorDiv(tile.BlockZ, _tileSize), tile);
         }
@@ -68,22 +68,13 @@ public sealed partial class TerrainDiffusionProvider
     public long CoarseWindowsComputed => _pipeline.CoarseWindowsComputed;
 
     /// <summary>
-    /// Makes sure the coarse windows over a position are stored. Takes a turn on the device behind every
-    /// player's terrain, though the coarse stage does not need one (<see cref="CoarseSlice"/>), so that
-    /// pregeneration never competes with it for the device. Returns true if the coarse model ran.
+    /// Makes sure the coarse windows over a position are stored, on the calling thread: the coarse stage has a lock
+    /// of its own and needs no turn on the device (<see cref="CoarseSlice"/>). Returns true if the coarse model ran.
     /// </summary>
     public bool PregenerateCoarse(int blockX, int blockZ)
     {
         long before = CoarseWindowsComputed;
-        _pregenerating = true;
-        try
-        {
-            _scheduler.Run(UrgencyOf(0, 0), () => CoarseElevationRoot(blockX, blockZ));
-        }
-        finally
-        {
-            _pregenerating = false;
-        }
+        CoarseElevationRoot(blockX, blockZ);
         return CoarseWindowsComputed != before;
     }
 
@@ -93,7 +84,8 @@ public sealed partial class TerrainDiffusionProvider
     /// </summary>
     public long ClearStoredTiles()
     {
-        _tiles.Clear();
+        _device.Run(() => _tileLine.Invalidate());
+        _absent.Clear();
         return _store?.Clear(coarse: true) ?? 0;
     }
 
@@ -109,8 +101,8 @@ public sealed partial class TerrainDiffusionProvider
     /// </summary>
     public bool HasTile(int tileX, int tileZ)
     {
-        long key = TileKey(tileX, tileZ);
-        if (_tiles.IsMade(key)) return true;
+        long key = TileLine.KeyOf(tileX, tileZ);
+        if (_tileLine.IsPublished(key)) return true;
 
         TerrainTileStore store = _store;
         if (store == null || _absent.ContainsKey(key)) return false;
@@ -136,16 +128,17 @@ public sealed partial class TerrainDiffusionProvider
 
     /// <summary>
     /// The tile covering a position if it can be had without running the model - see
-    /// <see cref="HasTile"/> - or null. A tile read from the database is cached like a peeked one,
-    /// so a far-reaching caller does not push a player's terrain out of memory.
+    /// <see cref="HasTile"/> - or null. A tile read from the database is read on the calling thread and handed to
+    /// the device to keep as a speculative one, so a far-reaching caller does not push a player's terrain out of
+    /// memory (<see cref="TileLine.Adopt"/>).
     /// </summary>
     public TerrainTile TryGetStoredTileAt(int blockX, int blockZ)
     {
         int tileX = FloorDiv(blockX, _tileSize);
         int tileZ = FloorDiv(blockZ, _tileSize);
-        long key = TileKey(tileX, tileZ);
+        long key = TileLine.KeyOf(tileX, tileZ);
 
-        if (_tiles.TryGetMade(key, out TerrainTile cached)) return cached;
+        if (_tileLine.TryGetPublished(key, out TerrainTile cached)) return cached;
 
         TerrainTileStore store = _store;
         if (store == null || _absent.ContainsKey(key)) return null;
@@ -158,18 +151,15 @@ public sealed partial class TerrainDiffusionProvider
             return null;
         }
 
-        // If another thread cached the tile first, its copy (made or on its way) is the same tile.
-        _tiles.Add(key, new Lazy<TerrainTile>(stored), peeked: true, out bool added);
-        if (added) TileGenerated?.Invoke(stored);
-
-        _tiles.Trim(key);
+        // If the tile is published or made meanwhile, that copy is the same tile.
+        _tileLine.Adopt(key, stored);
         return stored;
     }
 
     /// <summary>
-    /// The tile at a tile coordinate, as <see cref="GetTile"/> has it, but made as pregeneration makes it:
-    /// behind every player's terrain in the queue, and cached so that it is evicted first. For terrain asked
-    /// for well ahead of need (<see cref="Api.RequestPriority.Background"/>).
+    /// The tile at a tile coordinate, as <see cref="GetTile"/> has it, but asked for as pregeneration asks: through
+    /// its consumer, and kept as a speculative tile. For terrain asked for well ahead of need
+    /// (<see cref="Api.RequestPriority.Background"/>).
     /// </summary>
     /// <param name="tileX">Tile X.</param>
     /// <param name="tileZ">Tile Z.</param>
@@ -187,8 +177,8 @@ public sealed partial class TerrainDiffusionProvider
     }
 
     /// <summary>
-    /// Makes sure a tile is in the tile database, generating it if it is not. Behind every player's
-    /// terrain in the queue, and cached so that it is evicted first. Returns true if the model ran.
+    /// Makes sure a tile is in the tile database, generating it if it is not, through pregeneration's consumer, and
+    /// kept as a speculative tile. Returns true if the model ran.
     /// </summary>
     public bool Pregenerate(int tileX, int tileZ)
     {
@@ -233,28 +223,5 @@ public sealed partial class TerrainDiffusionProvider
     {
         _absent[key] = 0;
         if (Interlocked.Read(ref _generatedForStore) != generatedBefore) _absent.TryRemove(key, out _);
-    }
-
-    /// <summary>
-    /// A tile from the tile database if it is stored, else generated and written to it. Runs once per tile
-    /// inside its cache entry's <see cref="Lazy{T}"/>.
-    /// </summary>
-    private TerrainTile LoadOrGenerateTile(int tileX, int tileZ)
-    {
-        TerrainTileStore store = _store;
-        TerrainTile stored = store?.TryLoad(tileX, tileZ);
-        if (stored != null)
-        {
-            TileGenerated?.Invoke(stored);
-            return stored;
-        }
-
-        if (!_pregenerating && StoredTerrainGate.CountsGeneration) CountOutsideStore(tileX, tileZ);
-
-        TerrainTile tile = GenerateTile(tileX, tileZ);
-        store?.Save(tileX, tileZ, tile);
-        Interlocked.Increment(ref _generatedForStore);
-        _absent.TryRemove(TileKey(tileX, tileZ), out _);
-        return tile;
     }
 }
