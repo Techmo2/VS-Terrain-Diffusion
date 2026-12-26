@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Vintagestory.API.Common;
+using VSTerrainDiffusion.Api;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Native;
 using VSTerrainDiffusion.Pipeline;
@@ -129,13 +131,20 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
         // end their rivers there.
         var coarseSea = new CoarseSea(CoarseSlice, CoarseCellNativePixels);
         CoarseSea = settings.ModelSea ? coarseSea : null;
-        _riverInputs = riverInputs is { IsEmpty: false } ? new RiverInputDrawing(riverInputs, settings, logger, coarseSea) : null;
+        // Sources routing on the model's draft make the first latent step the draft, for every source
+        // (IRoutedRiverSource: draft, route, draw, finalize).
+        IRoutedRiverSource[] routed = riverInputs?.Sources.OfType<IRoutedRiverSource>().ToArray() ?? Array.Empty<IRoutedRiverSource>();
+        DraftRouting routing = routed.Length == 0 ? null : new DraftRouting(routed, settings, () => _pipeline, DraftBlock);
+        _riverInputs = riverInputs is { IsEmpty: false }
+            ? new RiverInputDrawing(riverInputs, settings, logger, _scheduler, coarseSea, routing)
+            : null;
         _pipeline = new WorldPipeline(seed, models, landmask, settings.Climate, settings.Latitude,
                                       settings.CoarsePooling,
                                       settings.BaseRenoiseSigma, settings.CoarseHeightNoise,
                                       settings.AltitudeCooling, conditioningSites, settings.CoastFill)
         {
-            RiverInputs = _riverInputs
+            RiverInputs = _riverInputs,
+            Finish = routing == null ? null : riverInputs.Finish
         };
         _routingSurface = new Lazy<RoutingSurface>(() => new RoutingSurface(
             CoarseSlice, _pipeline.CoarseSpec.WeightChannel, () => _pipeline.Seed, settings,

@@ -29,7 +29,9 @@ namespace VSTerrainDiffusion.Api;
 /// Route over <see cref="DiffusionWorld.Coarse"/>, <see cref="DiffusionWorld.Sea"/> and
 /// <see cref="DiffusionWorld.Routing"/> (from <see cref="TerrainDiffusion.World"/>), which never wait on a
 /// drawing, or over something of your own: a map, a noise field, the world's ocean map. The same holds
-/// for anything the drawing waits on, such as a river network built on threads of the source's own.</item>
+/// for anything the drawing waits on, such as a river network built on threads of the source's own. To
+/// route on the model's own terrain, implement <see cref="IRoutedRiverSource"/>: it is handed the model's
+/// draft, which never waits on a drawing.</item>
 /// <item><b>Identified.</b> <see cref="Identity"/> must change whenever what the source draws changes
 /// (its version, its settings), because it is part of the fingerprint the world's tile database is
 /// kept under: changing it regenerates the world's stored terrain rather than seaming new tiles

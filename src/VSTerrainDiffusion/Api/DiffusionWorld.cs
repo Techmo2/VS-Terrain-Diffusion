@@ -24,6 +24,8 @@ namespace VSTerrainDiffusion.Api;
 /// roughened to 90 m.</description></item>
 /// <item><term><see cref="Terrain"/></term><description>The terrain itself, column by column: elevation
 /// and surface height, generated where it is not yet.</description></item>
+/// <item><term><see cref="Draft"/></term><description>The model's draft of the terrain, which routed river
+/// sources route on, anywhere in the world: for building what was routed.</description></item>
 /// <item><term><see cref="Climate"/></term><description>The climate the world uses, column by column.</description></item>
 /// </list>
 ///
@@ -33,7 +35,8 @@ namespace VSTerrainDiffusion.Api;
 /// source's <see cref="IRiverInputSource.Draw"/> included. <see cref="Terrain"/> and <see cref="Climate"/>
 /// are the terrain as built, which waits for the rivers other mods draw for it, so they may not be asked
 /// while drawing: they throw <see cref="InvalidOperationException"/> there rather than wait for ever.
-/// They, and anything in block heights, also wait for the world to be <see cref="Ready"/>.</para>
+/// <see cref="Draft"/> never waits for a drawing, so it may be asked there too. They, and anything in block
+/// heights, also wait for the world to be <see cref="Ready"/>.</para>
 ///
 /// <para><b>Threads.</b> Everything is thread safe. Questions that run the model block the calling
 /// thread until it has answered, from microseconds (a window it already made) to seconds or minutes (a
@@ -78,6 +81,7 @@ public sealed class DiffusionWorld
         Sea = new SeaMap(this);
         Routing = new RoutingMap(this);
         Terrain = new TerrainMap(this);
+        Draft = new DraftMap(this);
         Climate = new TerrainClimate(provider, this);
     }
 
@@ -98,6 +102,12 @@ public sealed class DiffusionWorld
 
     /// <summary>The climate the world uses, column by column. Not while drawing rivers; once the world is <see cref="Ready"/>.</summary>
     public TerrainClimate Climate { get; }
+
+    /// <summary>
+    /// The model's draft of the terrain, anywhere in the world: what routed river sources route on. Also while drawing
+    /// rivers; block heights once the world is <see cref="Ready"/>.
+    /// </summary>
+    public DraftMap Draft { get; }
 
     /// <summary>
     /// Completes once the whole world can be asked: its generator is set up, and its metre-to-block

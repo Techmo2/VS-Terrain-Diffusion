@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -23,6 +24,12 @@ namespace VSTerrainDiffusion.Pipeline;
 /// (<see cref="InferenceStepAsideException"/>). The device goes to the next tile meanwhile, and the tile is
 /// queued again, at the same standing, once that work is done. After <see cref="MaxStepAsides"/> it does the
 /// work itself, on the device, so it always finishes.</para>
+///
+/// <para><b>Served work.</b> Short device work asked for away from the device (<see cref="RunServed"/>: the
+/// draft, read by a river source routing over it) waits its turn like a tile, but a thread holding the device
+/// that waits for work done away from it (<see cref="WaitServing"/>: a tile waiting for a drawing) runs it
+/// meanwhile, on its own thread. So work away from the device may need the device without deadlock: whoever
+/// holds the device and waits on it does that part for it.</para>
 /// </summary>
 public sealed class InferenceScheduler : IDisposable
 {
@@ -70,6 +77,43 @@ public sealed class InferenceScheduler : IDisposable
 
         /// <summary>The current attempt's token; replaced after each preemption.</summary>
         public PreemptionToken Token = new();
+
+        /// <summary>For served work (<see cref="RunServed"/>), the work; null for a tile.</summary>
+        public ServedWork Served;
+    }
+
+    /// <summary>
+    /// Served work (<see cref="RunServed"/>), and how it ended: run on the device in its own turn, or by a holder
+    /// waiting on the asker (<see cref="WaitServing"/>), whichever comes first.
+    /// </summary>
+    private sealed class ServedWork
+    {
+        /// <summary>Work that will run on the device.</summary>
+        /// <param name="work">The work.</param>
+        /// <param name="waiter">Its place in the queue.</param>
+        public ServedWork(Func<object> work, Waiter waiter)
+        {
+            Work = work;
+            Waiter = waiter;
+        }
+
+        /// <summary>The work.</summary>
+        public readonly Func<object> Work;
+
+        /// <summary>Its place in the queue, whose <see cref="Waiter.Ready"/> wakes the asker.</summary>
+        public readonly Waiter Waiter;
+
+        /// <summary>Whether a holder or the work's own turn has it. Under <see cref="_lock"/>.</summary>
+        public bool Taken;
+
+        /// <summary>Whether a holder ran it (set before <see cref="Waiter.Ready"/>).</summary>
+        public bool Done;
+
+        /// <summary>What it returned, when a holder ran it.</summary>
+        public object Result;
+
+        /// <summary>What it threw, when a holder ran it; null if it returned.</summary>
+        public ExceptionDispatchInfo Failure;
     }
 
     /// <summary>Guards the queue, <see cref="_running"/> and <see cref="_lastPreemptionMs"/>.</summary>
@@ -86,6 +130,15 @@ public sealed class InferenceScheduler : IDisposable
 
     /// <summary>The waiter holding the device, or null.</summary>
     private Waiter _running;
+
+    /// <summary>
+    /// Served work not yet taken, unordered; each is also queued (<see cref="_queue"/>), and leaves both when
+    /// a holder takes it or its turn comes.
+    /// </summary>
+    private readonly List<ServedWork> _served = new();
+
+    /// <summary>Whether the world is going away: work asked for now fails.</summary>
+    private bool _disposed;
 
     /// <summary>Backing field of <see cref="PreemptionCount"/>.</summary>
     private long _preemptionCount;
@@ -186,6 +239,139 @@ public sealed class InferenceScheduler : IDisposable
     }
 
     /// <summary>
+    /// Runs short device work that may be asked for away from the device - the draft, read while a river source
+    /// routes over it. On a thread holding the device it runs at once. Otherwise it waits its turn at
+    /// <paramref name="priority"/> (a distance in blocks; smaller runs sooner), unless a thread holding the device
+    /// takes it first while waiting for work done away from the device (<see cref="WaitServing"/>). Either way it
+    /// runs to the end: it is never dropped part way, so keep it short.
+    /// </summary>
+    /// <param name="priority">Its standing in the queue.</param>
+    /// <param name="work">The work; it runs on whichever thread holds the device.</param>
+    /// <exception cref="ObjectDisposedException">The world went away before it ran.</exception>
+    public T RunServed<T>(long priority, Func<T> work)
+    {
+        // Ours already, on this thread: inside a tile, or serving.
+        if (_held > 0)
+        {
+            using (InferencePreemption.Suspend()) return work();
+        }
+
+        var waiter = new Waiter { Priority = priority };
+        var served = new ServedWork(() => work(), waiter);
+        waiter.Served = served;
+        lock (_lock)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(InferenceScheduler));
+            if (_running == null)
+            {
+                _running = waiter;
+                served.Taken = true;
+                waiter.Ready.Set();
+            }
+            else
+            {
+                // Queued without preempting the holder: dropping a tile for a moment's work would cost more than
+                // waiting for it, and a holder waiting on this work takes it anyway.
+                _queue.Add(waiter);
+                _served.Add(served);
+                Monitor.PulseAll(_lock);
+            }
+        }
+
+        waiter.Ready.Wait();
+        if (served.Done)
+        {
+            served.Failure?.Throw();
+            return (T)served.Result;
+        }
+        if (!served.Taken) throw new ObjectDisposedException(nameof(InferenceScheduler));
+
+        // Its own turn on the device. No attempt is bound, so nothing inside asks it to give way.
+        try
+        {
+            _held++;
+            return work();
+        }
+        finally
+        {
+            _held--;
+            Finish(waiter);
+        }
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="task"/>, work done away from the device, on a thread that may hold the device: if it
+    /// does, it runs the served work asked for meanwhile (<see cref="RunServed"/>), most urgent first, since the
+    /// task may need it and nothing else can run it while this thread holds the device. Returns once the task has
+    /// completed, however it ended; the caller looks at the outcome.
+    /// </summary>
+    /// <param name="task">What this thread waits for.</param>
+    public void WaitServing(Task task)
+    {
+        if (_held == 0)
+        {
+            WaitQuietly(task);
+            return;
+        }
+
+        // Wakes the loop below when the task completes; served work wakes it as it is asked for.
+        task.ContinueWith(_ =>
+        {
+            lock (_lock) Monitor.PulseAll(_lock);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+        while (true)
+        {
+            ServedWork next;
+            lock (_lock)
+            {
+                while (true)
+                {
+                    if (task.IsCompleted) return;
+                    next = TakeServed();
+                    if (next != null) break;
+                    Monitor.Wait(_lock);
+                }
+            }
+            Serve(next);
+        }
+    }
+
+    /// <summary>The most urgent served work not taken yet, now taken; null if there is none. Under <see cref="_lock"/>.</summary>
+    private ServedWork TakeServed()
+    {
+        ServedWork best = null;
+        foreach (ServedWork served in _served)
+        {
+            if (best == null || Ranking(served.Waiter) < Ranking(best.Waiter)) best = served;
+        }
+        if (best == null) return null;
+
+        _served.Remove(best);
+        _queue.Remove(best.Waiter);
+        best.Taken = true;
+        return best;
+    }
+
+    /// <summary>
+    /// Runs served work on this thread, which holds the device, and wakes its asker with the outcome. The holder's
+    /// own attempt is set aside meanwhile, so the work is never dropped part way.
+    /// </summary>
+    private static void Serve(ServedWork served)
+    {
+        try
+        {
+            using (InferencePreemption.Suspend()) served.Result = served.Work();
+        }
+        catch (Exception e)
+        {
+            served.Failure = ExceptionDispatchInfo.Capture(e);
+        }
+        served.Done = true;
+        served.Waiter.Ready.Set();
+    }
+
+    /// <summary>
     /// Takes the device for work that cannot simply be run again - a typed command, or the survey
     /// done while a world is being made. It goes ahead of queued tiles and is never interrupted.
     /// </summary>
@@ -262,6 +448,11 @@ public sealed class InferenceScheduler : IDisposable
 
             if (next == null) return;
             _queue.RemoveAt(index);
+            if (next.Served != null)
+            {
+                _served.Remove(next.Served);
+                next.Served.Taken = true;
+            }
             _running = next;
             next.Ready.Set();
         }
@@ -273,13 +464,19 @@ public sealed class InferenceScheduler : IDisposable
     private static long Ranking(Waiter waiter) =>
         waiter.Priority - (long)waiter.Preemptions * PreemptionMarginBlocks;
 
-    /// <summary>Releases every queued waiter, so no thread waits on a world that is going away.</summary>
+    /// <summary>
+    /// Releases every queued waiter, so no thread waits on a world that is going away; served work not yet run fails
+    /// (<see cref="ObjectDisposedException"/>).
+    /// </summary>
     public void Dispose()
     {
         lock (_lock)
         {
+            _disposed = true;
             foreach (Waiter waiter in _queue) waiter.Ready.Set();
             _queue.Clear();
+            _served.Clear();
+            Monitor.PulseAll(_lock);
         }
     }
 }

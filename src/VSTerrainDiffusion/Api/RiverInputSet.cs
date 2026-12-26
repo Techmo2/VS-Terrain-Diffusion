@@ -57,10 +57,66 @@ public sealed class RiverInputSet
     {
         get
         {
-            IEnumerable<string> parts = Sources.Select(source => $"{source.Id}={SafeIdentity(source)}");
+            IEnumerable<string> parts = Sources.Select(source => $"{source.Id}={SafeIdentity(source)}{SafeLayout(source)}");
+            // Routed on the draft, the draft is what the routed sources' rivers follow, and the finish decides
+            // which latent steps every source's drawing steers.
+            DraftFinish? finish = Finish;
+            string workflow = finish is { } f ? $":{Pipeline.WorldPipeline.DraftIdentity(f)}" : "";
             return string.Create(CultureInfo.InvariantCulture,
                 $"inputs:{DrawingVersion}:min{RiverCanvas.MinOrder}:w{RiverCanvas.MinOrderWidthMetres:R}:" +
-                $"corridor{RiverCanvas.DefaultCorridorPixels}:margin{RiverCanvas.MarginPixels}[{string.Join(",", parts)}]");
+                $"corridor{RiverCanvas.DefaultCorridorPixels}:margin{RiverCanvas.MarginPixels}{workflow}[{string.Join(",", parts)}]");
+        }
+    }
+
+    /// <summary>
+    /// Whether a source routes on the model's draft (<see cref="IRoutedRiverSource"/>), so the world runs the
+    /// draft workflow: draft, route, draw, finalize.
+    /// </summary>
+    public bool IsDraftRouted => Sources.Any(source => source is IRoutedRiverSource);
+
+    /// <summary>
+    /// How the world finishes the terrain along its drawing: null without a routed source; otherwise
+    /// <see cref="DraftFinish.Redraw"/> if any routed source asks for it, else <see cref="DraftFinish.Refine"/>. A
+    /// finish that cannot be read counts as <see cref="DraftFinish.Redraw"/>.
+    /// </summary>
+    public DraftFinish? Finish
+    {
+        get
+        {
+            DraftFinish? finish = null;
+            foreach (IRiverInputSource source in Sources)
+            {
+                if (source is not IRoutedRiverSource routed) continue;
+                if (SafeFinish(routed) == DraftFinish.Redraw) return DraftFinish.Redraw;
+                finish = DraftFinish.Refine;
+            }
+            return finish;
+        }
+    }
+
+    /// <summary>A routed source's finish, or <see cref="DraftFinish.Redraw"/> when reading it throws.</summary>
+    private static DraftFinish SafeFinish(IRoutedRiverSource source)
+    {
+        try
+        {
+            return source.Finish;
+        }
+        catch (Exception)
+        {
+            return DraftFinish.Redraw;
+        }
+    }
+
+    /// <summary>A routed source's layout for the identity ("/" and the layout); empty for other sources or an unreadable one.</summary>
+    private static string SafeLayout(IRiverInputSource source)
+    {
+        try
+        {
+            return source is IRoutedRiverSource routed && routed.Layout != null ? "/" + routed.Layout.Identity : "";
+        }
+        catch (Exception)
+        {
+            return "/unreadable";
         }
     }
 

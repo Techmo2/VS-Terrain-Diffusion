@@ -24,24 +24,41 @@ internal static class DrawingGuard
     /// <summary>One drawing in progress; inactive once it is over.</summary>
     internal sealed class Drawing
     {
+        /// <summary>A drawing for a window of <paramref name="urgency"/>.</summary>
+        /// <param name="urgency">The window's urgency.</param>
+        public Drawing(long urgency) => Urgency = urgency;
+
         /// <summary>Whether the drawing is still going on.</summary>
         public volatile bool Active = true;
+
+        /// <summary>The window's urgency, a distance in blocks: smaller is sooner.</summary>
+        public readonly long Urgency;
     }
 
     /// <summary>The innermost drawing this execution context is part of, or null.</summary>
     private static readonly AsyncLocal<Drawing> Current = new();
 
     /// <summary>Marks the rest of the current flow, up to the scope's end, as part of a drawing.</summary>
+    /// <param name="urgency">
+    /// The window's urgency, a distance in blocks (smaller is sooner): device work the drawing asks for, such as the
+    /// draft a route reads, waits its turn as the window would (<see cref="Urgency"/>).
+    /// </param>
     /// <returns>The scope; dispose it when the source returns.</returns>
-    public static Scope Enter()
+    public static Scope Enter(long urgency = long.MaxValue)
     {
-        Drawing previous = Current.Value, drawing = new();
+        Drawing previous = Current.Value, drawing = new(urgency);
         Current.Value = drawing;
         return new Scope(previous, drawing);
     }
 
     /// <summary>Whether the calling code is part of a drawing still in progress.</summary>
     public static bool IsDrawing => Current.Value is { Active: true };
+
+    /// <summary>
+    /// The urgency of the drawing the calling code is part of, a distance in blocks; <see cref="long.MaxValue"/>
+    /// outside a drawing.
+    /// </summary>
+    public static long Urgency => Current.Value is { Active: true } drawing ? drawing.Urgency : long.MaxValue;
 
     /// <summary>Throws if the calling code is part of a drawing still in progress.</summary>
     /// <param name="question">What was asked, for the message.</param>
@@ -54,6 +71,7 @@ internal static class DrawingGuard
             "drawing: from IRiverInputSource.Draw, or anything it calls or starts. Ask DiffusionWorld.Coarse, Sea " +
             "or Routing there, which never wait on a drawing.");
     }
+
 
     /// <summary>One drawing's span; ends it and restores the drawing it was nested in, if any.</summary>
     public readonly struct Scope : IDisposable

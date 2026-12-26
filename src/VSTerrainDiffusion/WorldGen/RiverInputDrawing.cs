@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Vintagestory.API.Common;
 using VSTerrainDiffusion.Api;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.Pipeline;
 using VSTerrainDiffusion.Pipeline.Rivers;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -28,7 +29,10 @@ namespace VSTerrainDiffusion.WorldGen;
 /// aside while <see cref="DrawingWorkers"/> threads of this class draw them, most urgent tile first; the
 /// device serves other tiles meanwhile. Several windows are drawn at once, each on an easel of its own
 /// (the river input API lets sources draw separate canvases at once). A window the model asks for that was
-/// not drawn ahead is drawn on the asking thread, as before, or waited for if a worker has it.</para>
+/// not drawn ahead is drawn on a thread of its own, or by the worker that has it, while the asking tile waits
+/// with the device (<see cref="InferenceScheduler.WaitServing"/>), running the device work the drawing asks
+/// for meanwhile: a route reading the draft beyond what was read for it. So no source's code runs while the
+/// device is held, and a drawing that needs the device never waits on the tile waiting on it.</para>
 ///
 /// <para><b>Kept.</b> Both latent steps read the same windows, and neighbouring tiles share windows. A
 /// window a tile has claimed is kept until the tile is done; besides those, the last
@@ -40,6 +44,11 @@ namespace VSTerrainDiffusion.WorldGen;
 /// need not recur - draws them: the world would depend on what happened to fail, and a regenerated chunk would
 /// not meet its neighbours. A retry that succeeds draws exactly what a first try would have. A cancellation
 /// (the server stopping) is passed on, so a half-drawn window is never used.</para>
+///
+/// <para><b>Routed on the draft.</b> For a source routing on the model's draft (<see cref="IRoutedRiverSource"/>),
+/// a window's regions are prepared before it is drawn, on the thread that claims it, which holds the scheduler and
+/// so may run the base model's first step for their draft (<see cref="DraftRouting.Prepare"/>). The drawing then
+/// routes and draws without the device. A window is queued for drawing only once prepared.</para>
 ///
 /// <para><b>Closed until the heights are settled.</b> A source may work in block heights
 /// (<see cref="RiverCanvas.ElevationOfBlockY"/>), and Watersheds keeps the network it routes, so nothing
@@ -69,6 +78,12 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 
     /// <summary>Lowers rivers drawn over the coarse sea to its seabed; null to leave drawings as drawn.</summary>
     private readonly SeabedLevels _seabed;
+
+    /// <summary>The route step for sources routing on the draft; null when none does.</summary>
+    private readonly DraftRouting _routing;
+
+    /// <summary>The device's scheduler, which a tile waiting for a window's drawing waits through.</summary>
+    private readonly InferenceScheduler _scheduler;
 
     /// <summary>Guards every field below it, and is what the workers wait on.</summary>
     private readonly object _gate = new();
@@ -159,6 +174,12 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
         /// <summary>The drawing, once done.</summary>
         public Drawing Drawing;
 
+        /// <summary>
+        /// What the window's routed sources need routed, prepared on a thread holding the scheduler before the
+        /// window is drawn; null until then, and again once drawn. Always null without routed sources.
+        /// </summary>
+        public WindowRoutes Routes;
+
         /// <summary>Its place among <see cref="_unclaimed"/>, while it is there.</summary>
         public LinkedListNode<Entry> UnclaimedNode;
 
@@ -207,13 +228,17 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     /// The coarse model's elevation, for lowering rivers drawn over its sea to the seabed
     /// (<see cref="SeabedLevels"/>); null to leave every drawing as its sources made it.
     /// </param>
+    /// <param name="scheduler">The device's scheduler.</param>
+    /// <param name="routing">The route step for the sources routing on the draft; null when none does.</param>
     public RiverInputDrawing(RiverInputSet sources, DiffusionWorldSettings settings, ILogger logger,
-                             CoarseSea coarseSea = null)
+                             InferenceScheduler scheduler, CoarseSea coarseSea = null, DraftRouting routing = null)
     {
+        _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
         _sources = sources;
         _settings = settings;
         _logger = logger;
         _seabed = coarseSea == null ? null : new SeabedLevels(coarseSea, logger);
+        _routing = routing;
         // A world with no calibration to come has its heights from the start.
         _open = !settings.WantsCalibration;
     }
@@ -241,37 +266,55 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     public void Window(int i0, int j0, int size, byte[] orders, float[] levels, byte[] cover)
     {
         Entry entry;
-        bool drawHere = false;
+        bool drawNow = false;
 
-        lock (_gate)
+        while (true)
         {
-            if (!_open)
+            lock (_gate)
             {
-                // Says nothing anywhere: the model draws what it would with no rivers at all.
-                _askedWhileClosed = true;
-                Array.Clear(orders);
-                Array.Clear(cover);
-                if (levels != null) Array.Fill(levels, float.NaN);
-                return;
+                if (!_open)
+                {
+                    // Says nothing anywhere: the model draws what it would with no rivers at all.
+                    _askedWhileClosed = true;
+                    Array.Clear(orders);
+                    Array.Clear(cover);
+                    if (levels != null) Array.Fill(levels, float.NaN);
+                    return;
+                }
+
+                entry = EntryFor((i0, j0, size));
+                if (!NeedsRoutes(entry))
+                {
+                    switch (entry.State)
+                    {
+                        case EntryState.Done:
+                            Touch(entry);
+                            break;
+                        case EntryState.Waiting:
+                            // Not drawn ahead: drawn now, as the workers would, on a thread of its own (below).
+                            entry.State = EntryState.Drawing;
+                            drawNow = true;
+                            break;
+                        case EntryState.Drawing:
+                            break; // a worker has it; waited for below
+                    }
+                    break;
+                }
             }
 
-            entry = EntryFor((i0, j0, size));
-            switch (entry.State)
-            {
-                case EntryState.Done:
-                    Touch(entry);
-                    break;
-                case EntryState.Waiting:
-                    // Not drawn ahead: drawn here, as the workers would.
-                    entry.State = EntryState.Drawing;
-                    drawHere = true;
-                    break;
-                case EntryState.Drawing:
-                    break; // a worker has it; waited for below
-            }
+            // Not prepared: prepared here, as a claim would. This thread holds the scheduler (the model is asking
+            // for the window's drawing), so it may read the draft; then the entry is looked at again.
+            AttachRoutes(entry, _routing.Prepare(entry.Key));
         }
 
-        if (drawHere) DrawEntry(entry, ahead: false);
+        // This thread holds the device: the drawing runs on another while this one waits, running the device work
+        // the drawing asks for (see the class remarks).
+        if (drawNow)
+        {
+            Task.Factory.StartNew(() => DrawEntry(entry, ahead: false), CancellationToken.None,
+                                  TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+        _scheduler.WaitServing(entry.Drawn.Task);
 
         // Passes on what stopped the drawing - a cancellation, as the server stops.
         entry.Drawn.Task.GetAwaiter().GetResult();
@@ -307,7 +350,8 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
                    $"their tiles, {Interlocked.Read(ref _windowsWithRivers)} with rivers" +
                    (retries == 0 ? "" : $", {retries} source failures drawn again") + "), " +
                    $"{(drawn == 0 ? 0 : Interlocked.Read(ref _drawMilliseconds) / drawn)} ms each, " +
-                   $"{drawing} drawing now, {waiting} waiting" + SourceStatuses;
+                   $"{drawing} drawing now, {waiting} waiting" + (_routing == null ? "" : "; " + _routing.Status) +
+                   SourceStatuses;
         }
     }
 
@@ -315,6 +359,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     public void Reset()
     {
         lock (_gate) ForgetAll();
+        _routing?.Reset();
     }
 
     /// <summary>
@@ -335,24 +380,45 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 
     /// <summary>
     /// Claims <paramref name="windows"/> for <paramref name="claim"/>, queueing those not drawn yet at its
-    /// urgency (or raising theirs to it), and starts the workers if they have not started.
+    /// urgency (or raising theirs to it), and starts the workers if they have not started. With sources routing on
+    /// the draft, the windows not prepared yet are prepared first, on this thread, which holds the scheduler
+    /// (<see cref="DraftRouting.Prepare"/>); only then are they queued.
     /// </summary>
     private Task Prepare(Claim claim, IReadOnlyCollection<(int Row, int Column, int Size)> windows)
     {
-        var pending = new List<Task>();
+        var requested = new List<Entry>(windows.Count);
+        List<Entry> unprepared = null;
         lock (_gate)
         {
             // Closed, nothing is drawn, so there is nothing to wait for: the windows say nothing.
             if (_disposed || !_open) return Task.CompletedTask;
 
-            bool queued = false;
             foreach ((int Row, int Column, int Size) key in windows)
             {
                 Entry entry = EntryFor(key);
+                requested.Add(entry);
                 if (claim.Held.Add(entry)) Hold(entry);
-                if (entry.State == EntryState.Done) continue;
+                if (NeedsRoutes(entry)) (unprepared ??= new List<Entry>()).Add(entry);
+            }
+        }
 
-                if (entry.State == EntryState.Waiting && claim.Urgency < entry.Urgency)
+        // Held, so not forgotten meanwhile (but for a reset, which fails them for whoever waits).
+        if (unprepared != null)
+        {
+            foreach (Entry entry in unprepared) AttachRoutes(entry, _routing.Prepare(entry.Key));
+        }
+
+        var pending = new List<Task>();
+        lock (_gate)
+        {
+            if (_disposed || !_open) return Task.CompletedTask;
+
+            bool queued = false;
+            foreach (Entry entry in requested)
+            {
+                if (entry.State == EntryState.Done || !IsCurrent(entry)) continue;
+
+                if (entry.State == EntryState.Waiting && claim.Urgency < entry.Urgency && !NeedsRoutes(entry))
                 {
                     entry.Urgency = claim.Urgency;
                     _queue.Enqueue(entry, entry.Urgency);
@@ -391,6 +457,15 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
 
     /// <summary>Whether <paramref name="entry"/> is still this window's entry, not one forgotten since.</summary>
     private bool IsCurrent(Entry entry) => _entries.TryGetValue(entry.Key, out Entry current) && current == entry;
+
+    /// <summary>Whether a window waits to be drawn without the routes its routed sources need. Under <see cref="_gate"/>.</summary>
+    private bool NeedsRoutes(Entry entry) => _routing != null && entry.State == EntryState.Waiting && entry.Routes == null;
+
+    /// <summary>Gives a window the routes prepared for it, unless another thread gave it some meanwhile.</summary>
+    private void AttachRoutes(Entry entry, WindowRoutes routes)
+    {
+        lock (_gate) entry.Routes ??= routes;
+    }
 
     /// <summary>A claim takes the entry: it is not forgotten while held.</summary>
     private void Hold(Entry entry)
@@ -519,10 +594,12 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     {
         Drawing drawing = null;
         Exception failure = null;
+        long urgency;
+        lock (_gate) urgency = entry.Urgency;
         Easel easel = RentEasel(entry.Key.Size);
         try
         {
-            drawing = Draw(entry.Key, easel, ahead);
+            drawing = Draw(entry.Key, entry.Routes, urgency, easel, ahead);
         }
         catch (Exception e)
         {
@@ -538,6 +615,7 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
         lock (_gate)
         {
             entry.Drawing = drawing;
+            entry.Routes = null; // the routes stay kept by the route step, not by every window drawn from them
             entry.State = EntryState.Done;
             if (IsCurrent(entry))
             {
@@ -556,16 +634,18 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     /// then its failure stops the game (see the class remarks).
     /// </summary>
     /// <param name="key">The window.</param>
+    /// <param name="routes">What its routed sources need routed; null without routed sources.</param>
+    /// <param name="urgency">The window's urgency, for device work its sources ask for.</param>
     /// <param name="easel">The canvas to draw it on, this drawing's alone.</param>
     /// <param name="ahead">Whether a worker draws it ahead of its tile, for the diagnostic dump.</param>
-    private Drawing Draw((int Row, int Column, int Size) key, Easel easel, bool ahead)
+    private Drawing Draw((int Row, int Column, int Size) key, WindowRoutes routes, long urgency, Easel easel, bool ahead)
     {
         var timer = Stopwatch.StartNew();
         easel.BeginDrawing();
 
         Dictionary<IRiverInputSource, int> failures = null;
         var sourceHashes = RiverDrawingDump.Enabled ? new System.Text.StringBuilder() : null;
-        while (!TryDrawSources(easel.Canvas, key, ref failures, sourceHashes)) { }
+        while (!TryDrawSources(easel.Canvas, key, routes, urgency, ref failures, sourceHashes)) { }
         if (failures != null)
         {
             foreach (int count in failures.Values) Interlocked.Add(ref _sourceRetries, count);
@@ -596,10 +676,13 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
     /// </summary>
     /// <param name="canvas">The window's canvas.</param>
     /// <param name="key">The window.</param>
+    /// <param name="routes">What its routed sources need routed; null without routed sources.</param>
+    /// <param name="urgency">The window's urgency, for device work its sources ask for.</param>
     /// <param name="failures">Failed tries per source so far in this window; made on the first failure.</param>
     /// <param name="sourceHashes">With the diagnostic dump on, receives "id=hash" per source drawn; else null.</param>
-    private bool TryDrawSources(RiverCanvas canvas, (int Row, int Column, int Size) key,
-                                ref Dictionary<IRiverInputSource, int> failures, System.Text.StringBuilder sourceHashes)
+    private bool TryDrawSources(RiverCanvas canvas, (int Row, int Column, int Size) key, WindowRoutes routes,
+                                long urgency, ref Dictionary<IRiverInputSource, int> failures,
+                                System.Text.StringBuilder sourceHashes)
     {
         canvas.Begin(key.Row, key.Column);
         sourceHashes?.Clear();
@@ -607,8 +690,14 @@ internal sealed class RiverInputDrawing : IRiverControlSource, IDisposable
         {
             try
             {
-                // Marks the drawing, so a question that would wait on it fails at once instead of hanging.
-                using (DrawingGuard.Enter()) source.Draw(canvas);
+                // Marks the drawing, so a question that would wait on it fails at once instead of hanging, and device
+                // work it asks for goes at the window's urgency. A routed source routes the regions not routed yet
+                // here, under the same guard, then draws from them.
+                using (DrawingGuard.Enter(urgency))
+                {
+                    if (source is IRoutedRiverSource routed) routed.Draw(canvas, routes.Resolve(routed));
+                    else source.Draw(canvas);
+                }
                 canvas.EndSource();
                 if (sourceHashes != null)
                     sourceHashes.Append($"{source.Id}={RiverDrawingDump.Source(key, source.Id, canvas):X16} ");

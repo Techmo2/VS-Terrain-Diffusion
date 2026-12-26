@@ -40,7 +40,8 @@ new Watersheds worlds drain to it.
 
 - Windows are drawn ahead of inference by two drawing threads, most urgent tile first. A tile whose
   windows are not drawn yet steps aside, the device serves other tiles, and the tile is requeued at the
-  same position once they are drawn. After 4 step-asides a tile draws the rest itself.
+  same position once they are drawn. After 4 step-asides a tile keeps the device and waits for the rest,
+  running any device work they ask for meanwhile (a route reading the draft).
 - A tile keeps its windows until done; 24 further windows are cached.
 - Windows are drawn concurrently on separate canvases, so `Draw` must be thread safe.
 - A source that throws gets the window redrawn from scratch, up to 3 tries; then the game stops. A
@@ -132,6 +133,77 @@ for the coast, `Coarse.Read` for the coarse map, `Routing.ElevationAt` for the 9
 for Watersheds, `Routing.RainfallAt` for the climate map's rainfall over it. If the rivers follow the
 routing surface or its rainfall, include `TerrainDiffusion.RoutingIdentity` in `Identity`.
 
+These surfaces are not the model's terrain: rivers routed on them may cross ridges the model then has to
+cut. To route on the model's own terrain, use the draft workflow.
+
+### Routing on the draft
+
+A source implementing `IRoutedRiverSource` (or deriving from `RoutedRiverSource<TRoute>`) routes on the
+model's **draft**. Four steps:
+
+1. **Draft** (Terrain Diffusion): the base model's first latent step runs without rivers. Its low-frequency
+   channel, at latent resolution (8 native px, 240 m), is the draft (`RiverDraft`).
+2. **Route** (source): `Route(draft, region)` routes one square region of a fixed grid over the draft of
+   the region plus a margin. Each region is routed once and kept.
+3. **Draw** (source): `Draw(canvas, routes)` draws the routes of the regions within reach of the window.
+4. **Finalize** (Terrain Diffusion): the latent steps the source's `Finish` names run steered along the
+   drawing, then the decoder.
+
+```csharp
+internal sealed class Streams : RoutedRiverSource<Piece[]>
+{
+    public override string Id => "mymod:streams";
+    public override string Identity => "streams1";
+    public override RouteLayout Layout { get; } = new(RegionBlocks: 1536, DraftMarginBlocks: 1536, ReachBlocks: 64);
+    public override DraftFinish Finish => DraftFinish.Redraw;   // the default
+
+    public override Piece[] Route(RiverDraft draft, RouteRegion region)
+    {
+        // Route over draft.ElevationAt / BlockYAt within draft.MinBlockX..MaxBlockX, MinBlockZ..MaxBlockZ.
+        // Keep the pieces whose midpoints lie in the region.
+    }
+
+    public override void Draw(RiverCanvas canvas, IReadOnlyList<(RouteRegion Region, Piece[] Route)> routes)
+    {
+        foreach ((_, Piece[] pieces) in routes)
+            foreach (Piece p in pieces) canvas.DrawSegment(p.From, p.To);
+    }
+}
+```
+
+| `RouteLayout` | Meaning |
+| --- | --- |
+| `RegionBlocks` | Region side; regions tile the world from block (0, 0) |
+| `DraftMarginBlocks` | Draft read ahead around a region; reads beyond are computed as they come (same values) |
+| `ReachBlocks` | How far a region's rivers extend beyond it; a window gets every region within this |
+| `CachedRegions` | Routes kept per source (default 64) |
+
+| `Finish` | Steered along the drawing | Base-model runs per window |
+| --- | --- | --- |
+| `Redraw` (default) | Both latent steps, run again from the draft's noise | 3 |
+| `Refine` | The second step; the draft is the first | 2 |
+
+- The source chooses its finish, so its widths and levels are tuned against one behaviour. A world
+  finishes one way: `Redraw` if any active routed source asks for it, else `Refine`. Every source's
+  drawing, routed or not, steers the steps the finish runs. The workflow, the finish and each layout are
+  part of the river inputs' identity.
+- The draft is the same whatever the finish, and depends on no drawing. The region and its margin are read
+  ahead on the thread that claims a window, which holds the scheduler; routing and drawing then run on a
+  drawing thread without the device. A route may read the draft anywhere: blocks beyond the margin are
+  computed as they are first read, at the window's urgency, or by the tile waiting for the window. The
+  margin changes speed, not routes, and is not part of the identity. The draft has its own cache
+  (64 × 64 latent px blocks, 16 KB each, 1024 kept).
+- `Route` follows the drawing rules: deterministic, no terrain queries, immutable results. Give each
+  river piece to one region (by midpoint) so neighbouring regions do not draw it twice.
+- A route that throws is routed again when the window is redrawn (3 tries, then the game stops).
+- `/tdiff status` reports draft blocks computed and regions routed, with their times.
+
+**Building on the draft.** A mod that plans its rivers again as chunks generate (to carve and fill them)
+must plan on the same ground. `TerrainDiffusion.World.Draft` (`DraftMap`) reads the draft anywhere:
+`ElevationAt`, `BlockYAt` and `ExactBlockYAt` equal `RiverDraft`'s, bit for bit, at every column. It
+computes draft blocks not kept, on the device, so it blocks the caller; never call it from the server's
+main thread. Block heights wait for `Ready`.
+
 ### Building the rivers
 
 The drawing only shapes the terrain; the source's mod builds its own channels and water.
@@ -149,6 +221,8 @@ The drawing only shapes the terrain; the source's mod builds its own channels an
   `ITerrainTakeover`, as `vstdwatershedscompat` does for Watersheds.
 - After `DiffusionWorld.Ready`, `Terrain.Request` and `Terrain.ReadAsync` give built surface heights for
   placing structures along rivers ([Terrain API](terrain-api.md)).
+- A source routed on the draft that plans again while building reads `Draft` ([Routing on the
+  draft](#routing-on-the-draft)), so it builds what it drew.
 
 ## Rivers
 

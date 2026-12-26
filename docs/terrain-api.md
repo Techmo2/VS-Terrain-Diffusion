@@ -45,6 +45,8 @@ internal static class TerrainDiffusionHook
 | `Terrain.Column`, `Terrain.Read` | Elevation and surface Y per column | Terrain tiles | Throws | Throws |
 | `Terrain.ReadAsync`, `Terrain.Request` | Same, queued | Terrain tiles | Throws | Waits for `Ready` |
 | `Terrain.EstimateSurfaceY` | Surface Y from the coarse map; never generates | Coarse map | Throws | Throws |
+| `Draft.ElevationAt` | The model's draft (first latent step, no rivers), metres, latent resolution | Draft blocks | Allowed | Allowed |
+| `Draft.BlockYAt`, `Draft.ExactBlockYAt` | Same, as a block height | Draft blocks | Allowed | Throws |
 | `Climate.TryGetClimate` | Per-column climate ([Climate API](other-mods.md#climate-api)) | Terrain tiles | Throws | Returns false |
 
 - **Coarse map:** produced by the coarse model in overlapping windows and cached in memory and in the
@@ -53,12 +55,16 @@ internal static class TerrainDiffusionHook
   wait for terrain generation.
 - **Terrain tiles:** each tile comes from memory, then the tile database, then the base model and
   decoder. Only generation is slow: seconds or more per tile.
+- **Draft blocks:** the base model's first latent step without rivers, in blocks of 64 × 64 latent pixels
+  kept in memory, shared with draft routing ([river inputs](river-inputs.md#routing-on-the-draft)). A block
+  not kept costs one first-step pass over its windows, on the inference device. Only for a base model that
+  reads rivers (`Draft.Exists`).
 
 ## Calling conventions
 
 | Form | Members | Thread |
 | --- | --- | --- |
-| Blocking | `Terrain.Column`, `Terrain.Read`, `Coarse.Read`, `Coarse.Sample`, `Sea.IsSea`, `Sea.FindNearest`, `Routing.*` | Blocks the caller. Call from world generation or a dedicated thread, never the server main thread. |
+| Blocking | `Terrain.Column`, `Terrain.Read`, `Draft.*`, `Coarse.Read`, `Coarse.Sample`, `Sea.IsSea`, `Sea.FindNearest`, `Routing.*` | Blocks the caller. Call from world generation or a dedicated thread, never the server main thread. |
 | Task | `Terrain.ReadAsync`, `Coarse.ReadAsync`, `Sea.FindNearestAsync` | Completes on the thread pool. |
 | Callback | `Terrain.Request`, `Coarse.Request` | `onResult` and `onFailure` run on the server main thread. |
 
@@ -89,7 +95,8 @@ normal queue; a tile the background worker has started finishes at background pr
 
 Terrain generation waits for river input sources (`IRiverInputSource.Draw`) while holding the inference
 device, so a `Terrain` or `Climate` query from inside a drawing would deadlock. Such queries throw
-`InvalidOperationException` instead. `Grid`, `Coarse`, `Sea` and `Routing` never wait on a drawing.
+`InvalidOperationException` instead. `Grid`, `Coarse`, `Sea`, `Routing` and `Draft` never wait on a drawing.
+`Draft` may wait for the device; a tile holding the device while it waits for a drawing runs that work for it.
 
 The check follows the execution context into tasks and `Parallel` loops started by `Draw`. It cannot see
 other threads a drawing waits on, such as a river network another mod builds under its own lock. That

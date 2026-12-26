@@ -10,7 +10,9 @@ namespace VSTerrainDiffusion.Pipeline;
 /// (<see cref="BaseModelSpec.CarvesRivers"/>) steered along the rivers other mods draw for it: the
 /// drawing of the world's river input sources (<see cref="Api.RiverInputs"/>: Rivers' network, Watersheds'
 /// streams, any mod's own), handed in as <see cref="RiverInputs"/>. Both steps are steered from the start,
-/// so no model runs twice, and nothing is routed here. The decoder then decodes the steered latents as
+/// or only the second when the first is the draft sources route on (<see cref="Api.DraftFinish.Refine"/>); with
+/// <see cref="Api.DraftFinish.Redraw"/> the unsteered first step runs once more, as the draft alone. Nothing is
+/// routed here. The decoder then decodes the steered latents as
 /// usual.
 /// </summary>
 /// <remarks>
@@ -44,8 +46,10 @@ public sealed partial class WorldPipeline
     /// </summary>
     /// <param name="windowIndices">The windows (channel, I, J).</param>
     /// <param name="scratch">Where the images come from; the caller's model step.</param>
+    /// <param name="drawn">Whether to read the drawing; false leaves every image empty (the draft).</param>
     /// <returns>[batch, <see cref="ControlImage.Channels"/>, size, size] and [batch].</returns>
-    private (float[] Control, float[] Scale) RiverControlBatch(IReadOnlyList<int[]> windowIndices, Scratch scratch)
+    private (float[] Control, float[] Scale) RiverControlBatch(IReadOnlyList<int[]> windowIndices, Scratch scratch,
+                                                               bool drawn = true)
     {
         int size = LatentTileSize * _latentCompression;
         int batch = windowIndices.Count, image = ControlImage.Channels * size * size;
@@ -58,7 +62,7 @@ public sealed partial class WorldPipeline
         {
             (int i0, int j0, _) = RiverWindowOf(windowIndices[b]);
             scale[b] = _riverStrength;
-            if (RiverInputs == null) continue; // the window's image stays all zeros: nothing drawn, nothing said
+            if (RiverInputs == null || !drawn) continue; // the window's image stays all zeros: nothing drawn, nothing said
             RiverInputs.Window(i0, j0, size, streams, levels, cover);
             ControlImage.Encode(streams, levels, cover, size, control, b * image);
         }
@@ -79,8 +83,12 @@ public sealed partial class WorldPipeline
     private string RiverTimingSummary => !RiverControlOn
         ? ""
         : $", river control [{_controlledModel.Backend}] {_controlledModel.RunCount} calls/{_controlledModel.RunItems} items/" +
-          $"{_controlledModel.RunMilliseconds} ms, {RiverInputs?.Status ?? "no river inputs"}";
+          $"{_controlledModel.RunMilliseconds} ms{DraftTimingSummary}, {RiverInputs?.Status ?? "no river inputs"}";
 
-    /// <summary>Forgets the drawings (the world or its seed changed).</summary>
-    private void ResetRivers() => RiverInputs?.Reset();
+    /// <summary>Forgets the drawings and the draft they may be routed on (the world or its seed changed).</summary>
+    private void ResetRivers()
+    {
+        ResetDraft();
+        RiverInputs?.Reset();
+    }
 }
