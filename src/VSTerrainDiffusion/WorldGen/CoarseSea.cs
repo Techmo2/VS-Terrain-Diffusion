@@ -7,9 +7,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// The coarse model's sea: where the coarse elevation, blended between the cell centres around a point, is
 /// below sea level. The same test as <see cref="TerrainDiffusionProvider.IsCoarseSea"/>, read in bulk. This
 /// is the sea the base model's coast follows, so in worlds that pin it
-/// (<see cref="Core.DiffusionWorldSettings.ModelSea"/>) it is the one sea every river ends at: Watersheds
-/// drains its streams to it (<see cref="CoarseSeaOceanLayer"/>), and Rivers routes to it as it always has
-/// (<see cref="TerrainDiffusionProvider.IsCoarseSea"/>).
+/// (<see cref="Core.DiffusionWorldSettings.ModelSea"/>), and wherever streams are drawn into the model, it is
+/// the one sea every river ends at: Watersheds drains its streams to it (<see cref="CoarseSeaOceanLayer"/>),
+/// and Rivers routes to it as it always has (<see cref="TerrainDiffusionProvider.IsCoarseSea"/>).
 /// </summary>
 /// <remarks>
 /// <para><b>Why not the ocean map.</b> The world's ocean map has a pixel every 32 blocks, and the coarse

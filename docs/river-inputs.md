@@ -261,9 +261,19 @@ surface**: the coarse map with relief added at 90 m cells, scaled to each 7.68 k
 roughness, bilinear between cells.
 
 - **Network building:** sampler, pre-Watersheds and post-erosion heights come from the routing surface,
-  lowered into Rivers' valleys where Rivers runs (as Watersheds' own sampler does). The coarse stage has
-  its own lock and never takes the inference scheduler, so Watersheds' workers cannot deadlock against a
-  tile waiting on them.
+  lowered into Rivers' valleys where Rivers runs (as Watersheds' own sampler does). Everything else the
+  network reads is owned by the routing or never waits, so Watersheds' workers cannot deadlock against a
+  tile waiting on them (the layering rule under [Scheduling](#scheduling)):
+  - **Rainfall:** `Routing.RainfallAt` at each small chunk's centre, times the slope magnitude clamped to
+    15, as Watersheds weighs it. Watersheds' own read was the game's climate where the region was loaded
+    (terrain tiles), else vanilla's climate noise with an altitude bonus.
+  - **Landforms:** the routing erosion's erodable-landform weight comes from a private copy of
+    Watersheds' landform map: vanilla's map computed per thread, with the generator state and weights
+    local, checked against the layer at world start. Watersheds' terrain context (its region maps, behind
+    its region locks and other mods' layer locks) is not built. If the landform layer is not vanilla's,
+    routing erodes nothing.
+  - **Sea:** the coarse sea (below), in every world with drawn streams.
+  - **Rivers:** Rivers' network, whose regions are built from the coarse sea and Rivers' own data.
 - **Drawing:** every Watersheds chunk under the canvas is advanced to the stage Watersheds reaches for the
   chunks it builds. Each bed pixel is painted as water at `routing surface − carve` metres.
 - **Pauses:** during a world generation pause (pause menu, autosave, chunk peeks, `/wgen regen`),
@@ -288,7 +298,9 @@ roughness, bilinear between cells.
 `terraindiffusionModelSea`, fixed at creation); the ocean map's coast matches the model's only to within a
 coarse cell. Every sea query Watersheds makes while building its network reads the coarse sea: 0 on land,
 rising to 255 at 1 m below sea level. The stored ocean map and the model's conditioning are unchanged.
-Older worlds keep the ocean map their streams were routed to.
+Older worlds keep the ocean map their streams were routed to, unless their streams are drawn into the
+model: drawn streams always drain to the coarse sea, since Watersheds' ocean layer is a vanilla map layer
+other threads lock.
 
 Without a river base model, or if Watersheds' streams cannot be read, Watersheds routes over the model
 terrain.

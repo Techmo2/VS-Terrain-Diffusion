@@ -10,7 +10,8 @@ namespace VSTDWatershedsCompat.Terrain;
 
 /// <summary>
 /// Has Algernon's Watersheds (7.0.6) drain its streams to the model's sea (<see cref="CoarseSeaOceanLayer"/>)
-/// instead of the world's ocean map, in worlds that pin it (<see cref="DiffusionWorldSettings.ModelSea"/>).
+/// instead of the world's ocean map, in worlds that pin it (<see cref="DiffusionWorldSettings.ModelSea"/>) and in
+/// every world whose streams are drawn into the model.
 /// </summary>
 /// <remarks>
 /// <para><b>Where Watersheds reads the sea.</b> Every question it asks about the sea while it builds its
@@ -19,6 +20,13 @@ namespace VSTDWatershedsCompat.Terrain;
 /// whether a massive chunk drains there (<c>MassiveSlopeSampleStage.IsDrainInOcean</c>), how oceanic a
 /// point is (<c>Mapping.SampleOceanOpacity</c>, the open-sea test at 254), and the ocean maps its terrain
 /// sampler reads. A postfix on that getter answers all of them with the model's sea.</para>
+///
+/// <para><b>Streams drawn into the model.</b> There the network is a river input: the terrain waits for it, so
+/// nothing it reads may wait on the terrain or on anything a thread waiting for terrain holds. Watersheds' own
+/// ocean layer is a vanilla map layer that other mods serialise behind their own locks (GhostChunks' layer turn,
+/// taken by threads that then wait for terrain); the model's sea reads only the coarse map, on the calling
+/// thread, so it is used whatever the pin says. Those worlds' streams are routed afresh anyway, over the routing
+/// surface and by the coarse rainfall.</para>
 ///
 /// <para><b>What it leaves alone.</b> The ocean map the game stores in each map region is made from
 /// Watersheds' <c>oceanGen</c> field directly, as is the ocean map this mod conditions the coarse model on
@@ -48,10 +56,11 @@ internal static class WatershedsCoarseSea
     /// </summary>
     /// <param name="api">The server, for Watersheds' presence and the log.</param>
     /// <param name="sea">The sea Watersheds drains to.</param>
-    public static void Install(ICoreAPI api, MapLayerBase sea)
+    /// <returns>Whether Watersheds now drains to <paramref name="sea"/> (false without Watersheds).</returns>
+    public static bool Install(ICoreAPI api, MapLayerBase sea)
     {
         Uninstall();
-        if (!api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId)) return;
+        if (!api.ModLoader.IsModEnabled(WatershedsCompatModSystem.WatershedsModId)) return false;
 
         MethodInfo getter = AccessTools.TypeByName(ModTypeName) is { } mod
             ? AccessTools.PropertyGetter(mod, GetterName)
@@ -60,7 +69,7 @@ internal static class WatershedsCoarseSea
         {
             api.Logger.Warning("[{0}] Watersheds' sea has changed shape, so its streams drain to the world's ocean map, " +
                                "which the model's coast does not follow closely.", WatershedsCompatModSystem.ModId);
-            return;
+            return false;
         }
 
         try
@@ -70,11 +79,13 @@ internal static class WatershedsCoarseSea
             _harmony.Patch(getter, postfix: new HarmonyMethod(typeof(WatershedsCoarseSea), nameof(AfterOceanDepthGenerator)));
             api.Logger.Notification("[{0}] Watersheds' streams drain to the model's sea, the coast the terrain follows.",
                                     WatershedsCompatModSystem.ModId);
+            return true;
         }
         catch (Exception e)
         {
             Uninstall();
             api.Logger.Warning("[{0}] Could not hand Watersheds the model's sea: {1}", WatershedsCompatModSystem.ModId, e.Message);
+            return false;
         }
     }
 

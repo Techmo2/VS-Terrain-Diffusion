@@ -5,6 +5,7 @@ using Vintagestory.API.Common;
 using Vintagestory.API.Server;
 using VSTDWatershedsCompat.Determinism;
 using VSTDWatershedsCompat.Rivers;
+using VSTDWatershedsCompat.Routing;
 using VSTDWatershedsCompat.Scheduling;
 using VSTDWatershedsCompat.Terrain;
 using VSTerrainDiffusion.Api;
@@ -63,7 +64,8 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
     /// <summary>
     /// Hands Watersheds the model's heights (<see cref="WatershedsCompat"/>) and the model's sea
     /// (<see cref="WatershedsCoarseSea"/>). With its streams drawn into the model, its network is routed over the
-    /// provider's routing surface and the ground is brought down to the drawn beds
+    /// provider's routing surface, reading only what the routing owns (<see cref="WatershedsRoutingRainfall"/>,
+    /// <see cref="WatershedsRoutingLandforms"/>), and the ground is brought down to the drawn beds
     /// (<see cref="WatershedsBedValleys"/>); otherwise it is routed over the model's terrain.
     /// </summary>
     public void TakeOver(ICoreServerAPI api, TerrainDiffusionProvider provider, RiverInputSet riverInputs,
@@ -87,10 +89,30 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
                 : "Its streams are routed over the roughened coarse map and drawn into the model, which " +
                   "makes their valleys."), WatershedsCompatModSystem.ModId);
 
-        if (provider.CoarseSea != null)
-            WatershedsCoarseSea.Install(api, new CoarseSeaOceanLayer(api.World.Seed, provider.CoarseSea, settings));
-        else
-            WatershedsCoarseSea.Uninstall();
+        // Drawn streams drain to the model's sea whatever the pin: their routing must not read Watersheds' own
+        // ocean layer, a vanilla map layer other threads lock (WatershedsCoarseSea).
+        bool sea = (settings.ModelSea || routing != null)
+                   && WatershedsCoarseSea.Install(api, new CoarseSeaOceanLayer(api.World.Seed, provider.CoarseSea, settings));
+        if (!sea) WatershedsCoarseSea.Uninstall();
+
+        if (routing == null)
+        {
+            WatershedsRoutingRainfall.Uninstall();
+            WatershedsRoutingLandforms.Uninstall();
+            return;
+        }
+
+        // Drawn streams are a river input: the terrain waits for them, so routing them may read only what is owned by
+        // the routing itself or never waits (the river input contract, docs/river-inputs.md): the model's sea, the
+        // coarse map's rainfall, a private landform map.
+        if (!sea || !WatershedsRoutingRainfall.TryInstall(provider.RoutingClimate, out failure)
+                 || !WatershedsRoutingLandforms.TryInstall(api, out failure))
+        {
+            throw DiffusionFailure.Fatal(api.Logger,
+                "Algernon's Watersheds' streams are drawn into the model, but routing them would read what other " +
+                "threads lock while they wait for terrain: " + (sea ? failure : "its sea could not be replaced") +
+                ". Update " + WatershedsCompatModSystem.ModId + ".");
+        }
     }
 
     /// <inheritdoc/>
@@ -99,5 +121,7 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
         yield return $"Watersheds chunk pins: {WatershedsChunkPins.Describe() ?? "off"}";
         yield return $"Watersheds pause reads: {WatershedsPauseReads.Describe() ?? "off"}";
         yield return $"Watersheds validation: {WatershedsValidation.Describe() ?? "off"}";
+        yield return $"Watersheds routing rainfall: {WatershedsRoutingRainfall.Describe() ?? "Watersheds' own"}";
+        yield return $"Watersheds routing landforms: {WatershedsRoutingLandforms.Describe() ?? "Watersheds' own"}";
     }
 }

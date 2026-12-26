@@ -50,7 +50,9 @@ namespace VSTDWatershedsCompat.Terrain;
 /// <list type="bullet">
 /// <item><b>Network building</b> (sampler, pre-Watersheds and post-erosion heights, asked only while routing and
 /// laying out streams): from the <see cref="RoutingSurface"/>, the roughened coarse map, which exists before any
-/// terrain.</item>
+/// terrain. What else the network reads is replaced by what the routing owns: rainfall
+/// (<see cref="Routing.WatershedsRoutingRainfall"/>), landforms (<see cref="Routing.WatershedsRoutingLandforms"/>) and
+/// the sea (<see cref="WatershedsCoarseSea"/>).</item>
 /// <item><b>Chunk building</b> (carved height, solidity): from the model, with the stream's carve cut in, and lowered
 /// to the stream beds in bounded-slope walls where the model stands above them (<see cref="WatershedsBedValleys"/>);
 /// never raised. A bed is narrower than a model pixel, so the model's valley floor has none: the cut adds it, its own

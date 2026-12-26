@@ -70,4 +70,9 @@
     <None Include="modinfo.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- tools/LandformMirrorCheck compares VanillaLandformMap with vanilla's landform layer. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="LandformMirrorCheck" />
+  </ItemGroup>
+
 </Project>

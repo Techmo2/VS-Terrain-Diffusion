@@ -68,9 +68,10 @@ internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawing
 
     /// <summary>
     /// The version of how the streams are drawn, part of <see cref="Identity"/>: bumped when the drawing
-    /// changes, so stored tiles are regenerated.
+    /// changes, so stored tiles are regenerated. 2: routed by the coarse map's rainfall, to the model's sea in
+    /// every world, with landforms from a private map.
     /// </summary>
-    private const string DrawingVersion = "watersheds1";
+    private const string DrawingVersion = "watersheds2";
 
     /// <summary>Chunks worked on at once while drawing: Watersheds' own routing runs on further threads.</summary>
     private static readonly int Parallelism = Math.Max(1, Environment.ProcessorCount / 2);
@@ -123,7 +124,7 @@ internal sealed class WatershedsRiverSource : IRiverInputSource, IReportsDrawing
         _originBlockX = settings.OriginBlockX;
         _originBlockZ = settings.OriginBlockZ;
         _blocksPerPixel = Math.Max(1, settings.Scale);
-        _identity = $"{DrawingVersion}:{streams.Version}:{RoutingSurface.Identity}:" +
+        _identity = $"{DrawingVersion}:{streams.Version}:{VSTerrainDiffusion.Api.TerrainDiffusion.RoutingIdentity}:" +
                     $"{RiversRiverSource.StableHash(watershedsConfig ?? ""):x16}";
         _beds = new ComputeOnceCache<(int X, int Z), BedPixel[]>(KeptChunksPerGeneration);
     }

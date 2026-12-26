@@ -72,6 +72,8 @@ public sealed partial class DiffusionWorldSettings
     /// Whether Watersheds drains its streams to the model's own sea (see <c>WorldGen.CoarseSea</c>) rather than
     /// to the world's ocean map, which the model's coast does not follow closely. Pinned when a world is
     /// created: on for new worlds, off for worlds made before it, whose streams were routed to the ocean map.
+    /// Streams drawn into the model drain to the model's sea either way: their routing must not wait on
+    /// anything the terrain waits for.
     /// Left out of the tile database's resolved-settings hash: the world setting carries it there.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]

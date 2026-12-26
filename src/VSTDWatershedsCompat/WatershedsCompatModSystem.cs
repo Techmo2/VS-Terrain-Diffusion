@@ -1,6 +1,7 @@
 using Vintagestory.API.Common;
 using Vintagestory.API.Server;
 using VSTDWatershedsCompat.Determinism;
+using VSTDWatershedsCompat.Routing;
 using VSTDWatershedsCompat.Scheduling;
 using VSTDWatershedsCompat.Terrain;
 using VSTerrainDiffusion.WorldGen;
@@ -19,6 +20,8 @@ namespace VSTDWatershedsCompat;
 /// with the model's sea and coast, the valleys of the streams drawn into the model, and the model's dry
 /// shallows.</item>
 /// <item><b>Rivers</b> - Watersheds' streams drawn into a base model that reads rivers.</item>
+/// <item><b>Routing</b> - what Watersheds' network reads while its streams are drawn into the model: only what the
+/// routing owns or never waits on.</item>
 /// <item><b>Scheduling</b> - Watersheds' work keeps up with chunk generation without stalling it or giving
 /// chunks up.</item>
 /// <item><b>Determinism</b> - a world generates the same, whichever server process and whichever order its
@@ -93,6 +96,8 @@ public sealed class WatershedsCompatModSystem : ModSystem
         {
             WatershedsCompat.Uninstall();
             WatershedsCoarseSea.Uninstall();
+            WatershedsRoutingRainfall.Uninstall();
+            WatershedsRoutingLandforms.Uninstall();
             WatershedsDryShallows.Uninstall();
             WatershedsContention.Uninstall();
             WatershedsCoastFix.Uninstall();

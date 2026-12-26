@@ -13,6 +13,7 @@ Behaviour: [Other mods](../../docs/other-mods.md#algernons-watersheds) (patches)
 | (root)         | `WatershedsCompatModSystem`: installs all patches at `StartPre`, removes them after the chunk thread stops. `WatershedsTakeover`: the main mod's `ITerrainTakeover` for Watersheds (river inputs, hand-over, `/tdiff status` lines). |
 | `Terrain/`     | Model heights for Watersheds' terrain, bed valleys, coarse sea, coast fix, dry shallows. |
 | `Rivers/`      | Stream reads for the river base models. |
+| `Routing/`     | What the network reads while its streams are drawn into the model, owned by the routing: coarse rainfall (`WatershedsRoutingRainfall`), a private landform map (`WatershedsRoutingLandforms`, `VanillaLandformMap`). |
 | `Scheduling/`  | Database contention, chunk pins, reads through pauses, given-up-chunk guard, column mark. |
 | `Determinism/` | Independence from process and worker order: stable hashes, large-chunk flow, path scores, pathing reach, stream validation (`WatershedsValidation`, `WatershedsValidationReach`; built on `PathedStreamGraph` and `WatershedsStreamScale`), stream combination order (`WatershedsStreamOrder`). |
 
