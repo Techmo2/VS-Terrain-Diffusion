@@ -279,6 +279,8 @@ public class TerrainDiffusionModSystem : ModSystem
         // Count every column the game generates as world generation, whichever thread generates it: the spawn
         // area, generated as soon as this returns, is built on the server's main thread.
         ChunkGenerationCaller.Install(_api);
+        // A map region's terrain made before its layers run, outside the locks other mods wrap map layers in.
+        MapRegionTiles.Install(_api, _provider);
 
         _water = CreateWater();
         _generator = new GenDiffusionTerra(_api, _provider, _settings, _water);
@@ -781,6 +783,7 @@ public class TerrainDiffusionModSystem : ModSystem
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
             ChunkGenerationCaller.Uninstall();
+            MapRegionTiles.Uninstall();
             StoryTeleportCompat.Uninstall();
             DryShallowsCompat.Uninstall();
             HillsideRivuletCompat.Uninstall();

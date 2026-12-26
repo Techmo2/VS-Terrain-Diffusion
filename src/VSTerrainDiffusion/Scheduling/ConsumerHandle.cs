@@ -242,7 +242,29 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
     /// <exception cref="InvalidOperationException">
     /// Called on a thread that may not wait for the line's products (<see cref="ProductLine.CheckMayWait"/>).
     /// </exception>
-    public TResult[] GetAll(IReadOnlyList<long> keys, long urgency = 0)
+    public TResult[] GetAll(IReadOnlyList<long> keys, long urgency = 0) => GetAll(keys, urgency, null);
+
+    /// <summary>
+    /// <see cref="GetAll(IReadOnlyList{long}, long)"/> with an urgency for each key: for a consumer ordered by urgency,
+    /// each product takes its own place among the consumer's requests.
+    /// </summary>
+    /// <param name="keys">What to make.</param>
+    /// <param name="urgencies">Each key's urgency, in the same order: smaller is sooner.</param>
+    /// <returns>The products, in the order of <paramref name="keys"/>.</returns>
+    /// <exception cref="ArgumentException">The two lists differ in length.</exception>
+    /// <exception cref="ProductFailedException">One could not be made (the first failure found).</exception>
+    /// <exception cref="ObjectDisposedException">The scheduler has stopped.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Called on a thread that may not wait for the line's products (<see cref="ProductLine.CheckMayWait"/>).
+    /// </exception>
+    public TResult[] GetAll(IReadOnlyList<long> keys, IReadOnlyList<long> urgencies)
+    {
+        if (urgencies.Count != keys.Count) throw new ArgumentException("One urgency per key.", nameof(urgencies));
+        return GetAll(keys, 0, urgencies);
+    }
+
+    /// <summary>The work of both <c>GetAll</c> forms: each key at its own urgency when given, else at one.</summary>
+    private TResult[] GetAll(IReadOnlyList<long> keys, long urgency, IReadOnlyList<long> urgencies)
     {
         CheckOwner();
         var results = new TResult[keys.Count];
@@ -257,7 +279,7 @@ internal sealed class ConsumerHandle<TResult> : ConsumerHandle
                 _line.CheckMayWait();
                 waiting = new Dictionary<int, int>();
             }
-            waiting[Submit(keys[i], urgency)] = i;
+            waiting[Submit(keys[i], urgencies?[i] ?? urgency)] = i;
         }
         if (waiting == null) return results;
 

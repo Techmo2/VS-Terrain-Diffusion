@@ -229,6 +229,102 @@ public sealed partial class TerrainDiffusionProvider : IDisposable
     }
 
     /// <summary>
+    /// The most tiles <see cref="MakeTilesAhead"/> asks for together: enough to keep a map region's tiles side by side
+    /// in the drawing workers and on the device, few enough that the tiles held until all are made stay small.
+    /// </summary>
+    internal const int TilesAskedTogether = 32;
+
+    /// <summary>
+    /// Makes the tiles the next rows of a block of map pixels read, asking for all those not yet made at once, and says
+    /// how many pixel rows they cover, so the caller reads those rows without waiting and then calls again for the
+    /// rest. For map layers, which the game calls for a whole map region and which read pixel by pixel: asked for one
+    /// at a time, the region's tiles would be made one after another, each waiting for its own river drawings and
+    /// device round, and the calling consumer would never have more than one tile waiting for its share. Asked
+    /// together, they are drawn and made side by side, in the consumer's share of the drawing workers and the device.
+    /// </summary>
+    /// <param name="xCoord">The first pixel's X, in pixels.</param>
+    /// <param name="zCoord">The first row's Z, in pixels.</param>
+    /// <param name="sizeX">Pixels along X.</param>
+    /// <param name="sizeZ">Pixel rows left to read, at least 1.</param>
+    /// <param name="blocksPerPixel">Blocks per pixel edge; pixel <c>x</c> reads block <c>x * blocksPerPixel</c>.</param>
+    /// <returns>
+    /// How many of the rows, from <paramref name="zCoord"/>, read only tiles now made: whole tile rows, as many as fit
+    /// in <see cref="TilesAskedTogether"/> tiles and at least one. All of them inside a chunk peek, which reads only
+    /// the few pixels around its column and asks for those itself.
+    /// </returns>
+    /// <exception cref="ProductFailedException">A tile could not be made.</exception>
+    /// <exception cref="ObjectDisposedException">The world is closing.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Asked from a thread that may not wait for a tile (see <see cref="GetTile"/>).
+    /// </exception>
+    internal int MakeTilesAhead(int xCoord, int zCoord, int sizeX, int sizeZ, int blocksPerPixel)
+    {
+        if (ChunkPeekScope.Active || sizeX <= 0) return sizeZ;
+
+        List<int> columns = MapPixelTiles.Along(xCoord, sizeX, blocksPerPixel, _tileSize);
+        var tileRows = new List<int>();
+        int rows = MapPixelTiles.NextBand(zCoord, sizeZ, columns, blocksPerPixel, _tileSize, TilesAskedTogether, tileRows);
+
+        MakeTogether(columns, tileRows);
+        return rows;
+    }
+
+    /// <summary>
+    /// Makes every tile with a column in a block rectangle, asking for all those not yet made at once: for work that
+    /// knows the ground it is about to read, so the reads then find their tiles made (<see cref="MapRegionTiles"/>).
+    /// Does nothing inside a chunk peek, which reads only the few columns it inspects.
+    /// </summary>
+    /// <param name="blockX">The rectangle's first column's X.</param>
+    /// <param name="blockZ">Its first column's Z.</param>
+    /// <param name="sizeX">Columns along X.</param>
+    /// <param name="sizeZ">Columns along Z.</param>
+    /// <exception cref="ProductFailedException">A tile could not be made.</exception>
+    /// <exception cref="ObjectDisposedException">The world is closing.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Asked from a thread that may not wait for a tile (see <see cref="GetTile"/>).
+    /// </exception>
+    internal void MakeTilesUnder(int blockX, int blockZ, int sizeX, int sizeZ)
+    {
+        if (ChunkPeekScope.Active || sizeX <= 0 || sizeZ <= 0) return;
+
+        var columns = new List<int>();
+        for (int tileX = FloorDiv(blockX, _tileSize); tileX <= FloorDiv(blockX + sizeX - 1, _tileSize); tileX++)
+            columns.Add(tileX);
+        var rows = new List<int>();
+        for (int tileZ = FloorDiv(blockZ, _tileSize); tileZ <= FloorDiv(blockZ + sizeZ - 1, _tileSize); tileZ++)
+            rows.Add(tileZ);
+        MakeTogether(columns, rows);
+    }
+
+    /// <summary>
+    /// Makes the tiles at every pair of <paramref name="columns"/> and <paramref name="rows"/>, asking for those not yet
+    /// made together, <see cref="TilesAskedTogether"/> at a time, through the calling thread's consumer. A single tile
+    /// is left to the read that needs it, which asks for it just the same.
+    /// </summary>
+    private void MakeTogether(IReadOnlyList<int> columns, IReadOnlyList<int> rows)
+    {
+        List<long> keys = null, urgencies = null;
+        foreach (int tileZ in rows)
+        {
+            foreach (int tileX in columns)
+            {
+                long key = TileLine.KeyOf(tileX, tileZ);
+                if (_tileLine.TryGetPublished(key, out _)) continue;
+                (keys ??= new List<long>()).Add(key);
+                (urgencies ??= new List<long>()).Add(UrgencyOf(tileX, tileZ));
+            }
+        }
+        if (keys == null || keys.Count < 2) return;
+
+        ConsumerHandle<TerrainTile> handle = ConsumerForCaller().ForCurrentThread();
+        for (int first = 0; first < keys.Count; first += TilesAskedTogether)
+        {
+            int count = Math.Min(TilesAskedTogether, keys.Count - first);
+            handle.GetAll(keys.GetRange(first, count), urgencies.GetRange(first, count));
+        }
+    }
+
+    /// <summary>
     /// Says the world's metre-to-block mapping is final for this session (calibrated, or not to be), so the
     /// rivers other mods draw may begin (<see cref="RiverInputDrawing"/>). Anything the model made before,
     /// without them - the spawn search's tiles, the calibration's probes - is dropped along with every

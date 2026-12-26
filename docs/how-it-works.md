@@ -102,6 +102,11 @@ for anyone: everything else asks it for tiles and is told when they are made.
   model work its tiles actually cost (deficit round robin); a consumer with nothing waiting gives its share
   to the others. Tiles from several consumers share model windows and batches. No consumer can hold up
   another's tiles, however much it asks.
+- **Areas asked together.** A map region's tiles (the region and the layers' padding) are asked for
+  together before the game runs its map layers, so they are drawn and made side by side in the consumer's
+  share, and no thread waits for terrain inside the locks other mods wrap map layers in (GhostChunks' turn).
+  A layer called on its own asks for its area's tiles together, a band of tile rows at a time. A thread
+  reading tile by tile has one tile waiting at a time, and a share helps it little.
 - **Notices, not callbacks.** A request names a slot in the asking thread's own result buffer. The device
   fills the slot and posts its index to that thread; no code of the asker runs on the device's threads.
   Other mods' API requests complete tasks instead, so nothing waits on the device at all. A cancelled

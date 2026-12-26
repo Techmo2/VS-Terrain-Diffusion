@@ -12,6 +12,11 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <c>WatershedsContention</c> (VSTDWatershedsCompat) relies on this to let Watersheds call them unlocked, so that a
 /// thread waiting for a far-away tile does not hold a lock the chunk thread needs. A new layer keeps
 /// it.</para>
+///
+/// <para><b>Tiles asked for together.</b> The game asks for a whole map region at a time, and its tiles are usually
+/// made before the layers run (<see cref="MapRegionTiles"/>). Otherwise they are asked for a band of tile rows at a
+/// time (<see cref="TerrainDiffusionProvider.MakeTilesAhead"/>), so they are drawn and made side by side in the calling
+/// consumer's share, rather than one by one as the pixels reach them.</para>
 /// </summary>
 public abstract class DiffusionMapLayer : MapLayerBase
 {
@@ -46,8 +51,15 @@ public abstract class DiffusionMapLayer : MapLayerBase
         var result = new int[sizeX * sizeZ];
         TerrainTile tile = fixedTile;
 
+        // The tiles under the next rows asked for at once, so they are made side by side rather than one by one as the
+        // pixels reach them; then each read below finds its tile made. Without a fixed tile only.
+        int madeUntil = fixedTile == null ? 0 : sizeZ;
+
         for (int z = 0; z < sizeZ; z++)
         {
+            if (z == madeUntil)
+                madeUntil = z + Provider.MakeTilesAhead(xCoord, zCoord + z, sizeX, sizeZ - z, BlocksPerPixel);
+
             int blockZ = (zCoord + z) * BlocksPerPixel;
             for (int x = 0; x < sizeX; x++)
             {
