@@ -341,6 +341,18 @@ public sealed partial class TerrainDiffusionProvider
     }
 
     /// <summary>
+    /// A block's coarse coordinate along Z, as <see cref="CoarseSea"/> counts: cell rows, cell i's centre at i.
+    /// </summary>
+    /// <param name="blockZ">The block's Z.</param>
+    internal double CoarseRowOf(int blockZ) =>
+        (double)(blockZ - _settings.OriginBlockZ) / Math.Max(1, _settings.Scale) / CoarseCellNativePixels - 0.5;
+
+    /// <summary>A block's coarse coordinate along X (<see cref="CoarseRowOf"/>).</summary>
+    /// <param name="blockX">The block's X.</param>
+    internal double CoarseColumnOf(int blockX) =>
+        (double)(blockX - _settings.OriginBlockX) / Math.Max(1, _settings.Scale) / CoarseCellNativePixels - 0.5;
+
+    /// <summary>
     /// The model's own sea, from the coarse map alone: where every river ends in a world that pins it
     /// (<see cref="DiffusionWorldSettings.ModelSea"/>), and in any world where rivers are routed before the
     /// terrain exists, since it never waits on the inference device.
@@ -371,9 +383,7 @@ public sealed partial class TerrainDiffusionProvider
     /// </summary>
     private double CoarseElevationRoot(int blockX, int blockZ)
     {
-        int scale = Math.Max(1, _settings.Scale);
-        double ci = (double)(blockZ - _settings.OriginBlockZ) / scale / CoarseCellNativePixels - 0.5;
-        double cj = (double)(blockX - _settings.OriginBlockX) / scale / CoarseCellNativePixels - 0.5;
+        double ci = CoarseRowOf(blockZ), cj = CoarseColumnOf(blockX);
         int i0 = (int)Math.Floor(ci), j0 = (int)Math.Floor(cj);
         double fi = ci - i0, fj = cj - j0;
 

@@ -52,6 +52,8 @@ public sealed class ClimateReadouts
         lines.Add("");
         lines.Add($"Elevation: {tile.ElevationMeters[index]:0} m");
         lines.Add($"Surface block: Y {tile.SurfaceY[index]}");
+        lines.Add($"Water: {WaterLine(provider.OpenSea.At(tile, index))}; the coarse model has " +
+                  (provider.IsCoarseSea(position.X, position.Z) ? "sea here" : "land here"));
         float slope = tile.Slope[index];
         float bareAbove = DiffusionConfig.Instance.WorldGen.BareSlopeRule.ThresholdFor(climate);
         lines.Add($"Slope: {BareSlopeRule.Degrees(slope):0.#}° ({slope * 100f:0.#}%); bare rock from " +
@@ -79,6 +81,15 @@ public sealed class ClimateReadouts
 
         return TextCommandResult.Success(string.Join("\n", lines));
     }
+
+    /// <summary>What <see cref="OpenSea"/> makes of a column's water, for <c>/tdiff here</c>.</summary>
+    /// <param name="sea">The column's answer.</param>
+    private static string WaterLine(ColumnSea sea) => sea switch
+    {
+        ColumnSea.Open => "the open sea (salt)",
+        ColumnSea.Hollow => "below sea level, cut off from the open sea (fresh)",
+        _ => "above sea level, or a river short of its mouth"
+    };
 
     /// <summary>
     /// <c>/tdiff climate [x z]</c>: <see cref="TerrainClimate"/>'s answer for one column, the same one

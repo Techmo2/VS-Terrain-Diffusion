@@ -220,15 +220,22 @@ lake size.
 Only the open sea is salt (`OpenSea`). Columns below 0 m outside river zones (Rivers channels plus 96
 blocks, which covers the model's wider river valleys) form 8-connected bodies:
 
-- **Open sea.** A body at least 128 blocks across on either axis. Salt.
+- **Open sea.** The columns of a body at least 128 blocks across on either axis that lie within one coarse
+  cell of the coarse model's sea, measured through the body's own water in 8-connected steps. Salt. The model
+  draws its coast to within about a coarse cell of the coarse map's.
+- **Inland water.** The rest of such a body: a lake below sea level where the coarse model has no sea, or the
+  far end of a long inlet. Fresh, at sea level.
 - **Hollow.** A smaller body. Fresh. The lake solver reads it as land just above 0 m, so it fills to its
   spill level, or to sea level when that is lower. A hollow cut by the outer edge of the box, or pair of
   boxes, it is filled over fills to sea level.
 - **River zones.** Fresh, except where most non-zone columns in the 385-block square around a column are
   open sea. Rivers turn salt at the coastline.
 
-Each tile is classified over a window 320 blocks past its edges, so every column gets the same answer from
-any tile. Watersheds' water follows the same rule.
+Each tile is classified over a window reaching one coarse cell plus 192 blocks past its edges, and the coarse
+sea is read at the centre of each world-aligned 8-block square, so every column gets the same answer from any
+tile. Watersheds' water follows the same rule. Other mods still see every column below 0 m as sea (the ocean
+map and the heights are the model's): to River Atlas and Watersheds a large inland lake is a sea they can end
+rivers in. `/tdiff here` names the water at the player.
 
 ### Rivulets
 
@@ -244,6 +251,7 @@ Every remaining spring is where vanilla puts it. Chunks generated earlier keep t
 
 | Created with | Result |
 | ------------ | ------ |
+| Salt for every body 128 blocks across (before 2026-12-28) | Generated chunks keep their salt lakes; new chunks follow the current rule. A lake crossing the edge of old ground can be half salt |
 | Salt below every 0 m column (before 2026-12-22) | Generated chunks keep their salt ponds and rivers; new chunks follow the current rule. A pond crossing the edge of old ground can be half salt |
 | No lakes | Dry |
 | Earlier lake versions | Current lakes |

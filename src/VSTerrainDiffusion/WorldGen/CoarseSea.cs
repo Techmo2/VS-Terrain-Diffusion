@@ -74,13 +74,39 @@ public sealed class CoarseSea
     /// <returns>rows * columns values, row-major.</returns>
     public float[] ElevationRoots(double firstI, double firstJ, double step, int rows, int columns)
     {
+        var rowCoordinates = new double[rows];
+        var columnCoordinates = new double[columns];
+        for (int k = 0; k < rows; k++) rowCoordinates[k] = firstI + step * k;
+        for (int k = 0; k < columns; k++) columnCoordinates[k] = firstJ + step * k;
+        var roots = new float[rows * columns];
+        ElevationRoots(rowCoordinates, columnCoordinates, roots);
+        return roots;
+    }
+
+    /// <summary>
+    /// The coarse elevation over a grid of points given by their coordinates along each axis, in the model's
+    /// signed-square-root metres (below 0 is sea), blended bilinearly between the cell centres around each.
+    /// </summary>
+    /// <remarks>
+    /// A point's value depends on its own two coordinates alone, never on the grid it is read in, so a caller
+    /// that works each coordinate out from the point itself (as <see cref="OpenSea"/> does, from its block) gets
+    /// the same answer for a point whichever grid holds it.
+    /// </remarks>
+    /// <param name="rowCoordinates">Each row's coarse coordinate, ascending.</param>
+    /// <param name="columnCoordinates">Each column's coarse coordinate, ascending.</param>
+    /// <param name="roots">Receives rows * columns values, row-major.</param>
+    public void ElevationRoots(ReadOnlySpan<double> rowCoordinates, ReadOnlySpan<double> columnCoordinates,
+                               Span<float> roots)
+    {
+        int rows = rowCoordinates.Length, columns = columnCoordinates.Length;
+        if (roots.Length < rows * columns) throw new ArgumentException("Too few values for the grid.", nameof(roots));
+
         // Every point's cell and the one after it, along each axis.
-        AxisCells(firstI, step, rows, out int cellI0, out int[] rowCells, out float[] rowFractions);
-        AxisCells(firstJ, step, columns, out int cellJ0, out int[] columnCells, out float[] columnFractions);
+        AxisCells(rowCoordinates, out int cellI0, out int[] rowCells, out float[] rowFractions);
+        AxisCells(columnCoordinates, out int cellJ0, out int[] columnCells, out float[] columnFractions);
         int sliceRows = rowCells[rows - 1] + 2, sliceColumns = columnCells[columns - 1] + 2;
 
         float[] cells = CellElevations(cellI0, cellJ0, sliceRows, sliceColumns);
-        var roots = new float[rows * columns];
         for (int r = 0; r < rows; r++)
         {
             int above = rowCells[r] * sliceColumns, below = above + sliceColumns;
@@ -95,22 +121,22 @@ public sealed class CoarseSea
                 roots[offset + c] = top + fi * (bottom - top);
             }
         }
-        return roots;
     }
 
     /// <summary>
     /// Along one axis: the first cell read, and per point its cell (counted from that first) and how far
     /// towards the next it lies.
     /// </summary>
-    private static void AxisCells(double first, double step, int count, out int firstCell, out int[] cells,
+    private static void AxisCells(ReadOnlySpan<double> coordinates, out int firstCell, out int[] cells,
                                   out float[] fractions)
     {
-        firstCell = (int)Math.Floor(first);
+        int count = coordinates.Length;
+        firstCell = (int)Math.Floor(coordinates[0]);
         cells = new int[count];
         fractions = new float[count];
         for (int k = 0; k < count; k++)
         {
-            double coordinate = first + step * k;
+            double coordinate = coordinates[k];
             int cell = (int)Math.Floor(coordinate);
             cells[k] = cell - firstCell;
             fractions[k] = (float)(coordinate - cell);

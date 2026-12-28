@@ -17,40 +17,56 @@ public enum ColumnSea : byte
     Open,
 
     /// <summary>
-    /// Below 0 m but cut off from the open sea: a land-locked hollow. Fresh water, which the lakes fill to its
-    /// spill level where the hollow lies within one of their boxes (<see cref="OpenSea.HollowsWithin"/>), and
-    /// which stands at sea level otherwise.
+    /// Below 0 m but cut off from the open sea: a land-locked hollow, or a body beyond the open sea's reach
+    /// (<see cref="OpenSea.SeaReachBlocks"/>). Fresh water, which the lakes fill to its spill level where the
+    /// hollow lies within one of their boxes (<see cref="OpenSea.HollowsWithin"/>), and which stands at sea level
+    /// otherwise.
     /// </summary>
     Hollow
 }
 
 /// <summary>
-/// Which columns below the model's sea level belong to the open sea, and which are land-locked hollows or
-/// river channels that hold fresh water.
+/// Which columns below the model's sea level belong to the open sea, and which are land-locked hollows, lakes at
+/// sea level or river channels that hold fresh water.
 /// </summary>
 /// <remarks>
 /// <para><b>The rule.</b> The cells below 0 m that are not part of a river zone (within
-/// <see cref="RiverZoneBlocks"/> of a Rivers channel) are joined into 8-connected bodies. A body at least
-/// <see cref="HollowExtentBlocks"/> across, along either axis, is the open sea; a smaller one is a hollow.
-/// River zones are left out of the bodies so that a river cut to sea level does not join every hollow beside it
-/// to the sea and turn itself salt. A river zone column is the sea's only where its river has opened into it:
-/// where most of the columns outside river zones within <see cref="MouthRadiusBlocks"/> (a square) are open sea.
-/// So a river turns salt at the coastline.</para>
+/// <see cref="RiverZoneBlocks"/> of a Rivers channel) are joined into 8-connected bodies. A body narrower than
+/// <see cref="HollowExtentBlocks"/> along both axes is a hollow. A wider one is the open sea where it lies within
+/// <see cref="SeaReachBlocks"/> of the coarse model's sea (<see cref="CoarseSea"/>) through its own water, counted
+/// in 8-connected steps from its columns the coarse model puts below 0 m, and fresh beyond: a body wider than a
+/// hollow that the coarse model holds no sea in is a lake at sea level. River zones are left out of the bodies so
+/// that a river cut to sea level does not join every hollow beside it to the sea and turn itself salt. A river
+/// zone column is the sea's only where its river has opened into it: where most of the columns outside river
+/// zones within <see cref="MouthRadiusBlocks"/> (a square) are open sea. So a river turns salt at the
+/// coastline.</para>
+///
+/// <para><b>Why the coarse sea.</b> It is the one sea every river ends at, and the base model's coast follows it
+/// to within about a coarse cell (measured on 2026-12-19: a median 128 blocks apart, 90th percentile 590, at 768
+/// blocks a cell). So the open sea reaches a coarse cell past it, as far as the model draws the sea there, and an
+/// inlet longer than that turns fresh beyond, as an estuary would. A body only its size made the open sea before
+/// 2026-12-28: a land-locked lake 128 blocks across was salt. The water's level and extent are the same either
+/// way, and other mods still see every column below 0 m as the sea: the ocean map
+/// (<see cref="DiffusionOceanMapLayer"/>) and the heights they read are the model's.</para>
 ///
 /// <para><b>Seamless.</b> Every column's answer is the same whichever tile asks. A tile is classified over a
-/// window reaching <see cref="MarginBlocks"/> past it on every side. A body smaller than
-/// <see cref="HollowExtentBlocks"/> that touches the tile fits inside the window, so it is seen whole. A body
-/// the window clips reaches its edge, at least <see cref="HollowExtentBlocks"/> from the tile, so it is the open
-/// sea either way, and a body touching the window's edge counts as such. The same holds for every column within
-/// <see cref="MouthRadiusBlocks"/> of the tile, which the river mouth rule reads: the margin is the extent plus
-/// that radius.</para>
+/// window reaching <see cref="MarginBlocks"/> past it on every side: the larger of
+/// <see cref="HollowExtentBlocks"/> and <see cref="SeaReachBlocks"/>, plus <see cref="MouthRadiusBlocks"/>, which
+/// the river mouth rule reads. Size: a body narrower than <see cref="HollowExtentBlocks"/> that touches the tile,
+/// or a column within <see cref="MouthRadiusBlocks"/> of it, fits inside the window, so it is seen whole; a body
+/// the window clips reaches its edge, at least that far from the tile, so it is wide either way, and a body
+/// touching the window's edge counts as such. Reach: a way through the water no longer than
+/// <see cref="SeaReachBlocks"/> stays within that many blocks of its column, so inside the window for each of
+/// those columns, and a way that leaves the window is longer. And whether a column is in the coarse sea is read
+/// at the centre of its own world-aligned <see cref="SeedStepBlocks"/> square, from that square's own
+/// coordinates (<see cref="CoarseSea.ElevationRoots(ReadOnlySpan{double}, ReadOnlySpan{double}, Span{float})"/>),
+/// the same in every window.</para>
 ///
 /// <para><b>Cost.</b> A tile is classified once while it is held (<see cref="ConditionalWeakTable{TKey,TValue}"/>
 /// on the tile). One with no column below 0 m within <see cref="MouthRadiusBlocks"/> reads nothing past that,
-/// and one in open water throughout costs no flood. Rivers' channels are sampled once per tile, on a coarse grid,
-/// only for tiles the answer depends on. The window lies within the terrain a chunk's generation reads anyway
-/// (<see cref="TerrainFootprint"/>); the lakes, which read further, find their hollows box by box instead
-/// (<see cref="HollowsWithin"/>), so that they read no terrain past their boxes.</para>
+/// and one in the coarse sea's open water throughout costs no flood. Rivers' channels are sampled once per tile,
+/// on a coarse grid, only for tiles the answer depends on. The lakes, which read further, find their hollows box
+/// by box instead (<see cref="HollowsWithin"/>), so that they read no terrain past their boxes.</para>
 ///
 /// <para>Thread safe.</para>
 /// </remarks>
@@ -77,8 +93,30 @@ public sealed class OpenSea
     /// </summary>
     public const int RiverZoneBlocks = 96;
 
+    /// <summary>
+    /// Side of the world-aligned squares the coarse sea is read in, in blocks: every column of a square is in the
+    /// coarse sea where the square's centre is. The coarse map changes over a coarse cell, hundreds of blocks, so
+    /// reading it at every column would change nothing that matters.
+    /// </summary>
+    public const int SeedStepBlocks = 1 << SeedShift;
+
+    /// <summary>log2 of <see cref="SeedStepBlocks"/>: a column's square is its block coordinates shifted by this.</summary>
+    private const int SeedShift = 3;
+
+    /// <summary>
+    /// How far the open sea reaches from the coarse model's sea through its own water, in coarse cells (see the
+    /// remarks).
+    /// </summary>
+    public const int SeaReachCells = 1;
+
+    /// <summary>
+    /// How far the open sea reaches from the coarse model's sea through its own water, in 8-connected steps:
+    /// <see cref="SeaReachCells"/> coarse cells.
+    /// </summary>
+    public int SeaReachBlocks { get; }
+
     /// <summary>How far past a tile its window reaches (see the remarks).</summary>
-    public const int MarginBlocks = HollowExtentBlocks + MouthRadiusBlocks;
+    public int MarginBlocks { get; }
 
     /// <summary>Blocks per chunk edge, the unit Rivers is sampled in.</summary>
     private const int ChunkBlocks = 32;
@@ -99,8 +137,11 @@ public sealed class OpenSea
     /// <summary>Window flag: the column's body has been flooded.</summary>
     private const byte Visited = 4;
 
-    /// <summary>Window flag: the column's body is the open sea.</summary>
-    private const byte Sea = 8;
+    /// <summary>Window flag: the column's body is wider than a hollow (<see cref="HollowExtentBlocks"/>).</summary>
+    private const byte Wide = 8;
+
+    /// <summary>Window flag: the column is the open sea's: wide, and within reach of the coarse sea.</summary>
+    private const byte Sea = 16;
 
     /// <summary>The world's terrain tiles.</summary>
     private readonly TerrainDiffusionProvider _provider;
@@ -137,6 +178,8 @@ public sealed class OpenSea
     public OpenSea(TerrainDiffusionProvider provider)
     {
         _provider = provider;
+        SeaReachBlocks = SeaReachCells * provider.CoarseCellBlocks;
+        MarginBlocks = Math.Max(HollowExtentBlocks, SeaReachBlocks) + MouthRadiusBlocks;
         _allOpen = new ColumnSea[provider.TileSize * provider.TileSize];
         Array.Fill(_allOpen, ColumnSea.Open);
         _classify = Classify;
@@ -210,7 +253,7 @@ public sealed class OpenSea
             for (int cell = 0; cell < window.Cells; cell++)
             {
                 if ((flags[cell] & (Below | Zone | Visited)) == Below) Flood(window, flags, queue, cell);
-                if ((flags[cell] & (Below | Zone | Sea)) == Below) (hollows ??= new bool[window.Cells])[cell] = true;
+                if ((flags[cell] & (Below | Zone | Wide)) == Below) (hollows ??= new bool[window.Cells])[cell] = true;
             }
             return hollows;
         }
@@ -248,47 +291,86 @@ public sealed class OpenSea
 
     /// <summary>
     /// Classifies a tile over its window: reads the window's elevations and river zones, floods the bodies that
-    /// reach within <see cref="MouthRadiusBlocks"/> of the tile, and settles each of the tile's columns.
+    /// reach within <see cref="MouthRadiusBlocks"/> of the tile, finds how far the wide ones lie from the coarse
+    /// sea, and settles each of the tile's columns.
     /// </summary>
     /// <param name="tile">The tile.</param>
     /// <returns>Its classification.</returns>
     private TileSea Classify(TerrainTile tile)
     {
         long start = Stopwatch.GetTimestamp();
-        int size = tile.Size;
-        var window = new Window(tile.BlockX - MarginBlocks, tile.BlockZ - MarginBlocks, size + 2 * MarginBlocks);
+        int size = tile.Size, margin = MarginBlocks;
+        var window = new Window(tile.BlockX - margin, tile.BlockZ - margin, size + 2 * margin);
         byte[] flags = ArrayPool<byte>.Shared.Rent(window.Cells);
         int[] queue = null;
+        CoarseGrid coarse = null;
         try
         {
             Array.Clear(flags, 0, window.Cells);
 
             // The inner square: the tile and the columns its river mouths read. With nothing below 0 m there,
             // no column of the tile can be the sea's or a hollow, and nothing further out matters.
-            int inner0 = MarginBlocks - MouthRadiusBlocks, inner1 = MarginBlocks + size + MouthRadiusBlocks;
+            int inner0 = margin - MouthRadiusBlocks, inner1 = margin + size + MouthRadiusBlocks;
             if (!ReadBelow(window, flags, inner0, inner0, inner1, inner1)) return TileSea.Dry;
             ReadBelow(window, flags, 0, 0, window.Side, window.Side);
             bool zones = ReadZones(window, flags, inner0, inner1);
 
-            if (!zones && AllBelow(window, flags, inner0, inner1)) return new TileSea(_allOpen);
+            // Open water throughout, all of it in the coarse sea: one body wider than any hollow, every column at
+            // the coarse sea itself.
+            if (!zones && AllBelow(window, flags, inner0, inner1))
+            {
+                coarse = ReadCoarse(window);
+                if (coarse.AllSea(window, inner0, inner1)) return new TileSea(_allOpen);
+            }
 
             queue = ArrayPool<int>.Shared.Rent(window.Cells);
+            bool anyWide = false;
             for (int z = inner0; z < inner1; z++)
             for (int x = inner0; x < inner1; x++)
             {
                 int cell = z * window.Side + x;
-                if ((flags[cell] & (Below | Zone | Visited)) == Below) Flood(window, flags, queue, cell);
+                if ((flags[cell] & (Below | Zone | Visited)) == Below) anyWide |= Flood(window, flags, queue, cell);
             }
 
-            return new TileSea(Settle(window, flags, size, inner0, inner1));
+            if (anyWide) ReachFromSea(window, flags, queue, coarse ??= ReadCoarse(window), SeaReachBlocks);
+            return new TileSea(Settle(window, flags, size, margin, inner0, inner1));
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(flags);
             if (queue != null) ArrayPool<int>.Shared.Return(queue);
+            coarse?.Dispose();
             Interlocked.Add(ref _classifyTicks, Stopwatch.GetTimestamp() - start);
             Interlocked.Increment(ref _tilesClassified);
         }
+    }
+
+    /// <summary>The coarse model's elevation at every <see cref="SeedStepBlocks"/> square the window overlaps.</summary>
+    private CoarseGrid ReadCoarse(Window window)
+    {
+        // A side of the window touches at most this many squares, wherever it starts.
+        int firstX = window.BlockX >> SeedShift, firstZ = window.BlockZ >> SeedShift;
+        int count = ((window.Side + SeedStepBlocks - 1) >> SeedShift) + 1;
+        var grid = new CoarseGrid(firstX, firstZ, count);
+
+        // Each coordinate from its square's own centre block, so a square reads the same in every window.
+        double[] rows = ArrayPool<double>.Shared.Rent(count), columns = ArrayPool<double>.Shared.Rent(count);
+        try
+        {
+            const int centre = SeedStepBlocks / 2;
+            for (int k = 0; k < count; k++)
+            {
+                rows[k] = _provider.CoarseRowOf(((firstZ + k) << SeedShift) + centre);
+                columns[k] = _provider.CoarseColumnOf(((firstX + k) << SeedShift) + centre);
+            }
+            _provider.CoarseSea.ElevationRoots(rows.AsSpan(0, count), columns.AsSpan(0, count), grid.Roots);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(rows);
+            ArrayPool<double>.Shared.Return(columns);
+        }
+        return grid;
     }
 
     /// <summary>
@@ -411,8 +493,8 @@ public sealed class OpenSea
     }
 
     /// <summary>
-    /// Whether every cell of the inner square is below 0 m: one body, wider than any hollow, so the open sea.
-    /// Only asked with no river zone in the window.
+    /// Whether every cell of the inner square is below 0 m: one body, wider than any hollow. Only asked with no
+    /// river zone in the window.
     /// </summary>
     private static bool AllBelow(Window window, byte[] flags, int inner0, int inner1)
     {
@@ -429,14 +511,14 @@ public sealed class OpenSea
 
     /// <summary>
     /// Floods the body holding <paramref name="seed"/> over the window, 8-connected through columns below 0 m
-    /// outside river zones, and marks it <see cref="Visited"/>, and <see cref="Sea"/> if it is the open sea:
-    /// as wide as <see cref="HollowExtentBlocks"/>, or reaching the window's edge.
+    /// outside river zones, and marks it <see cref="Visited"/>, and <see cref="Wide"/> if it is wider than a
+    /// hollow: as wide as <see cref="HollowExtentBlocks"/>, or reaching the window's edge. Returns whether it is.
     /// </summary>
     /// <param name="window">The window.</param>
     /// <param name="flags">Its flags.</param>
     /// <param name="queue">Scratch for the body's cells, at least <see cref="Window.Cells"/> long.</param>
     /// <param name="seed">A cell of the body.</param>
-    private static void Flood(Window window, byte[] flags, int[] queue, int seed)
+    private static bool Flood(Window window, byte[] flags, int[] queue, int seed)
     {
         int side = window.Side;
         int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
@@ -471,23 +553,75 @@ public sealed class OpenSea
             }
         }
 
-        bool open = edge || maxX - minX + 1 >= HollowExtentBlocks || maxZ - minZ + 1 >= HollowExtentBlocks;
-        if (!open) return;
-        for (int i = 0; i < tail; i++) flags[queue[i]] |= Sea;
+        bool wide = edge || maxX - minX + 1 >= HollowExtentBlocks || maxZ - minZ + 1 >= HollowExtentBlocks;
+        if (!wide) return false;
+        for (int i = 0; i < tail; i++) flags[queue[i]] |= Wide;
+        return true;
+    }
+
+    /// <summary>
+    /// Marks <see cref="Sea"/> on the wide bodies' columns within <paramref name="reach"/> 8-connected steps of
+    /// the coarse sea through their own water: a breadth-first search, one ring of steps at a time, from every
+    /// wide column the coarse map puts below 0 m.
+    /// </summary>
+    /// <param name="window">The window.</param>
+    /// <param name="flags">Its flags, the wide bodies flooded.</param>
+    /// <param name="queue">Scratch, at least <see cref="Window.Cells"/> long.</param>
+    /// <param name="coarse">The coarse sea over the window.</param>
+    /// <param name="reach">Most steps from the coarse sea.</param>
+    private static void ReachFromSea(Window window, byte[] flags, int[] queue, CoarseGrid coarse, int reach)
+    {
+        int side = window.Side, tail = 0;
+        for (int z = 0; z < side; z++)
+        {
+            int row = z * side;
+            int squareRow = coarse.RowOf(window.BlockZ + z);
+            for (int x = 0; x < side; x++)
+            {
+                int cell = row + x;
+                if ((flags[cell] & Wide) == 0 || !coarse.IsSea(squareRow, window.BlockX + x)) continue;
+                flags[cell] |= Sea;
+                queue[tail++] = cell;
+            }
+        }
+
+        int head = 0;
+        for (int ring = 0; ring < reach && head < tail; ring++)
+        {
+            for (int end = tail; head < end; head++)
+            {
+                int cell = queue[head];
+                int z = cell / side, x = cell - z * side;
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    int nz = z + dz;
+                    if ((uint)nz >= (uint)side) continue;
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int nx = x + dx;
+                        if ((uint)nx >= (uint)side) continue;
+                        int next = nz * side + nx;
+                        if ((flags[next] & (Wide | Sea)) != Wide) continue;
+                        flags[next] |= Sea;
+                        queue[tail++] = next;
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
     /// Each column of the tile: the open sea or a hollow by its body, and a river zone column the sea's where
     /// most columns outside river zones in the square around it are (see the remarks). Null if none is either.
     /// </summary>
-    private static ColumnSea[] Settle(Window window, byte[] flags, int size, int inner0, int inner1)
+    private static ColumnSea[] Settle(Window window, byte[] flags, int size, int margin, int inner0, int inner1)
     {
         int side = window.Side;
         var columns = new ColumnSea[size * size];
         bool any = false, anyZone = false;
         for (int z = 0; z < size; z++)
         {
-            int row = (z + MarginBlocks) * side + MarginBlocks;
+            int row = (z + margin) * side + margin;
             for (int x = 0; x < size; x++)
             {
                 byte flag = flags[row + x];
@@ -502,7 +636,7 @@ public sealed class OpenSea
             }
         }
 
-        if (anyZone) any |= SettleMouths(window, flags, size, inner0, inner1, columns);
+        if (anyZone) any |= SettleMouths(window, flags, size, margin, inner0, inner1, columns);
         return any ? columns : null;
     }
 
@@ -511,7 +645,8 @@ public sealed class OpenSea
     /// square of the open sea's columns and of every column outside river zones. Returns whether any is the
     /// sea's.
     /// </summary>
-    private static bool SettleMouths(Window window, byte[] flags, int size, int inner0, int inner1, ColumnSea[] columns)
+    private static bool SettleMouths(Window window, byte[] flags, int size, int margin, int inner0, int inner1,
+                                     ColumnSea[] columns)
     {
         int side = window.Side, span = inner1 - inner0, stride = span + 1;
         int[] sea = ArrayPool<int>.Shared.Rent(stride * stride);
@@ -539,10 +674,10 @@ public sealed class OpenSea
             }
 
             bool any = false;
-            int offset = MarginBlocks - inner0;   // the tile's first column within the inner square
+            int offset = margin - inner0;   // the tile's first column within the inner square
             for (int z = 0; z < size; z++)
             {
-                int row = (z + MarginBlocks) * side + MarginBlocks;
+                int row = (z + margin) * side + margin;
                 for (int x = 0; x < size; x++)
                 {
                     if ((flags[row + x] & Zone) == 0) continue;
@@ -577,6 +712,64 @@ public sealed class OpenSea
     {
         /// <summary>Its cells, row-major.</summary>
         public int Cells => Side * Side;
+    }
+
+    /// <summary>
+    /// The coarse model's elevation over a window's <see cref="SeedStepBlocks"/> squares, row-major, in pooled
+    /// storage returned on <see cref="Dispose"/>.
+    /// </summary>
+    private sealed class CoarseGrid : IDisposable
+    {
+        /// <summary>The first square's X and Z, in squares, and the squares along each side.</summary>
+        private readonly int _firstX, _firstZ, _count;
+
+        /// <summary>The elevations, signed-square-root metres; pooled, so longer than the grid.</summary>
+        private float[] _roots;
+
+        /// <summary>A grid of <paramref name="count"/> squares a side from square (<paramref name="firstX"/>, <paramref name="firstZ"/>).</summary>
+        public CoarseGrid(int firstX, int firstZ, int count)
+        {
+            _firstX = firstX;
+            _firstZ = firstZ;
+            _count = count;
+            _roots = ArrayPool<float>.Shared.Rent(count * count);
+        }
+
+        /// <summary>Where the elevations are written.</summary>
+        public Span<float> Roots => _roots.AsSpan(0, _count * _count);
+
+        /// <summary>The first value of a block row's squares.</summary>
+        /// <param name="blockZ">The row's Z.</param>
+        public int RowOf(int blockZ) => ((blockZ >> SeedShift) - _firstZ) * _count;
+
+        /// <summary>Whether a column is in the coarse sea.</summary>
+        /// <param name="row">Its row's first value (<see cref="RowOf"/>).</param>
+        /// <param name="blockX">Its X.</param>
+        public bool IsSea(int row, int blockX) => _roots[row + (blockX >> SeedShift) - _firstX] < 0f;
+
+        /// <summary>Whether every column of a square of window cells, maximum exclusive, is in the coarse sea.</summary>
+        public bool AllSea(Window window, int from, int to)
+        {
+            int x0 = (window.BlockX + from) >> SeedShift, x1 = (window.BlockX + to - 1) >> SeedShift;
+            int z0 = (window.BlockZ + from) >> SeedShift, z1 = (window.BlockZ + to - 1) >> SeedShift;
+            for (int z = z0; z <= z1; z++)
+            {
+                int row = (z - _firstZ) * _count - _firstX;
+                for (int x = x0; x <= x1; x++)
+                {
+                    if (!(_roots[row + x] < 0f)) return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Returns the storage.</summary>
+        public void Dispose()
+        {
+            if (_roots == null) return;
+            ArrayPool<float>.Shared.Return(_roots);
+            _roots = null;
+        }
     }
 
     /// <summary>A tile's classification (<see cref="For"/>).</summary>

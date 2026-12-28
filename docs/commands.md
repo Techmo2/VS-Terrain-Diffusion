@@ -27,6 +27,10 @@
 - the latitude band's target temperature and precipitation, and the column's deviation from it.
   Individual columns deviate by several degrees; a consistent offset across many columns indicates a bug.
 
+`here` also names the water the player stands at: the open sea (salt), water below sea level cut off from it
+(fresh), or neither, and whether the coarse model has sea there
+([Salt and fresh water](how-it-works.md#salt-and-fresh-water)).
+
 ## Debug map
 
 Live, read-only web map of the model output. Enabled by `DebugMapPort` in the
