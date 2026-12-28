@@ -77,6 +77,21 @@ only: existing worlds keep their routed streams. See [River inputs](river-inputs
 | Stream decorations by the world's climate | Watersheds chose stream-bed stones and plants, bank vegetation and debris, and bed layer blocks by a region climate map it built from vanilla's climate noise, whatever the world's climate. They read the chunk's own region climate map, which the model fills, as vanilla's decoration passes do. |
 | Lake ice and terrain sampler by the world's climate | Model climate only. Watersheds built its terrain climate from vanilla's climate noise: lake ice, and the climate colour, temperature and rainfall it answers Terrain Sampler with. It reads the world's climate map of the region instead, computed for regions not yet generated, compared with the game's map as chunks generate (a difference is logged once and shown in `/tdiff status`). Lake ice decodes the temperature at the water's height rather than sea level, as this mod's own water does, so high streams freeze by their own climate. Forest and shrub densities were already the model's; their climate input no longer builds a vanilla map. |
 
+## River Atlas
+
+River Atlas reads this mod's terrain itself and lays its rivers after it, in a chunk pass of its own. No
+companion is needed.
+
+- **Lakes.** River Atlas plans its rivers from this mod's ground and does not read its lakes, so a river that
+  reaches a lake above sea level mostly runs a few blocks below the lake's level. Beside the river the lake
+  stands behind its own rim, a ring of ground; where the channel crosses it, the lake is drained. River Atlas
+  lowers a river into water it finds standing when the river is at most a few blocks above it, so where a river
+  comes down to a lake from above, it ends in the lake. Lakes at sea level, the large inland ones below 0 m, are
+  sea to River Atlas, and its rivers end in them. Joining rivers to lakes above sea level needs River Atlas to
+  read the lakes' levels.
+- **Mouths.** River Atlas reads every column below 0 m as sea and salts its channels where they meet it, so a
+  river ending in a fresh inland lake below sea level has a few salt columns at its mouth.
+
 ## Terrain API
 
 Sea, coarse map, routing surface, terrain and climate queries: [Terrain API](terrain-api.md).
