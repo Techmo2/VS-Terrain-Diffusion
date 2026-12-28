@@ -22,7 +22,14 @@ public enum ColumnSea : byte
     /// hollow lies within one of their boxes (<see cref="OpenSea.HollowsWithin"/>), and which stands at sea level
     /// otherwise.
     /// </summary>
-    Hollow
+    Hollow,
+
+    /// <summary>
+    /// A land-locked hollow whose water at sea level would cover fewer than <see cref="WorldWater.MinLakeColumns"/>
+    /// columns: left dry, as the lakes leave their small bodies of water (<see cref="TerrainDiffusion.Water.Valleys.SmallLakes"/>),
+    /// unless a lake large enough stands over it.
+    /// </summary>
+    Puddle
 }
 
 /// <summary>
@@ -40,6 +47,11 @@ public enum ColumnSea : byte
 /// zone column is the sea's only where its river has opened into it: where most of the columns outside river
 /// zones within <see cref="MouthRadiusBlocks"/> (a square) are open sea. So a river turns salt at the
 /// coastline.</para>
+///
+/// <para><b>Puddles.</b> A hollow's water stands at sea level over the columns whose ground lies below the water's
+/// surface block. Where those columns, 8-connected, number fewer than <see cref="WorldWater.MinLakeColumns"/>, they
+/// are a <see cref="ColumnSea.Puddle"/> and stay dry: the same rule the lakes follow, so that the coast is not
+/// strewn with one-block ponds. A hollow is narrower than the window's margin, so each is counted whole.</para>
 ///
 /// <para><b>Why the coarse sea.</b> It is the one sea every river ends at, and the base model's coast follows it
 /// to within about a coarse cell (measured on 2026-12-19: a median 128 blocks apart, 90th percentile 590, at 768
@@ -143,8 +155,22 @@ public sealed class OpenSea
     /// <summary>Window flag: the column is the open sea's: wide, and within reach of the coarse sea.</summary>
     private const byte Sea = 16;
 
+    /// <summary>Window flag: the column's ground lies below the surface block of water at sea level, so would hold
+    /// some.</summary>
+    private const byte Deep = 32;
+
+    /// <summary>Window flag: a hollow's column counted into its body of water (<see cref="MarkPuddles"/>).</summary>
+    private const byte Counted = 64;
+
+    /// <summary>Window flag: the column's body of water is under <see cref="WorldWater.MinLakeColumns"/>.</summary>
+    private const byte Small = 128;
+
     /// <summary>The world's terrain tiles.</summary>
     private readonly TerrainDiffusionProvider _provider;
+
+    /// <summary>The highest ground block that water at sea level covers: the sea's surface block is one below the
+    /// sea level, and water stands above the ground.</summary>
+    private readonly int _highestFloodedGround;
 
     /// <summary>Every tile's classification, for as long as the tile is held.</summary>
     private readonly ConditionalWeakTable<TerrainTile, TileSea> _tiles = new();
@@ -178,6 +204,7 @@ public sealed class OpenSea
     public OpenSea(TerrainDiffusionProvider provider)
     {
         _provider = provider;
+        _highestFloodedGround = provider.Settings.SeaLevel - 2;
         SeaReachBlocks = SeaReachCells * provider.CoarseCellBlocks;
         MarginBlocks = Math.Max(HollowExtentBlocks, SeaReachBlocks) + MouthRadiusBlocks;
         _allOpen = new ColumnSea[provider.TileSize * provider.TileSize];
@@ -221,8 +248,8 @@ public sealed class OpenSea
     /// the same whichever box is solved, without reading terrain past the boxes it reads already.
     /// </summary>
     /// <remarks>
-    /// Every column marked is one <see cref="For"/> calls a <see cref="ColumnSea.Hollow"/>: a body that does not
-    /// reach the square's edge is seen whole. A hollow the edge cuts is left unmarked; it holds fresh water at
+    /// Every column marked is one <see cref="For"/> calls a <see cref="ColumnSea.Hollow"/> or a
+    /// <see cref="ColumnSea.Puddle"/>: a body that does not reach the square's edge is seen whole. A hollow the edge cuts is left unmarked; it holds fresh water at
     /// sea level rather than a lake filled to its spill level.
     /// </remarks>
     /// <param name="blockX0">Block X of the square's first column.</param>
@@ -324,15 +351,19 @@ public sealed class OpenSea
             }
 
             queue = ArrayPool<int>.Shared.Rent(window.Cells);
-            bool anyWide = false;
+            bool anyWide = false, anyHollow = false;
             for (int z = inner0; z < inner1; z++)
             for (int x = inner0; x < inner1; x++)
             {
                 int cell = z * window.Side + x;
-                if ((flags[cell] & (Below | Zone | Visited)) == Below) anyWide |= Flood(window, flags, queue, cell);
+                if ((flags[cell] & (Below | Zone | Visited)) != Below) continue;
+                bool wide = Flood(window, flags, queue, cell);
+                anyWide |= wide;
+                anyHollow |= !wide;
             }
 
             if (anyWide) ReachFromSea(window, flags, queue, coarse ??= ReadCoarse(window), SeaReachBlocks);
+            if (anyHollow) MarkPuddles(window, flags, queue, size, margin);
             return new TileSea(Settle(window, flags, size, margin, inner0, inner1));
         }
         finally
@@ -390,6 +421,7 @@ public sealed class OpenSea
             int x0 = Math.Max(blockX0, part.BlockX), x1 = Math.Min(blockX1, part.BlockX + part.Size);
             int z0 = Math.Max(blockZ0, part.BlockZ), z1 = Math.Min(blockZ1, part.BlockZ + part.Size);
             float[] elevation = part.ElevationMeters;
+            int[] surface = part.SurfaceY;
             for (int z = z0; z < z1; z++)
             {
                 int source = part.Index(x0 - part.BlockX, z - part.BlockZ);
@@ -397,7 +429,7 @@ public sealed class OpenSea
                 for (int x = x0; x < x1; x++, source++, target++)
                 {
                     if (!(elevation[source] < 0f)) continue;
-                    flags[target] |= Below;
+                    flags[target] |= surface[source] <= _highestFloodedGround ? (byte)(Below | Deep) : Below;
                     any = true;
                 }
             }
@@ -611,6 +643,47 @@ public sealed class OpenSea
     }
 
     /// <summary>
+    /// Marks <see cref="Small"/> on the tile's hollow columns whose body of water (the hollow's <see cref="Deep"/>
+    /// columns, 8-connected) has fewer than <see cref="WorldWater.MinLakeColumns"/> columns. A hollow touching the
+    /// tile lies wholly inside the window, so its water is counted whole.
+    /// </summary>
+    /// <param name="window">The window.</param>
+    /// <param name="flags">Its flags, the bodies flooded.</param>
+    /// <param name="queue">Scratch, at least <see cref="Window.Cells"/> long.</param>
+    /// <param name="size">The tile's side, blocks.</param>
+    /// <param name="margin">The window's margin past the tile, blocks.</param>
+    private static void MarkPuddles(Window window, byte[] flags, int[] queue, int size, int margin)
+    {
+        const byte test = Below | Zone | Wide | Deep | Counted, hollowWater = Below | Deep;
+        int side = window.Side;
+        for (int z = margin; z < margin + size; z++)
+        for (int x = margin; x < margin + size; x++)
+        {
+            int seed = z * side + x;
+            if ((flags[seed] & test) != hollowWater) continue;
+
+            int head = 0, tail = 0;
+            queue[tail++] = seed;
+            flags[seed] |= Counted;
+            while (head < tail)
+            {
+                int cell = queue[head++];
+                int cz = cell / side, cx = cell - cz * side;
+                for (int nz = Math.Max(0, cz - 1); nz <= Math.Min(side - 1, cz + 1); nz++)
+                for (int nx = Math.Max(0, cx - 1); nx <= Math.Min(side - 1, cx + 1); nx++)
+                {
+                    int next = nz * side + nx;
+                    if ((flags[next] & test) != hollowWater) continue;
+                    flags[next] |= Counted;
+                    queue[tail++] = next;
+                }
+            }
+            if (tail >= WorldWater.MinLakeColumns) continue;
+            for (int i = 0; i < tail; i++) flags[queue[i]] |= Small;
+        }
+    }
+
+    /// <summary>
     /// Each column of the tile: the open sea or a hollow by its body, and a river zone column the sea's where
     /// most columns outside river zones in the square around it are (see the remarks). Null if none is either.
     /// </summary>
@@ -631,7 +704,9 @@ public sealed class OpenSea
                     continue;
                 }
                 if ((flag & Below) == 0) continue;
-                columns[z * size + x] = (flag & Sea) != 0 ? ColumnSea.Open : ColumnSea.Hollow;
+                columns[z * size + x] = (flag & Sea) != 0 ? ColumnSea.Open
+                    : (flag & Small) != 0 ? ColumnSea.Puddle
+                    : ColumnSea.Hollow;
                 any = true;
             }
         }

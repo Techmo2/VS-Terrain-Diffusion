@@ -208,12 +208,18 @@ lake size.
 - **Rivers.** With sneeze's Rivers, lakes are solved on the ground left by its valleys, with every channel
   treated as sea, so they drain into its rivers and never lie on one. With Algernon's Watersheds, lakes and
   streams are Watersheds'; this mod adds none.
+- **Small lakes.** A body of water (columns holding water, 8-connected) under 100 columns is left dry
+  (`SmallLakes`, water version 9): the ground's small hollows hold puddles by the thousand. Hollows below sea
+  level follow the same rule ([Salt and fresh water](#salt-and-fresh-water)). Each seam fill
+  dries its own small bodies before the box takes it; a body of water in the result is one fill's, whole, so
+  the result is the water less its smaller bodies, the same on both sides of a seam. `tools/LakeSolverCheck`
+  checks this against bodies counted over a whole block of boxes.
 - **Dependencies.** A chunk waits for the terrain of its box and its four neighbours: at 10 m/block, ~45
   terrain tiles of 256 blocks for one-cell boxes, ~180 for two-cell boxes.
 - **Memory.** Solved boxes keep their lake tops (2 bytes per column, none for a box without lakes) for up
-  to 192 one-cell boxes' worth of columns. The solver reuses seven box-sized float arrays and keeps the lake
-  cells of up to 32 seam halves for boxes not yet solved. Evicted boxes are re-solved from the
-  [tile database](servers.md#tile-database).
+  to 192 one-cell boxes' worth of columns. The solver reuses seven box-sized float arrays and a pair-sized flag
+  array, and keeps the lake cells of up to 32 seam halves for boxes not yet solved. Evicted boxes are re-solved
+  from the [tile database](servers.md#tile-database).
 
 ### Salt and fresh water
 
@@ -227,7 +233,8 @@ blocks, which covers the model's wider river valleys) form 8-connected bodies:
   far end of a long inlet. Fresh, at sea level.
 - **Hollow.** A smaller body. Fresh. The lake solver reads it as land just above 0 m, so it fills to its
   spill level, or to sea level when that is lower. A hollow cut by the outer edge of the box, or pair of
-  boxes, it is filled over fills to sea level.
+  boxes, it is filled over fills to sea level. A hollow whose water at sea level would cover under 100
+  columns (8-connected) is left dry, as small lakes are, unless a lake of 100 or more covers it.
 - **River zones.** Fresh, except where most non-zone columns in the 385-block square around a column are
   open sea. Rivers turn salt at the coastline.
 
@@ -252,6 +259,7 @@ Every remaining spring is where vanilla puts it. Chunks generated earlier keep t
 | Created with | Result |
 | ------------ | ------ |
 | Salt for every body 128 blocks across (before 2026-12-28) | Generated chunks keep their salt lakes; new chunks follow the current rule. A lake crossing the edge of old ground can be half salt |
+| Water version 8 or earlier (before 2026-12-28) | Generated chunks keep their small lakes; new chunks have none under 100 columns. A small lake crossing the edge of old ground ends at that edge |
 | Salt below every 0 m column (before 2026-12-22) | Generated chunks keep their salt ponds and rivers; new chunks follow the current rule. A pond crossing the edge of old ground can be half salt |
 | No lakes | Dry |
 | Earlier lake versions | Current lakes |

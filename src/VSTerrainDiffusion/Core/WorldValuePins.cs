@@ -71,8 +71,11 @@ public static class WorldValuePins
     /// lake once the rivers were off.
     /// 8 (2026-12-27): the seam lakes again: each seam's hollows filled over its two boxes joined
     /// (<c>TerrainDiffusion.Water.Valleys.BoxLakes</c>), a lake larger than the two cut short at their outer edge.
+    /// 9 (2026-12-28): bodies of water under <see cref="WorldGen.WorldWater.MinLakeColumns"/> columns are left dry
+    /// (<c>TerrainDiffusion.Water.Valleys.SmallLakes</c>), and so are hollows below sea level whose water would
+    /// cover as few (<see cref="WorldGen.ColumnSea.Puddle"/>).
     /// </remarks>
-    public const int CurrentWaterVersion = 8;
+    public const int CurrentWaterVersion = 9;
 
     /// <summary>
     /// World settings that decide what is built on the tiles, never what a tile holds. The settings of

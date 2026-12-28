@@ -204,7 +204,8 @@ public sealed partial class GenDiffusionTerra
 
                 y = GameMath.Clamp(y, 1, _mapSizeY - 2);
                 surfaceY[index2d] = y;
-                plan.IsSea[index2d] = sea?[tileIndex] == ColumnSea.Open;
+                ColumnSea columnSea = sea?[tileIndex] ?? ColumnSea.None;
+                plan.IsSea[index2d] = columnSea == ColumnSea.Open;
                 plan.Freezes[index2d] = tile.TemperatureC[tileIndex] < WaterFreezingTempOnGen;
 
                 // A column the border taper moved no longer has the height the lake was worked out
@@ -217,7 +218,8 @@ public sealed partial class GenDiffusionTerra
                     isLake[index2d] = false;
                     LakeKeptOffRiver(worldX, worldZ);
                 }
-                waterTop[index2d] = isLake[index2d] ? lake : _seaLevel - 1;
+                // Below the sea everywhere else, but for a hollow too small to hold a lake (OpenSea), left dry
+                waterTop[index2d] = isLake[index2d] ? lake : columnSea == ColumnSea.Puddle ? y : _seaLevel - 1;
                 if (waterTop[index2d] > plan.MaxWaterTop) plan.MaxWaterTop = waterTop[index2d];
 
                 if (y < plan.MinSurface) plan.MinSurface = y;

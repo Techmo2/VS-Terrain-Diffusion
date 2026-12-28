@@ -88,6 +88,7 @@ public sealed class ClimateReadouts
     {
         ColumnSea.Open => "the open sea (salt)",
         ColumnSea.Hollow => "below sea level, cut off from the open sea (fresh)",
+        ColumnSea.Puddle => "below sea level, a hollow too small to hold water of its own (dry unless a lake covers it)",
         _ => "above sea level, or a river short of its mouth"
     };
 

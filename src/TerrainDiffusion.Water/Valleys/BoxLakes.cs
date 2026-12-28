@@ -34,12 +34,17 @@ namespace TerrainDiffusion.Water.Valleys;
 /// <para>A lake larger than two boxes is cut short where it reaches the pair's outer edge: it spills there, at the
 /// height of the ground on that edge, so it is smaller than the whole world's flood would make it but never stands
 /// against lower ground.</para>
+/// <para><b>Small lakes.</b> Given <see cref="SmallLakes"/>, each seam's fill has its bodies of water under the
+/// minimum dried before the box takes it, and before the neighbour's half is kept. A body of water in the result is
+/// a body of one fill, whole, so the result is the water without the minimum less its smaller bodies, the same on
+/// both sides of a seam (<see cref="SmallLakes"/>).</para>
 /// <para><b>Order.</b> A seam's fill depends on its two boxes' heights alone, so every box gets the same lakes
 /// whenever and in whatever order boxes are worked out. Filling a seam also gives the neighbour's half: its lake
 /// cells are kept for the neighbour (<see cref="MaxPendingHalves"/>) so that each seam is usually filled once, a
 /// cache that changes no result.</para>
 /// <para><b>Memory.</b> One box's heights and levels, a neighbour's heights, a pair's heights and levels (seven
-/// box-sized float arrays in all, reused from box to box), and the kept halves' lake cells.</para>
+/// box-sized float arrays in all, reused from box to box), and the kept halves' lake cells; with
+/// <see cref="SmallLakes"/>, its flags and largest body as well.</para>
 /// <para><b>Threads.</b> An instance works out one box at a time.</para>
 /// </remarks>
 public sealed class BoxLakes
@@ -59,6 +64,9 @@ public sealed class BoxLakes
 
     /// <summary>The fill, reused for every rectangle.</summary>
     private readonly LakeFill _fill = new();
+
+    /// <summary>Dries each fill's bodies of water under a minimum of columns; null to keep every one.</summary>
+    private readonly SmallLakes? _smallLakes;
 
     /// <summary>The heights of the box last worked out.</summary>
     private readonly float[] _heights;
@@ -86,14 +94,17 @@ public sealed class BoxLakes
     /// <param name="mayBeSolved">Whether a box may still be worked out: its half of a seam is kept only then.</param>
     /// <param name="maxPendingHalves">Seam halves kept at most; those farthest from the box last worked out are
     /// dropped first.</param>
+    /// <param name="smallLakes">Dries every fill's bodies of water under its minimum of columns before the box takes
+    /// the fill (see the remarks); null to keep every one.</param>
     public BoxLakes(int size, Action<BoxCoord, float[]> readHeights, Func<BoxCoord, bool> mayBeSolved,
-                    int maxPendingHalves = DefaultMaxPendingHalves)
+                    int maxPendingHalves = DefaultMaxPendingHalves, SmallLakes? smallLakes = null)
     {
         if (size < 2) throw new ArgumentOutOfRangeException(nameof(size), "A box has at least two cells a side.");
         _size = size;
         _readHeights = readHeights;
         _mayBeSolved = mayBeSolved;
         MaxPendingHalves = Math.Max(0, maxPendingHalves);
+        _smallLakes = smallLakes;
         int cells = size * size;
         _heights = new float[cells];
         _level = new float[cells];
@@ -165,6 +176,7 @@ public sealed class BoxLakes
         across.Place(_neighbour, _pairHeights);
 
         _fill.Fill(_pairHeights, columns, rows, _pairLevel);
+        _smallLakes?.Dry(_pairHeights, columns, rows, _pairLevel);
 
         home.RaiseOnto(_pairLevel, _level);
         if (MaxPendingHalves > 0 && _mayBeSolved(neighbour))

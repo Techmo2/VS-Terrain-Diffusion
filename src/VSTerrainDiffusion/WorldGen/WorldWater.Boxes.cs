@@ -199,6 +199,10 @@ public sealed partial class WorldWater
         }
     }
 
+    /// <summary>Whether a column under a lake at <paramref name="level"/> holds water (<see cref="LakeColumn"/>), for
+    /// <see cref="SmallLakes"/> (<see cref="LakeWater"/>): a higher level never holds less.</summary>
+    private bool HoldsWater(float level, float height) => LakeColumn(level, _settings.ElevationToBlockY(height)).Lake;
+
     /// <summary>
     /// A column under a filled level: lakes fill to the brim, so the water stands at the block of the level it
     /// spills at, if that is above the ground and no lower than the sea. Returns the water surface block (the

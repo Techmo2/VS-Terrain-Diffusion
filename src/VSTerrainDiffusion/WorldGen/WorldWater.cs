@@ -25,6 +25,10 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <c>tools/LakeSolverCheck</c> showed bit for bit. Water version 8 lays the seam lakes again. This mod's own
 /// rivers (the coarse order, channels, currents, banks) were moved out on 2026-12-19, to become a separate mod one
 /// day (the VSDiffusionRivers project).</para>
+/// <para><b>Small lakes.</b> A body of water over fewer than <see cref="MinLakeColumns"/> columns is not laid
+/// (<see cref="SmallLakes"/>, water version 9): the ground's small hollows would hold puddles by the thousand.
+/// Hollows below sea level, whose water the terrain pass lays at sea level, follow the same rule
+/// (<see cref="ColumnSea.Puddle"/>). Vanilla's ponds are its own and are left alone.</para>
 /// <para><b>Box size.</b> A box's own lakes stay inside it, and a lake on a seam spans the two boxes beside it, so
 /// the box edge bounds a lake's size. Boxes are aligned to the coarse grid: box (row, column) starts at coarse cell
 /// (row·k, column·k) for k cells a side (<see cref="BoxOrigin"/>, <see cref="BoxOfBlock"/>).</para>
@@ -53,6 +57,12 @@ public sealed partial class WorldWater : IDisposable
 
     /// <summary>Solved boxes within this many blocks of a player are never dropped.</summary>
     private const long KeepBoxesNearPlayersBlocks = 4096;
+
+    /// <summary>
+    /// The fewest columns a body of water is laid over (columns holding lake water, 8-connected); smaller ones are
+    /// left dry. Part of water version 9: changing it changes every world's lakes.
+    /// </summary>
+    public const int MinLakeColumns = 100;
 
     /// <summary>The world's terrain.</summary>
     private readonly TerrainDiffusionProvider _provider;
@@ -86,6 +96,10 @@ public sealed partial class WorldWater : IDisposable
 
     /// <summary>Works out each box's lakes and those on its seams. Only touched under <see cref="_solveGate"/>.</summary>
     private readonly BoxLakes _lakes;
+
+    /// <summary>Dries the bodies of water under <see cref="MinLakeColumns"/> in each of <see cref="_lakes"/>' fills.
+    /// Only touched under <see cref="_solveGate"/>.</summary>
+    private readonly SmallLakes _smallLakes;
 
     /// <summary>Serialises solves: guards <see cref="_lakes"/> and <see cref="_readTicks"/>.</summary>
     private readonly object _solveGate = new();
@@ -130,7 +144,9 @@ public sealed partial class WorldWater : IDisposable
         // The cap is set for one-cell boxes and divided by the cells a box holds, so larger boxes keep about as
         // many columns
         _maxSolvedBoxes = Math.Max(16, MaxSolvedBoxes / (_boxCells * _boxCells));
-        _lakes = new BoxLakes(_box, ReadHeights, box => !_boxes.ContainsKey(box));
+        _smallLakes = new SmallLakes(MinLakeColumns, HoldsWater);
+        _lakes = new BoxLakes(_box, ReadHeights, box => !_boxes.ContainsKey(box), BoxLakes.DefaultMaxPendingHalves,
+            _smallLakes);
         _seaLevel = settings.SeaLevel;
         _valleys = UsesRiverValleys ? new RiverValleyGround(provider, settings, logger) : null;
     }
@@ -211,7 +227,9 @@ public sealed partial class WorldWater : IDisposable
         string text =
             $"lakes ({_box}-block boxes): {_boxes.Count} ready, {solved} solved, {_lakes.PendingHalves} seam halves kept " +
             $"({(solved > 0 ? 1000.0 * solveSeconds / solved : 0):0} ms each), {Interlocked.Read(ref _boxesDropped)} dropped; " +
-            $"chunks waited {Interlocked.Read(ref _chunkWaitTicks) / (double)Stopwatch.Frequency:0.#} s in all";
+            $"chunks waited {Interlocked.Read(ref _chunkWaitTicks) / (double)Stopwatch.Frequency:0.#} s in all; " +
+            $"bodies of water under {MinLakeColumns} columns left dry: {_smallLakes.BodiesDried} " +
+            $"({_smallLakes.ColumnsDried} columns, counted in every seam fill)";
         return text;
     }
 
