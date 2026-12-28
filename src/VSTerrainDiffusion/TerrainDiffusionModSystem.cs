@@ -59,6 +59,9 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>Lakes, or null when the world does not fill water or another mod fills the terrain.</summary>
     private WorldWater _water;
 
+    /// <summary>Whether the water's state has been logged at shutdown.</summary>
+    private bool _waterReported;
+
     /// <summary>The surface pass: bare rock on steep ground, permanent ice where it never thaws.</summary>
     private DiffusionSurface _surface;
 
@@ -282,6 +285,7 @@ public class TerrainDiffusionModSystem : ModSystem
         MapRegionTiles.Install(_api, _provider);
 
         _water = CreateWater();
+        _waterReported = false;
         _generator = new GenDiffusionTerra(_api, _provider, _settings, _water);
         _surface = new DiffusionSurface(_api, _provider);
 
@@ -745,7 +749,13 @@ public class TerrainDiffusionModSystem : ModSystem
         StoredTerrainGate.Uninstall();
         ConfigLibCompat.Uninstall();
         _pregeneration?.Stop(forget: false);
-        _water?.StopBackground();
+        if (_water is { } water)
+        {
+            // Shutdown runs twice (the server's shutdown event, then Dispose); the line is wanted once.
+            if (!_waterReported) _api.Logger.Notification("[{0}] Water at shutdown: {1}", DiffusionPaths.ModId, water.Describe());
+            _waterReported = true;
+            water.StopBackground();
+        }
 
         // Let the last column finish at full speed rather than at the /tdiff gpulimit share.
         InferenceThrottle.UtilizationPercent = 100;
