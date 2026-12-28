@@ -98,12 +98,13 @@ public sealed partial class DiffusionWorldSettings
     public bool WaterFill { get; private set; }
 
     /// <summary>
-    /// How many boxes out the water of a box is worked out from (<c>terraindiffusionWaterReach</c>, 1 to 3;
-    /// <see cref="TerrainDiffusion.Water.Valleys.ValleyRiverSettings.Reach"/>). 1 reads the box and its four
-    /// neighbours; 2 also theirs; 3 one ring more. Each step costs more time and terrain per box.
+    /// Coarse cells along each edge of a lake box (<c>terraindiffusionWaterBoxCells</c>, 1 or 2; see
+    /// <c>WorldGen.WorldWater</c>). A box's own lakes stay inside it and a seam lake spans two boxes, so this
+    /// bounds a lake's size: 2 lets lakes grow twice as wide as 1, for four times the terrain read per box.
+    /// Pinned when a world is created: 2 for new worlds, 1 for worlds made before it existed.
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
-    public int WaterReach { get; private set; } = 3;
+    public int WaterBoxCells { get; private set; } = 1;
 
     /// <summary>The water library version this world's water is made with (<c>terraindiffusionWaterVersion</c>).</summary>
     [Newtonsoft.Json.JsonIgnore]
@@ -233,7 +234,8 @@ public sealed partial class DiffusionWorldSettings
             // before lakes reads off, as it was generated.
             WaterFill = ReadWorldConfig(worldConfig, "terraindiffusionWaterFill", "false").ToBool(false),
             // Pinned like WaterFill; the default equals worldconfig.json's.
-            WaterReach = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterReach", "3").ToInt(3), 1, 3),
+            // Pinned like WaterFill: a world from before box sizes had one-cell boxes.
+            WaterBoxCells = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterBoxCells", "1").ToInt(1), 1, 2),
             WaterVersion = ReadWorldConfig(worldConfig, "terraindiffusionWaterVersion", "1").ToInt(1),
             AltitudeCooling = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionAltitudeCooling", "100").ToInt(100) / 100f, 0.1f, 5f),

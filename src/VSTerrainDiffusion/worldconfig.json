@@ -317,11 +317,11 @@
     },
     {
       "category": "terraindiffusion",
-      "code": "terraindiffusionWaterReach",
+      "code": "terraindiffusionWaterBoxCells",
       "dataType": "dropdown",
-      "values": [ "1", "2", "3" ],
-      "names": [ "1", "2", "3" ],
-      "default": "3",
+      "values": [ "1", "2" ],
+      "names": [ "1", "2" ],
+      "default": "2",
       "onlyDuringWorldCreate": true
     },
     {

@@ -9,10 +9,9 @@ namespace VSTerrainDiffusion.WorldGen;
 /// Footprint: the terrain the water reads, so that pregeneration can store it and
 /// <see cref="StoredTerrainGate"/> can tell whether a chunk's water would run the model.
 ///
-/// It reaches much further than the chunk's own footprint (<see cref="TerrainFootprint"/>). A chunk's
-/// water is taken from the boxes it lies in, and solving one box reads the fine terrain of every box
-/// within the water reach of it (<see cref="ValleyRivers.Reads"/>): with 512-block boxes and reach
-/// 3, about 1,800 blocks out.
+/// It reaches further than the chunk's own footprint (<see cref="TerrainFootprint"/>): a chunk's water is taken
+/// from the boxes it lies in, and solving a box reads the fine terrain of that box and its four neighbours
+/// (<see cref="BoxLakes.Reads"/>), for the lakes on its seams.
 /// </summary>
 public sealed partial class WorldWater
 {
@@ -37,25 +36,23 @@ public sealed partial class WorldWater
     /// belongs to the area; given the box's block rectangle.</param>
     public List<BlockRect> TerrainReadForArea(BlockRect bounds, Func<BlockRect, bool> solvedHere)
     {
-        (int i0, int j0) = _provider.CoarseCellOfBlock(bounds.MinX, bounds.MinZ);
-        (int i1, int j1) = _provider.CoarseCellOfBlock(bounds.MaxX - 1, bounds.MaxZ - 1);
+        BoxCoord first = BoxOfBlock(bounds.MinX, bounds.MinZ), last = BoxOfBlock(bounds.MaxX - 1, bounds.MaxZ - 1);
 
         var solved = new HashSet<BoxCoord>();
-        for (int i = i0; i <= i1; i++)
-        for (int j = j0; j <= j1; j++)
+        for (int row = first.Row; row <= last.Row; row++)
+        for (int column = first.Column; column <= last.Column; column++)
         {
-            if (solvedHere(BoxRectangle(new BoxCoord(i, j)))) solved.Add(new BoxCoord(i, j));
+            var box = new BoxCoord(row, column);
+            if (solvedHere(BoxRectangle(box))) solved.Add(box);
         }
         return ReadRectangles(solved);
     }
 
-    /// <summary>The rectangles <see cref="ReadInput"/> reads to solve each of <paramref name="solved"/>.</summary>
+    /// <summary>The rectangles <see cref="ReadHeights"/> reads to solve each of <paramref name="solved"/>.</summary>
     private List<BlockRect> ReadRectangles(HashSet<BoxCoord> solved)
     {
         var read = new HashSet<BoxCoord>();
-        foreach (BoxCoord box in solved)
-        foreach (BoxCoord neighbour in _solver.Reads(box))
-            read.Add(neighbour);
+        foreach (BoxCoord box in solved) read.UnionWith(BoxLakes.Reads(box));
 
         var rectangles = new List<BlockRect>(read.Count);
         foreach (BoxCoord box in read) rectangles.Add(ReadRectangle(box));
@@ -65,12 +62,12 @@ public sealed partial class WorldWater
     /// <summary>A box's blocks, maximum exclusive.</summary>
     private BlockRect BoxRectangle(BoxCoord box)
     {
-        (int x0, int z0) = _provider.CoarseCellBox(box.Row, box.Column);
+        (int x0, int z0) = BoxOrigin(box);
         return new BlockRect(x0, z0, x0 + _box, z0 + _box);
     }
 
     /// <summary>
-    /// What <see cref="ReadInput"/> reads of a box: the box, widened to whole chunks when Rivers'
+    /// What <see cref="ReadHeights"/> reads of a box: the box, widened to whole chunks when Rivers'
     /// valleys are lowered into it, since those are sampled chunk by chunk. Its hollows are found within that
     /// square alone (<see cref="OpenSea.HollowsWithin"/>), so they read nothing further.
     /// </summary>

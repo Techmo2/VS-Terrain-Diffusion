@@ -22,26 +22,23 @@ public sealed partial class WorldWater
             boxes.Add(solved);
         }
 
-        // The chunk's columns: lake tops and the ground the solver moved
-        short[] lakeTop = null, shift = null;
+        // The chunk's columns' lake tops
+        short[] lakeTop = null;
         int x0 = chunkX * ChunkBlocks, z0 = chunkZ * ChunkBlocks;
         foreach (BoxWater box in boxes)
         {
-            if (box.LakeTop == null && box.GroundShift == null) continue;
+            if (box.LakeTop == null) continue;
             int fromX = Math.Max(x0, box.BlockX), toX = Math.Min(x0 + ChunkBlocks, box.BlockX + box.Size);
             int fromZ = Math.Max(z0, box.BlockZ), toZ = Math.Min(z0 + ChunkBlocks, box.BlockZ + box.Size);
             for (int z = fromZ; z < toZ; z++)
             for (int x = fromX; x < toX; x++)
             {
                 int cell = (z - box.BlockZ) * box.Size + x - box.BlockX, column = (z - z0) * ChunkBlocks + x - x0;
-                if (box.LakeTop != null && box.LakeTop[cell] != 0)
-                    (lakeTop ??= new short[ChunkBlocks * ChunkBlocks])[column] = box.LakeTop[cell];
-                if (box.GroundShift != null && box.GroundShift[cell] != 0)
-                    (shift ??= new short[ChunkBlocks * ChunkBlocks])[column] = box.GroundShift[cell];
+                if (box.LakeTop[cell] != 0) (lakeTop ??= new short[ChunkBlocks * ChunkBlocks])[column] = box.LakeTop[cell];
             }
         }
 
-        water = lakeTop == null && shift == null ? SettledWater.Dry : new SettledWater(lakeTop, shift);
+        water = lakeTop == null ? SettledWater.Dry : new SettledWater(lakeTop);
         return true;
     }
 }

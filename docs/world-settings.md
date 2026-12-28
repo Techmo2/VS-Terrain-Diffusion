@@ -36,12 +36,13 @@ Codes below omit the `terraindiffusion` prefix.
 | Code         | Default | Effect |
 | ------------ | ------- | ------ |
 | `WaterFill`  | on      | Lakes ([Lakes](how-it-works.md#lakes)). |
-| `WaterReach` | 3       | Neighbouring boxes a box's lakes read: 1 (5 boxes), 2 (13), 3 (25). A lake spanning box edges is complete only within this reach. Higher is slower. |
+| `WaterBoxCells` | 2    | Coarse cells along each edge of a lake box: 1 (768 blocks at 10 m/block) or 2 (1,536). A lake stays within its box, or two boxes across a seam. A chunk's first lakes wait for the terrain of its box and the four beside it, four times as much at 2. Worlds made before this setting keep 1. |
 
 Rivers come from other mods ([Other mods](other-mods.md)). Worlds created while this mod generated its
 own rivers keep their river settings (`RiverMode`, `RiverWidth`, `BasinLakeDepth`, `BasinCanyonDepth`,
 `RiverTrim`, `RiverHorizon`, `RiverReach`, `RiverTributaries`, `Meander…`, `WaterThreads`); nothing reads
-them.
+them. `WaterReach` (boxes read around a lake box) is kept in worlds made before 2026-12-27 and unread: seam
+lakes need only the four neighbours.
 
 Loading a world created with a different water version logs a warning: new chunks no longer match
 existing water, leaving a seam at the explored edge.

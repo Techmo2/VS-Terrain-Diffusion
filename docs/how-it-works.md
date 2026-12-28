@@ -191,23 +191,28 @@ Kirkby and Statham (1975), fall sorting and exponential runout.
 
 ## Lakes
 
-`TerrainDiffusion.Water` solves lakes from the model heights per **box**: one coarse cell's square of
-blocks (768 at 10 m/block). A box's lakes depend only on its own terrain, the boxes within `WaterReach`
-and the settings, so chunks generated in any order join without seams and no chunk waits for a whole
-watershed.
+`TerrainDiffusion.Water` fills lakes into the model heights per **box** (`BoxLakes`): a square of
+`WaterBoxCells` coarse cells a side (2 for new worlds: 1,536 blocks at 10 m/block). A box's lakes depend only
+on its own terrain and its four neighbours', so chunks generated in any order join without seams and no chunk
+waits for a whole watershed. A lake stays inside its box, or two boxes across a seam, so the box edge bounds
+lake size.
 
-- **Hollows.** Each box is flooded with open sides. Hollows fill to their spill level, if that is above
-  the ground and not below the sea.
-- **Seams.** A hollow straddling a box edge is invisible to either box alone. It is filled over both
-  boxes until it spills to the sea, another seam, or a draining lake. Hollows on one seam that spill into
-  each other fill as one lake. A lake larger than two boxes is cut at their outer edge.
+- **Hollows.** Priority flood (`LakeFill`) from the outer ring and every sea cell. Hollows fill to their spill
+  level, if that is above the ground and not below the sea.
+- **Seams.** Each seam is filled over its two boxes joined, with the pair's outer ring as outlets; a box takes
+  the highest of its four seam fills. A cell is raised above its box's own fill by at most one seam, and cells
+  along a seam only by that seam, so a lake crossing it has one level on both sides. A lake larger than two
+  boxes spills at the pair's outer edge. Filling a seam also gives the neighbour's half, kept for it as lake
+  cells. `tools/LakeSolverCheck` checks that next to a lake nothing stands lower, across seams too, and that
+  solve order changes nothing.
 - **Rivers.** With sneeze's Rivers, lakes are solved on the ground left by its valleys, with every channel
   treated as sea, so they drain into its rivers and never lie on one. With Algernon's Watersheds, lakes and
   streams are Watersheds'; this mod adds none.
-- **Dependencies.** A chunk waits for the terrain of its box and the boxes within `WaterReach`: ~45
-  terrain tiles of 256 blocks at reach 1 and 10 m/block, ~225 at reach 3.
-- **Memory.** Up to 192 solved boxes are cached (~0.5 MB each with lakes); the solver holds the floods of
-  up to 48 boxes (~4.5 MB each). Evicted boxes are re-solved from the
+- **Dependencies.** A chunk waits for the terrain of its box and its four neighbours: at 10 m/block, ~45
+  terrain tiles of 256 blocks for one-cell boxes, ~180 for two-cell boxes.
+- **Memory.** Solved boxes keep their lake tops (2 bytes per column, none for a box without lakes) for up
+  to 192 one-cell boxes' worth of columns. The solver reuses seven box-sized float arrays and keeps the lake
+  cells of up to 32 seam halves for boxes not yet solved. Evicted boxes are re-solved from the
   [tile database](servers.md#tile-database).
 
 ### Salt and fresh water
@@ -217,7 +222,8 @@ blocks, which covers the model's wider river valleys) form 8-connected bodies:
 
 - **Open sea.** A body at least 128 blocks across on either axis. Salt.
 - **Hollow.** A smaller body. Fresh. The lake solver reads it as land just above 0 m, so it fills to its
-  spill level, or to sea level when that is lower. A hollow cut by a box edge fills to sea level.
+  spill level, or to sea level when that is lower. A hollow cut by the outer edge of the box, or pair of
+  boxes, it is filled over fills to sea level.
 - **River zones.** Fresh, except where most non-zone columns in the 385-block square around a column are
   open sea. Rivers turn salt at the coastline.
 
@@ -243,3 +249,4 @@ Every remaining spring is where vanilla puts it. Chunks generated earlier keep t
 | Earlier lake versions | Current lakes |
 | This mod's own rivers (before 2026-12-16) | Current lakes. Built rivers remain; new chunks get none. `vsterraindiffusion:riverwater-*` blocks show as unknown |
 | Another water version | Current water; new chunks meet old ones with a seam (logged on load) |
+| Water version 7 (before 2026-12-27) | Hollows on box edges were dry; new chunks get seam lakes |

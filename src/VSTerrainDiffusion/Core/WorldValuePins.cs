@@ -45,6 +45,12 @@ public static class WorldValuePins
     /// <summary>Whether the world has lakes.</summary>
     public const string WaterFillCode = "terraindiffusionWaterFill";
 
+    /// <summary>Coarse cells along each edge of a lake box (<see cref="DiffusionWorldSettings.WaterBoxCells"/>).</summary>
+    public const string WaterBoxCellsCode = "terraindiffusionWaterBoxCells";
+
+    /// <summary>The box edge new worlds get, in coarse cells: lakes up to two coarse cells wide inside a box.</summary>
+    public const int NewWorldWaterBoxCells = 2;
+
     /// <summary>The water library version the world's water was made with.</summary>
     public const string WaterVersionCode = "terraindiffusionWaterVersion";
 
@@ -58,24 +64,21 @@ public static class WorldValuePins
     /// square of blocks: lakes fill each box's own hollows and those on the seam between two boxes, and with
     /// Rivers they are worked out on the ground its valleys leave (<see cref="WorldGen.RiverValleyGround"/>).
     /// Version 7 also drew this mod's own rivers (valley streams, trunk rivers, moving water, banks) until they
-    /// were switched off (2026-12-16) and moved out (2026-12-19); its lakes are unchanged.
+    /// were switched off (2026-12-16) and moved out (2026-12-19). With them off, its solver laid no seam lake
+    /// (they were laid by its streams), so from then on its lakes were each box's own hollows alone. Boxes of more
+    /// than one coarse cell (<see cref="WaterBoxCellsCode"/>, 2026-12-27) are a setting of their own, not a
+    /// version. The water reach (<c>terraindiffusionWaterReach</c>) was dropped the same day: it never changed a
+    /// lake once the rivers were off.
+    /// 8 (2026-12-27): the seam lakes again: each seam's hollows filled over its two boxes joined
+    /// (<c>TerrainDiffusion.Water.Valleys.BoxLakes</c>), a lake larger than the two cut short at their outer edge.
     /// </remarks>
-    public const int CurrentWaterVersion = 7;
-
-    /// <summary>
-    /// Water settings with their defaults (the same as worldconfig.json's), pinned so that a later
-    /// default never changes the water of a world's ungenerated chunks.
-    /// </summary>
-    private static readonly (string Code, string Default)[] PinnedWaterDefaults =
-    {
-        ("terraindiffusionWaterReach", "3")
-    };
+    public const int CurrentWaterVersion = 8;
 
     /// <summary>
     /// World settings that decide what is built on the tiles, never what a tile holds. The settings of
-    /// earlier water (the lakes' region size, the wetland depth, and every setting of this mod's own rivers:
-    /// mode, trim, width, horizon, reach, tributaries, meanders, basins, threads) stay listed: worlds made with
-    /// them still carry them, and must hash their tiles as before.
+    /// earlier water (the lakes' region size, the wetland depth, the water reach, and every setting of this mod's
+    /// own rivers: mode, trim, width, horizon, reach, tributaries, meanders, basins, threads) stay listed: worlds
+    /// made with them still carry them, and must hash their tiles as before.
     /// </summary>
     public static readonly IReadOnlyList<string> TileNeutralCodes = new[]
     {
@@ -84,7 +87,7 @@ public static class WorldValuePins
         "terraindiffusionWaterThreads", "terraindiffusionRiverWidth", "terraindiffusionMeanderSinuosity",
         "terraindiffusionMeanderWavelength", "terraindiffusionMeanderSlope", "terraindiffusionMeanderRelief",
         "terraindiffusionMeanderConfinement", "terraindiffusionMeanderFreeRelief", "terraindiffusionRiverHorizon",
-        "terraindiffusionRiverReach", "terraindiffusionRiverTributaries", "terraindiffusionWaterReach",
+        "terraindiffusionRiverReach", "terraindiffusionRiverTributaries", "terraindiffusionWaterReach", WaterBoxCellsCode,
         "terraindiffusionBasinLakeDepth", "terraindiffusionBasinCanyonDepth"
     };
 
@@ -200,7 +203,9 @@ public static class WorldValuePins
     {
         PinIfMissing(world, WaterFillCode, save.IsNew ? "true" : "false");
 
-        foreach ((string code, string value) in PinnedWaterDefaults) PinIfMissing(world, code, value);
+        // A world from before box sizes solved its lakes in one-cell boxes; explored ground keeps meeting new ground.
+        PinIfMissing(world, WaterBoxCellsCode,
+            (save.IsNew ? NewWorldWaterBoxCells : 1).ToString(CultureInfo.InvariantCulture));
 
         // A world without a water version predates it: its water was made as version 1 makes it.
         PinIfMissing(world, WaterVersionCode, (save.IsNew ? CurrentWaterVersion : 1).ToString(CultureInfo.InvariantCulture));

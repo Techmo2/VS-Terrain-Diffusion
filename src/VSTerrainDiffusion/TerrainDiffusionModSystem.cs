@@ -5,7 +5,6 @@ using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
-using TerrainDiffusion.Water.Valleys;
 using VSTerrainDiffusion.Commands;
 using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Debug;
@@ -649,7 +648,7 @@ public class TerrainDiffusionModSystem : ModSystem
         }
 
         // Nobody online means nobody needs anything kept.
-        var water = new WorldWater(_provider, _settings, (uint)_api.WorldManager.Seed,
+        var water = new WorldWater(_provider, _settings,
             (x, z) => PlayerProximity.NearestPlayerDistance(_api?.World, x, z), _api.Logger);
         LogWater(water);
         return water;
@@ -658,11 +657,10 @@ public class TerrainDiffusionModSystem : ModSystem
     /// <summary>Logs the water settings this world runs with.</summary>
     private void LogWater(WorldWater water)
     {
-        ValleyRiverSettings solver = water.Solver;
         _api.Logger.Notification(
-            "[{0}] Lakes: worked out box by box ({1} blocks a side, reading {2} box(es) out); " +
-            "{3} m per cell, water version {4}.",
-            DiffusionPaths.ModId, solver.Size, solver.Reach, _settings.MetersPerBlock, _settings.WaterVersion);
+            "[{0}] Lakes: worked out box by box ({1} blocks a side, with the lakes on their seams); " +
+            "{2} m per cell, water version {3}.",
+            DiffusionPaths.ModId, water.BoxBlocks, _settings.MetersPerBlock, _settings.WaterVersion);
     }
 
     /// <summary>

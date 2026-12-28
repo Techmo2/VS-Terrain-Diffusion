@@ -76,7 +76,7 @@ public sealed partial class GenDiffusionTerra
         // to happen for every chunk, not only the ones a river runs through.
         Array riverSamples = RiversCompat.SamplesForChunk(chunkX, chunkZ, chunks);
 
-        ColumnPlan plan = PlanColumns(chunkX, chunkZ, taperMap, water?.LakeTop, water?.GroundShift, riverSamples);
+        ColumnPlan plan = PlanColumns(chunkX, chunkZ, taperMap, water?.LakeTop, riverSamples);
         PlaceBlocks(chunks, plan);
 
         ushort[] rainHeightMap = mapChunk.RainHeightMap;
@@ -129,19 +129,17 @@ public sealed partial class GenDiffusionTerra
     }
 
     /// <summary>
-    /// Every column's ground and lake water, from the model's tile, the ground the water solver moved, the border
-    /// taper and Rivers' valleys.
+    /// Every column's ground and lake water, from the model's tile, the lakes, the border taper and Rivers'
+    /// valleys.
     /// </summary>
     /// <param name="chunkX">The chunk column's X, in chunks.</param>
     /// <param name="chunkZ">The chunk column's Z, in chunks.</param>
     /// <param name="taperMap">Blend targets towards neighbours' committed heights, or null.</param>
     /// <param name="lakeTop">Each column's lake surface, or null without lakes.</param>
-    /// <param name="groundShift">Blocks each column's ground is moved by where the water solver reshaped it
-    /// (<see cref="SettledWater.GroundShift"/>), or null.</param>
     /// <param name="riverSamples">Rivers' samples for the chunk, or null when Rivers is not shaping it.</param>
     /// <returns>The plan.</returns>
     private ColumnPlan PlanColumns(int chunkX, int chunkZ, WeightedTaper[] taperMap, short[] lakeTop,
-                                   short[] groundShift, Array riverSamples)
+                                   Array riverSamples)
     {
         var plan = new ColumnPlan { MaxWaterTop = _seaLevel - 1 };
         int[] surfaceY = plan.SurfaceY;
@@ -172,11 +170,11 @@ public sealed partial class GenDiffusionTerra
                 }
                 int tileIndex = tile.Index(worldX - tile.BlockX, worldZ - tile.BlockZ);
 
-                // The model's ground, as the water solver left it. Kept before it is cut to a whole block
-                // until the taper and Rivers' valley have reshaped it, then cut once: reshaping whole blocks
-                // and rounding again lays a lattice of one-block zigzags over gentle ground
-                // (see RiversCompat.ValleyHeight). Its floor is the tile's surface block plus the shift.
-                double ground = _provider.ModelSurfaceY(tile, tileIndex) + (groundShift?[index2d] ?? 0);
+                // The model's ground. Kept before it is cut to a whole block until the taper and Rivers'
+                // valley have reshaped it, then cut once: reshaping whole blocks and rounding again lays a
+                // lattice of one-block zigzags over gentle ground (see RiversCompat.ValleyHeight). Its floor
+                // is the tile's surface block.
+                double ground = _provider.ModelSurfaceY(tile, tileIndex);
                 if (taperMap != null)
                 {
                     WeightedTaper taper = taperMap[index2d];

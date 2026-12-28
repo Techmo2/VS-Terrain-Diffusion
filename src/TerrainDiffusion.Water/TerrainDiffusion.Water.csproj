@@ -1,11 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Lakes for an unbounded world generated box by box (Valleys/ValleyRivers: each coarse cell's square of
-    blocks, its hollows and the seams between boxes filled to where they spill). Plain managed code with no
+    Lakes for an unbounded world generated box by box (Valleys/BoxLakes: each box's hollows and those on its
+    seams, each seam filled over its two boxes joined, by Valleys/LakeFill). Plain managed code with no
     dependencies and no unsafe blocks, so the mod can reference it directly.
 
-    The solver can also draw valley streams and trunk rivers; the mod asks it for none. This mod's own
+    The full valley solver (Valleys/ValleyRivers) also draws valley streams and trunk rivers, and lays seam
+    lakes only along its streams; the mod used it, streams off, until 2026-12-27, and uses BoxLakes since. This mod's own
     rivers, and the rest of this library (the river graph, tile flow, channels, meanders), were moved out on
     2026-12-19 to ~/Projects/VSDiffusionRivers, to become a separate mod one day. The conditioning lab keeps
     its own copy of the library in terrain-diffusion/csharp, with the Native wrapper for Python.
