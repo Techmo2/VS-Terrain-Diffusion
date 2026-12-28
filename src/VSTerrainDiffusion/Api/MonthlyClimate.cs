@@ -45,8 +45,26 @@ public readonly struct MonthlyClimate
     /// <param name="annualMm">Annual precipitation, mm.</param>
     /// <param name="cycle">The six cycle channels: t2c, t2s, p1c, p1s, p2c, p2s.</param>
     /// <returns>The months, from month 0: the first month after midsummer.</returns>
-    public static MonthlyClimate Reconstruct(double meanC, double seasonality, double annualMm, ReadOnlySpan<double> cycle)
+    public static MonthlyClimate Reconstruct(double meanC, double seasonality, double annualMm, ReadOnlySpan<double> cycle) =>
+        ReconstructInto(meanC, seasonality, annualMm, cycle, new double[12], new double[12]);
+
+    /// <summary>
+    /// <see cref="Reconstruct"/> into arrays the caller owns, for code that rebuilds many places' months and
+    /// would rather reuse its buffers than allocate two arrays each time. The result wraps the arrays, so they
+    /// must not change while it is in use.
+    /// </summary>
+    /// <param name="meanC">Annual mean temperature, °C.</param>
+    /// <param name="seasonality">Temperature seasonality as the model gives it: SD of monthly means times 100 (BIO4).</param>
+    /// <param name="annualMm">Annual precipitation, mm.</param>
+    /// <param name="cycle">The six cycle channels: t2c, t2s, p1c, p1s, p2c, p2s.</param>
+    /// <param name="temperatureC">Receives the twelve monthly mean temperatures, °C.</param>
+    /// <param name="precipitationMm">Receives the twelve monthly precipitations, mm.</param>
+    /// <returns>The months, wrapping <paramref name="temperatureC"/> and <paramref name="precipitationMm"/>.</returns>
+    /// <exception cref="ArgumentException">An array does not hold exactly twelve values.</exception>
+    public static MonthlyClimate ReconstructInto(double meanC, double seasonality, double annualMm, ReadOnlySpan<double> cycle,
+                                                 double[] temperatureC, double[] precipitationMm)
     {
+        CheckMonths(temperatureC, precipitationMm);
         double sd = Math.Max(seasonality, 0.0) / 100.0;
         double annual = Math.Max(annualMm, 0.0);
         double t2c = cycle[0], t2s = cycle[1], p1c = cycle[2], p1s = cycle[3], p2c = cycle[4], p2s = cycle[5];
@@ -55,8 +73,7 @@ public readonly struct MonthlyClimate
         double a1 = Math.Sqrt(Math.Max(0.0, 2.0 * sd * sd - t2c * t2c - t2s * t2s));
         double monthlyMean = annual / 12.0;
 
-        var t = new double[12];
-        var p = new double[12];
+        double[] t = temperatureC, p = precipitationMm;
         double sum = 0.0;
         for (int m = 0; m < 12; m++)
         {
@@ -71,5 +88,29 @@ public readonly struct MonthlyClimate
         double rescale = annual / Math.Max(sum, 1e-9);
         for (int m = 0; m < 12; m++) p[m] *= rescale;
         return new MonthlyClimate(t, p);
+    }
+
+    /// <summary>
+    /// Wraps twelve months the caller already has, without copying them: for a climate changed after it was
+    /// reconstructed, such as a slope's microclimate, to be classified with <see cref="Koppen"/>. The months
+    /// are numbered as <see cref="Reconstruct"/> numbers them, from the first month after midsummer, and the
+    /// arrays must not change while the result is in use.
+    /// </summary>
+    /// <param name="temperatureC">Twelve monthly mean temperatures, °C.</param>
+    /// <param name="precipitationMm">Twelve monthly precipitations, mm.</param>
+    /// <exception cref="ArgumentException">An array does not hold exactly twelve values.</exception>
+    public static MonthlyClimate FromMonths(double[] temperatureC, double[] precipitationMm)
+    {
+        CheckMonths(temperatureC, precipitationMm);
+        return new MonthlyClimate(temperatureC, precipitationMm);
+    }
+
+    /// <summary>Throws unless both arrays hold twelve months.</summary>
+    private static void CheckMonths(double[] temperatureC, double[] precipitationMm)
+    {
+        ArgumentNullException.ThrowIfNull(temperatureC);
+        ArgumentNullException.ThrowIfNull(precipitationMm);
+        if (temperatureC.Length != 12 || precipitationMm.Length != 12)
+            throw new ArgumentException("a monthly climate has twelve months of temperature and of precipitation");
     }
 }

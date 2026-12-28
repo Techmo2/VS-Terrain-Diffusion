@@ -44,6 +44,7 @@ internal static class TerrainDiffusionHook
 | `Routing.RainfallAt` | Rainfall (0–1) to route rivers by, from the coarse map alone | Coarse map | Allowed | Allowed |
 | `Terrain.Column`, `Terrain.Read` | Elevation and surface Y per column | Terrain tiles | Throws | Throws |
 | `Terrain.ReadAsync`, `Terrain.Request` | Same, without blocking | Terrain tiles | Throws | Waits for `Ready` |
+| `Terrain.ReadSurfaceYs` | Surface Y per column into a caller-owned span; allocates nothing | Terrain tiles | Throws | Throws |
 | `Terrain.EstimateSurfaceY` | Surface Y from the coarse map; never generates | Coarse map | Throws | Throws |
 | `Draft.ElevationAt` | The model's draft (first latent step, no rivers), metres, latent resolution | Draft blocks | Allowed | Allowed |
 | `Draft.BlockYAt`, `Draft.ExactBlockYAt` | Same, as a block height | Draft blocks | Allowed | Throws |

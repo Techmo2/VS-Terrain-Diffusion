@@ -135,7 +135,7 @@ public static class Koppen
 
             // "Summer" is the six warmest months, so s and w need no hemisphere. A stable sort, as
             // numpy's, so ties keep month order.
-            var order = new int[12];
+            Span<int> order = stackalloc int[12];
             for (int m = 0; m < 12; m++) order[m] = m;
             for (int a = 1; a < 12; a++)
             {

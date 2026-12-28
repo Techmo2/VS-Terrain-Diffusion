@@ -1,4 +1,5 @@
 using System;
+using VSTerrainDiffusion.Core;
 using VSTerrainDiffusion.Pipeline;
 using VSTerrainDiffusion.WorldGen;
 using static VSTerrainDiffusion.Core.IntMath;
@@ -120,6 +121,51 @@ public sealed class TerrainClimate
         record = new ClimateRecord(tile.TemperatureC[index], tile.TemperatureSeasonality[index], precipitationMm,
             precipitationCv, tile.ElevationMeters[index], HasSeasonalCycle, cycle, diurnalRange);
         return true;
+    }
+
+    /// <summary>
+    /// Where the middle of month <paramref name="month"/> of <see cref="ClimateRecord.Months"/> falls in the game's
+    /// calendar year, as <c>Calendar.YearRel</c> counts it (0 at the start of the year): the model's year begins
+    /// at midsummer, which the world's seasons put half a year apart in the two hemispheres (or not, when the
+    /// world's seasons ignore them). For mods that pair the months with the sun's path, such as a slope's
+    /// radiation. A calendar season override is not followed.
+    /// </summary>
+    /// <param name="month">The month, 0 to 11.</param>
+    /// <param name="latitude">The column's latitude as <c>Calendar.OnGetLatitude</c> gives it, -1 to 1.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The month is not 0 to 11.</exception>
+    public double MonthMidpointYearRel(int month, double latitude)
+    {
+        if ((uint)month >= 12) throw new ArgumentOutOfRangeException(nameof(month), "months are 0 to 11");
+        bool southern = DiffusionConfig.Instance.WorldGen.SeasonHemispheres && !(latitude > 0.0);
+        return (DiffusionSeasons.MidsummerMonth(southern) + month + 0.5) / 12.0 % 1.0;
+    }
+
+    /// <summary>
+    /// The forest and shrub cover a climate supports, by the same curves the world's forest and shrub maps
+    /// are drawn with, but without their noise: neither the local variation nor the clearings taken from
+    /// vanilla's maps, nor the bare-slope rule. For mods that place vegetation column by column from a
+    /// climate of their own, such as a slope's microclimate.
+    /// </summary>
+    /// <param name="record">The column's climate (<see cref="TryGetClimate"/>); under the sea, no cover.</param>
+    /// <param name="evaporativeDemandFactor">
+    /// Multiplies the potential evapotranspiration the cover's moisture is judged by: 1 for open level ground,
+    /// above 1 where the sun heats the ground harder (a slope facing the equator), below where it heats it
+    /// less. Must be positive.
+    /// </param>
+    /// <param name="temperatureShiftC">Added to the annual mean temperature, °C: a warmer or cooler microclimate.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The factor is not positive and finite.</exception>
+    public VegetationCover Cover(in ClimateRecord record, float evaporativeDemandFactor = 1f, float temperatureShiftC = 0f)
+    {
+        if (!(evaporativeDemandFactor > 0f) || float.IsInfinity(evaporativeDemandFactor))
+            throw new ArgumentOutOfRangeException(nameof(evaporativeDemandFactor), "must be positive and finite");
+        if (record.IsWater) return default;
+
+        var climate = new Bioclim(record.TemperatureC + temperatureShiftC, record.TemperatureSeasonality,
+            record.PrecipitationMm, record.PrecipitationCv, evaporativeDemandFactor);
+        DiffusionWorldSettings settings = _provider.Settings;
+        return new VegetationCover(
+            Math.Clamp(climate.ForestDensity * settings.ForestDensity, 0f, 1f),
+            Math.Clamp(climate.ShrubDensity * settings.ShrubDensity * DiffusionForestMapLayer.ShrubMapGain, 0f, 1f));
     }
 
     /// <summary>

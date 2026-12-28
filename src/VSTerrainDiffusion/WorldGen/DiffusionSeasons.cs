@@ -276,7 +276,13 @@ public class DiffusionSeasons : ModSystem
     /// lands where the game's calendar puts summer.
     /// </summary>
     private static double SeasonTheta(double month, bool southern) =>
-        2.0 * Math.PI * (month - (southern ? 0.5 : 6.5)) / 12.0;
+        2.0 * Math.PI * (month - MidsummerMonth(southern)) / 12.0;
+
+    /// <summary>
+    /// The calendar month, counted from 0 at the start of the year and fractional, at which the seasonal
+    /// model's year begins: midsummer, mid-July in the north and mid-January in the south.
+    /// </summary>
+    internal static double MidsummerMonth(bool southern) => southern ? 0.5 : 6.5;
 
     /// <summary>
     /// How far into summer the year is, 0 at midwinter and 1 at midsummer, on the same smootherstep

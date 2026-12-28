@@ -99,6 +99,10 @@ generating. Call from world generation or a background thread once the world is 
 | `ClimateRecord.KoppenClass` | Köppen–Geiger class: index into `Koppen.Classes`, or `Koppen.Water` at sea. |
 | `ClimateRecord.KoppenMemberships(softness)` | Class weights summing to 1, blended across boundaries. |
 | `TryGetCoarseChannels(x, z, span)` | Raw coarse model output (`TerrainClimate.ChannelNames`). |
+| `Cover(record, evaporativeDemandFactor, temperatureShiftC)` | Forest and shrub cover (0–1, map scale) from the forest and shrub map curves, without their noise, clearings or bare-slope rule. The factor scales potential evapotranspiration (1 = open level ground). |
+| `MonthMidpointYearRel(month, latitude)` | Calendar `YearRel` of a month's midpoint, following the world's hemisphere setting. |
+| `MonthlyClimate.ReconstructInto(…, t, p)` | `Reconstruct` into caller-owned arrays of 12. |
+| `MonthlyClimate.FromMonths(t, p)` | Wraps adjusted months (e.g. a slope microclimate) for `Koppen.Classify` and `Koppen.Memberships`. Arrays are not copied. |
 
 On `annual` worlds `HasSeasonalCycle` is false, the cycle is approximated and the diurnal range is NaN.
 `/tdiff climate [x z]` prints the API output.

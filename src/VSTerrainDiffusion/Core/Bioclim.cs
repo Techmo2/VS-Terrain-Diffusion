@@ -80,7 +80,12 @@ public readonly struct Bioclim
     /// <param name="temperatureSeasonality">Standard deviation of monthly means × 100 (BIO4).</param>
     /// <param name="precipitationMm">Annual precipitation, mm (BIO12).</param>
     /// <param name="precipitationCv">Coefficient of variation of monthly precipitation, % (BIO15).</param>
-    public Bioclim(float meanTemperatureC, float temperatureSeasonality, float precipitationMm, float precipitationCv)
+    /// <param name="evaporativeDemandFactor">
+    /// Multiplies the potential evapotranspiration: 1 for open level ground, more on a sunny slope that the
+    /// sun heats harder, less on a shaded one.
+    /// </param>
+    public Bioclim(float meanTemperatureC, float temperatureSeasonality, float precipitationMm, float precipitationCv,
+                   float evaporativeDemandFactor = 1f)
     {
         MeanTemperatureC = meanTemperatureC;
         TemperatureSigmaC = Math.Max(0f, temperatureSeasonality) / 100f;
@@ -91,7 +96,7 @@ public readonly struct Bioclim
         // in the warm half of the year, so a continental climate evaporates more than its annual
         // mean suggests.
         float effectiveTemperature = Math.Max(0f, MeanTemperatureC + 0.5f * TemperatureSigmaC);
-        PotentialEvapotranspirationMm = Math.Max(250f,
+        PotentialEvapotranspirationMm = evaporativeDemandFactor * Math.Max(250f,
             250f + 25f * effectiveTemperature + 0.7f * effectiveTemperature * effectiveTemperature);
 
         AridityIndex = PrecipitationMm / Math.Max(1f, PotentialEvapotranspirationMm);

@@ -82,7 +82,38 @@ public sealed class TerrainMap
         TerrainDiffusionProvider provider = _world.Admit(Needs, "The terrain");
         try
         {
-            return CopyColumns(provider, area, provider.GetTile, cancellation);
+            return CopyColumns(provider, area, null, cancellation);
+        }
+        catch (Exception e) when (DiffusionWorld.IsFailure(e))
+        {
+            throw _world.Failure($"The terrain over {area}", e);
+        }
+    }
+
+    /// <summary>
+    /// The top solid block of every column of an area (<see cref="TerrainColumn.SurfaceY"/>), on this thread,
+    /// written into <paramref name="surfaceYs"/>: <see cref="Read"/> without the elevations and without
+    /// allocating, for callers that read areas often, such as a chunk's surroundings during world generation.
+    /// </summary>
+    /// <param name="area">The columns; 1 to <see cref="MaxBlocksPerSide"/> a side.</param>
+    /// <param name="surfaceYs">
+    /// Receives the heights, row-major with rows along Z as <see cref="TerrainPatch"/> orders them; at least
+    /// <c>area.SizeX * area.SizeZ</c> long.
+    /// </param>
+    /// <param name="cancellation">Stops the read between tiles.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The area is empty or too large.</exception>
+    /// <exception cref="ArgumentException"><paramref name="surfaceYs"/> is too short.</exception>
+    /// <exception cref="TerrainQueryException">The model failed.</exception>
+    /// <exception cref="InvalidOperationException">Asked while drawing rivers, or before the world is ready.</exception>
+    public void ReadSurfaceYs(BlockArea area, Span<int> surfaceYs, CancellationToken cancellation = default)
+    {
+        CheckArea(area);
+        if (surfaceYs.Length < area.SizeX * area.SizeZ)
+            throw new ArgumentException($"needs room for {area.SizeX * area.SizeZ} columns", nameof(surfaceYs));
+        TerrainDiffusionProvider provider = _world.Admit(Needs, "The terrain");
+        try
+        {
+            CopyColumns(provider, area, null, Span<float>.Empty, surfaceYs, cancellation);
         }
         catch (Exception e) when (DiffusionWorld.IsFailure(e))
         {
@@ -186,7 +217,7 @@ public sealed class TerrainMap
             TerrainTile[] made = await provider.RequestTiles(missing, kind, cancellation).ConfigureAwait(false);
             for (int i = 0; i < made.Length; i++) tiles[missing[i]] = made[i];
 
-            return CopyColumns(provider, area, (tileX, tileZ) => tiles[(tileX, tileZ)], cancellation);
+            return CopyColumns(provider, area, tiles, cancellation);
         }
         catch (Exception e) when (DiffusionWorld.IsFailure(e) || e is ObjectDisposedException)
         {
@@ -216,24 +247,43 @@ public sealed class TerrainMap
         return (known, missing);
     }
 
-    /// <summary>Copies an area's columns out of the tiles that hold them, a tile at a time.</summary>
+    /// <summary>Copies an area's columns out of the tiles that hold them into a new patch.</summary>
     /// <param name="provider">The world's terrain, for the tile size and the heights as built.</param>
     /// <param name="area">The columns.</param>
-    /// <param name="tileAt">The tile at a tile coordinate.</param>
+    /// <param name="known">The tiles by tile coordinate, or null to take each from the provider on this thread.</param>
     /// <param name="cancellation">Stops the copy between tiles.</param>
     private static TerrainPatch CopyColumns(TerrainDiffusionProvider provider, BlockArea area,
-                                            Func<int, int, TerrainTile> tileAt, CancellationToken cancellation)
+                                            Dictionary<(int X, int Z), TerrainTile> known, CancellationToken cancellation)
+    {
+        var elevations = new float[area.SizeX * area.SizeZ];
+        var surfaceYs = new int[elevations.Length];
+        CopyColumns(provider, area, known, elevations, surfaceYs, cancellation);
+        return new TerrainPatch(area, elevations, surfaceYs);
+    }
+
+    /// <summary>
+    /// Copies an area's columns out of the tiles that hold them, a tile at a time, into spans the caller owns,
+    /// row-major with rows along Z. Allocates nothing of its own.
+    /// </summary>
+    /// <param name="provider">The world's terrain, for the tile size and the heights as built.</param>
+    /// <param name="area">The columns.</param>
+    /// <param name="known">The tiles by tile coordinate, or null to take each from the provider on this thread.</param>
+    /// <param name="elevations">Receives the elevations, metres; empty to skip them.</param>
+    /// <param name="surfaceYs">Receives the surface heights as built.</param>
+    /// <param name="cancellation">Stops the copy between tiles.</param>
+    private static void CopyColumns(TerrainDiffusionProvider provider, BlockArea area,
+                                    Dictionary<(int X, int Z), TerrainTile> known,
+                                    Span<float> elevations, Span<int> surfaceYs, CancellationToken cancellation)
     {
         int width = area.SizeX, size = provider.TileSize;
-        var elevations = new float[width * area.SizeZ];
-        var surfaceYs = new int[elevations.Length];
+        bool withElevations = !elevations.IsEmpty;
 
         for (int tileZ = FloorDiv(area.MinZ, size); tileZ <= FloorDiv(area.MaxZ - 1, size); tileZ++)
         {
             for (int tileX = FloorDiv(area.MinX, size); tileX <= FloorDiv(area.MaxX - 1, size); tileX++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                TerrainTile tile = tileAt(tileX, tileZ);
+                TerrainTile tile = known != null ? known[(tileX, tileZ)] : provider.GetTile(tileX, tileZ);
                 if (tile.BlockX != tileX * size || tile.BlockZ != tileZ * size || tile.Size != size)
                     throw new InvalidOperationException($"tile ({tileX}, {tileZ}) is not where its columns are");
 
@@ -245,13 +295,12 @@ public sealed class TerrainMap
                     {
                         int from = tile.Index(bx - tile.BlockX, bz - tile.BlockZ);
                         int to = (bz - area.MinZ) * width + (bx - area.MinX);
-                        elevations[to] = tile.ElevationMeters[from];
+                        if (withElevations) elevations[to] = tile.ElevationMeters[from];
                         surfaceYs[to] = provider.BuiltSurfaceY(tile, from, bx, bz);
                     }
                 }
             }
         }
-        return new TerrainPatch(area, elevations, surfaceYs);
     }
 
     /// <summary>Throws unless an area is one column or more, and no more than <see cref="MaxBlocksPerSide"/>, a side.</summary>
