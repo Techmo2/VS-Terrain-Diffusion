@@ -101,10 +101,10 @@ public sealed partial class DiffusionWorldSettings
     /// Coarse cells along each edge of a lake box (<c>terraindiffusionWaterBoxCells</c>, 1 or 2; see
     /// <c>WorldGen.WorldWater</c>). A box's own lakes stay inside it and a seam lake spans two boxes, so this
     /// bounds a lake's size: 2 lets lakes grow twice as wide as 1, for four times the terrain read per box.
-    /// Pinned when a world is created: 2 for new worlds, 1 for worlds made before it existed.
+    /// Pinned when a world is created, so it keeps the size it was made with (1 unless chosen).
     /// </summary>
     [Newtonsoft.Json.JsonIgnore]
-    public int WaterBoxCells { get; private set; } = 1;
+    public int WaterBoxCells { get; private set; } = WorldValuePins.DefaultWaterBoxCells;
 
     /// <summary><see cref="MinLakeColumns"/> where a world does not say: what every world had before it was a
     /// setting, and <c>worldconfig.json</c>'s default.</summary>
@@ -247,8 +247,8 @@ public sealed partial class DiffusionWorldSettings
             // before lakes reads off, as it was generated.
             WaterFill = ReadWorldConfig(worldConfig, "terraindiffusionWaterFill", "false").ToBool(false),
             // Pinned like WaterFill; the default equals worldconfig.json's.
-            // Pinned like WaterFill: a world from before box sizes had one-cell boxes.
-            WaterBoxCells = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterBoxCells", "1").ToInt(1), 1, 2),
+            WaterBoxCells = Math.Clamp(ReadWorldConfig(worldConfig, WorldValuePins.WaterBoxCellsCode, "")
+                .ToInt(WorldValuePins.DefaultWaterBoxCells), 1, 2),
             MinLakeColumns = Math.Max(0, ReadWorldConfig(
                 worldConfig, WorldValuePins.MinLakeColumnsCode, "").ToInt(DefaultMinLakeColumns)),
             WaterVersion = ReadWorldConfig(worldConfig, "terraindiffusionWaterVersion", "1").ToInt(1),

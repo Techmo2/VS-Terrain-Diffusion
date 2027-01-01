@@ -192,7 +192,7 @@ Kirkby and Statham (1975), fall sorting and exponential runout.
 ## Lakes
 
 `TerrainDiffusion.Water` fills lakes into the model heights per **box** (`BoxLakes`): a square of
-`WaterBoxCells` coarse cells a side (2 for new worlds: 1,536 blocks at 10 m/block). A box's lakes depend only
+`WaterBoxCells` coarse cells a side (1 by default: 768 blocks at 10 m/block). A box's lakes depend only
 on its own terrain and its four neighbours', so chunks generated in any order join without seams and no chunk
 waits for a whole watershed. A lake stays inside its box, or two boxes across a seam, so the box edge bounds
 lake size.

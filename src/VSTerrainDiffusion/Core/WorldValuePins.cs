@@ -48,8 +48,9 @@ public static class WorldValuePins
     /// <summary>Coarse cells along each edge of a lake box (<see cref="DiffusionWorldSettings.WaterBoxCells"/>).</summary>
     public const string WaterBoxCellsCode = "terraindiffusionWaterBoxCells";
 
-    /// <summary>The box edge new worlds get, in coarse cells: lakes up to two coarse cells wide inside a box.</summary>
-    public const int NewWorldWaterBoxCells = 2;
+    /// <summary>The box edge of a world that names none, in coarse cells: new worlds left at the default, and worlds
+    /// from before box sizes, which solved their lakes in one-cell boxes. Equals worldconfig.json's default.</summary>
+    public const int DefaultWaterBoxCells = 1;
 
     /// <summary>The fewest columns a body of water is laid over (<see cref="DiffusionWorldSettings.MinLakeColumns"/>).
     /// A setting of the Customize screen, so not pinned here: a world without it reads the default, which is what it
@@ -213,9 +214,8 @@ public static class WorldValuePins
     {
         PinIfMissing(world, WaterFillCode, save.IsNew ? "true" : "false");
 
-        // A world from before box sizes solved its lakes in one-cell boxes; explored ground keeps meeting new ground.
-        PinIfMissing(world, WaterBoxCellsCode,
-            (save.IsNew ? NewWorldWaterBoxCells : 1).ToString(CultureInfo.InvariantCulture));
+        // Written down even at the default, so a later default leaves this world's lakes meeting at explored ground.
+        PinIfMissing(world, WaterBoxCellsCode, DefaultWaterBoxCells.ToString(CultureInfo.InvariantCulture));
 
         // A world without a water version predates it: its water was made as version 1 makes it.
         PinIfMissing(world, WaterVersionCode, (save.IsNew ? CurrentWaterVersion : 1).ToString(CultureInfo.InvariantCulture));

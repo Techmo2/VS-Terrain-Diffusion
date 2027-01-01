@@ -321,7 +321,7 @@
       "dataType": "dropdown",
       "values": [ "1", "2" ],
       "names": [ "1", "2" ],
-      "default": "2",
+      "default": "1",
       "onlyDuringWorldCreate": true
     },
     {

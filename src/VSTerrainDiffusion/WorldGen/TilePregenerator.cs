@@ -131,7 +131,8 @@ public sealed class TilePregenerator : IDisposable
     /// 1,300 blocks past the edge. With a mod that plans across chunks, also every tile within its
     /// reach of them (<see cref="TerrainFootprint.PlanningReachBlocks"/>), 1,600 blocks past the edge
     /// for Interesting Ore Gen. With lakes, also every tile their solver reads for those columns
-    /// (<see cref="WorldWater.TerrainReadForArea"/>), about 1,800 blocks past the edge at water reach 3.
+    /// (<see cref="WorldWater.TerrainReadForArea"/>), up to about 1,730 blocks past the edge with one-cell lake
+    /// boxes at 10 m/block and 3,260 with two-cell ones.
     /// Nearest first in the area's own terms (<see cref="PregenArea.Rank"/>), so that a job stopped part
     /// way leaves a solid, smaller copy of the shape rather than scattered tiles - and consecutive tiles
     /// share the pipeline's cached windows.
