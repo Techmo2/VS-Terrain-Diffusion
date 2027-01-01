@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.Server;
@@ -143,7 +144,7 @@ public static class StoryStructureConditioning
             // Vanilla puts a "surface" structure at sea level plus its offset, which only meets the
             // ground on vanilla's own flat landform. The basin makes the ground level but not sea
             // level, so place it on the ground there instead, as vanilla's own useWorldgenHeight does.
-            if (basin && config.Placement == EnumStructurePlacement.Surface && !config.UseWorldgenHeight)
+            if (basin && IsPlacedOnSurface(config) && !config.UseWorldgenHeight)
             {
                 config.UseWorldgenHeight = true;
                 logger.Notification("[{0}] Story structure '{1}' is placed on the ground rather than at sea level.",
@@ -181,6 +182,20 @@ public static class StoryStructureConditioning
         int removed = forced.RemoveAll(f => f.CenterPos != null && centres.Contains((f.CenterPos.X, f.CenterPos.Z)));
         logger.Notification("[{0}] Removed {1} of vanilla's forced story structure climates; the model's climate applies there instead.",
             DiffusionPaths.ModId, removed);
+    }
+
+    /// <summary>Where the game puts a structure, an <c>EnumStructurePlacement</c>.</summary>
+    private static readonly FieldInfo Placement = AccessTools.Field(typeof(WorldGenStructureBase), "Placement");
+
+    /// <summary>
+    /// Whether the game places a structure at the surface. Read by name: 1.23 moved the enum to another assembly
+    /// and namespace, so code compiled against either version's fails to load on the other.
+    /// </summary>
+    /// <exception cref="MissingFieldException">The game no longer has the field.</exception>
+    private static bool IsPlacedOnSurface(WorldGenStructureBase structure)
+    {
+        if (Placement == null) throw new MissingFieldException(nameof(WorldGenStructureBase), "Placement");
+        return Placement.GetValue(structure)?.ToString() == "Surface";
     }
 
     /// <summary>Landforms whose point is a flat site: vanilla's flats and the glacier plateau.</summary>
