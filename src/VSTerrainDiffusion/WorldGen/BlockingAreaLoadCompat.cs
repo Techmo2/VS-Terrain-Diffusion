@@ -25,8 +25,8 @@ namespace VSTerrainDiffusion.WorldGen;
 /// <para>Here the deadline never passes: the load waits as long as the area takes. A world that really is
 /// stuck shows as a freeze, which is plain to see, not as a crash on a slow machine.</para>
 ///
-/// <para>The method reads <c>Environment.TickCount</c> only for the deadline: twice to set it, once to test
-/// it. Each read is sent to <see cref="StoppedClock"/>, which always says 0, so <c>now &lt;= deadline</c>
+/// <para>The method reads <c>Environment.TickCount</c> (<c>TickCount64</c> from 1.23) only for the deadline: twice
+/// to set it, once to test it. Each read is sent to <see cref="StoppedClock"/>, which always says 0, so <c>now &lt;= deadline</c>
 /// always holds. That works whatever the deadline's length, so Watersheds' patch of the same method, which
 /// changes the length, still applies on top.</para>
 /// </summary>
@@ -38,8 +38,11 @@ public static class BlockingAreaLoadCompat
     /// <summary>The game's chunk supply system, which owns the blocking area load.</summary>
     private const string SupplyChunksTypeName = "Vintagestory.Server.ServerSystemSupplyChunks";
 
-    /// <summary><c>Environment.TickCount</c>'s getter, which the deadline reads.</summary>
+    /// <summary><c>Environment.TickCount</c>'s getter, which the deadline reads up to 1.22.</summary>
     private static readonly MethodInfo TickCount = AccessTools.PropertyGetter(typeof(Environment), nameof(Environment.TickCount));
+
+    /// <summary><c>Environment.TickCount64</c>'s getter, which the deadline reads from 1.23.</summary>
+    private static readonly MethodInfo TickCount64 = AccessTools.PropertyGetter(typeof(Environment), nameof(Environment.TickCount64));
 
     /// <summary>The patcher, while installed.</summary>
     private static Harmony _harmony;
@@ -65,7 +68,7 @@ public static class BlockingAreaLoadCompat
         {
             _replaced = 0;
             _harmony.Patch(load, transpiler: new HarmonyMethod(typeof(BlockingAreaLoadCompat), nameof(StopDeadlineClock)));
-            if (_replaced == 0) throw new MissingMethodException("it no longer reads Environment.TickCount");
+            if (_replaced == 0) throw new MissingMethodException("it no longer reads the system clock");
         }
         catch (Exception e)
         {
@@ -88,15 +91,22 @@ public static class BlockingAreaLoadCompat
     /// </summary>
     public static int StoppedClock() => 0;
 
-    /// <summary>Sends every <c>Environment.TickCount</c> read in the method to <see cref="StoppedClock"/>.</summary>
+    /// <summary><see cref="StoppedClock"/> in place of <c>Environment.TickCount64</c>.</summary>
+    public static long StoppedClock64() => 0;
+
+    /// <summary>Sends every read of the system clock in the method to the stopped clock of the same width.</summary>
     private static IEnumerable<CodeInstruction> StopDeadlineClock(IEnumerable<CodeInstruction> instructions)
     {
         MethodInfo stopped = AccessTools.Method(typeof(BlockingAreaLoadCompat), nameof(StoppedClock));
+        MethodInfo stopped64 = AccessTools.Method(typeof(BlockingAreaLoadCompat), nameof(StoppedClock64));
         foreach (CodeInstruction instruction in instructions)
         {
-            if (instruction.Calls(TickCount))
+            MethodInfo replacement = instruction.Calls(TickCount) ? stopped
+                : instruction.Calls(TickCount64) ? stopped64
+                : null;
+            if (replacement != null)
             {
-                instruction.operand = stopped;
+                instruction.operand = replacement;
                 _replaced++;
             }
             yield return instruction;
