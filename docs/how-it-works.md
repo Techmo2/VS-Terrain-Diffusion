@@ -214,8 +214,9 @@ lake size.
   dries its own small bodies before the box takes it; a body of water in the result is one fill's, whole, so
   the result is the water less its smaller bodies, the same on both sides of a seam. `tools/LakeSolverCheck`
   checks this against bodies counted over a whole block of boxes.
-- **Other mods' rivers.** River Atlas plans its rivers from the ground without these lakes, so a river reaching
-  a lake above sea level mostly runs a few blocks below it ([Other mods](other-mods.md#river-atlas)).
+- **Other mods' rivers.** River Atlas plans rivers 4 blocks wide or more from the ground without these lakes, so
+  one reaching a lake above sea level mostly runs a few blocks below it. Its narrower streams follow the lake
+  levels from River Atlas 1.22.806 on ([Other mods](other-mods.md#river-atlas)).
 - **Dependencies.** A chunk waits for the terrain of its box and its four neighbours: at 10 m/block, ~45
   terrain tiles of 256 blocks for one-cell boxes, ~180 for two-cell boxes.
 - **Memory.** Solved boxes keep their lake tops (2 bytes per column, none for a box without lakes) for up

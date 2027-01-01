@@ -96,14 +96,21 @@ only: existing worlds keep their routed streams. See [River inputs](river-inputs
 River Atlas reads this mod's terrain itself and lays its rivers after it, in a chunk pass of its own. No
 companion is needed.
 
-- **Lakes.** River Atlas plans its rivers from this mod's ground and does not read its lakes, so a river that
-  reaches a lake above sea level mostly runs a few blocks below the lake's level. Beside the river the lake
-  stands behind its own rim, a ring of ground; where the channel crosses it, the lake is drained. River Atlas
+- **Streams and lakes.** River Atlas 1.22.806 reads this mod's lake levels in worlds created or adopted with it.
+  Streams under 4 blocks wide are routed by them, and can start at a lake's shore or run through a lake.
+  River Atlas 1.22.804 and worlds set up with it do not read the lakes, and their streams behave as rivers do below.
+- **Rivers and lakes.** Rivers 4 blocks wide or more are planned from this mod's ground without its lakes, so a
+  river that reaches a lake above sea level mostly runs a few blocks below the lake's level. Beside the river the
+  lake stands behind its own rim, a ring of ground. Where the channel crosses it, the lake is drained. River Atlas
   lowers a river into water it finds standing when the river is at most a few blocks above it, so where a river
-  comes down to a lake from above, it ends in the lake. Lakes at sea level, the large inland ones below 0 m, are
-  sea to River Atlas, and its rivers end in them.
+  comes down to a lake from above, it ends in the lake.
+- **Lakes at sea level.** The large inland ones below 0 m are sea to River Atlas, and its rivers end in them.
 - **Mouths.** River Atlas reads every column below 0 m as sea and salts its channels where they meet it, so a
   river ending in a fresh inland lake below sea level has a few salt columns at its mouth.
+- **Binding.** River Atlas finds the lakes by reflection, and fails with "could not bind Terrain Diffusion's lake
+  solver" when a member is missing. It needs `TerrainDiffusionModSystem._water`, `WorldWater.Settle(int, int)`,
+  `SettledWater.LakeTop` and `SettledWater.GroundShift`. `GroundShift` is dead code, always null, and will be
+  removed in a future version. Treat a missing `GroundShift` as no shift.
 
 ## Terrain API
 
