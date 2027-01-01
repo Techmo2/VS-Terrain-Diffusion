@@ -117,7 +117,7 @@ internal sealed class WatershedsTakeover : ITerrainTakeover
         // Drawn streams drain to the model's sea whatever the pin: their routing must not read Watersheds' own
         // ocean layer, a vanilla map layer other threads lock (WatershedsCoarseSea).
         bool sea = (settings.ModelSea || routing != null)
-                   && WatershedsCoarseSea.Install(api, new CoarseSeaOceanLayer(api.World.Seed, provider.CoarseSea, settings));
+                   && WatershedsCoarseSea.Install(api, new CoarseSeaOceanLayer(WorldgenSeed.Of(api), provider.CoarseSea, settings));
         if (!sea) WatershedsCoarseSea.Uninstall();
 
         if (routing == null)

@@ -540,8 +540,8 @@ public class TerrainDiffusionModSystem : ModSystem
         }
     }
 
-    /// <summary>The world seed as the pipeline takes it: the int's bits, zero-extended.</summary>
-    private ulong WorldSeed() => (ulong)(uint)_api.WorldManager.Seed;
+    /// <summary>The world generation seed as the pipeline takes it: the int's bits, zero-extended.</summary>
+    private ulong WorldSeed() => (ulong)(uint)WorldgenSeed.Of(_api);
 
     /// <summary>
     /// The tile size this world's tile database holds, if it has one with tiles in it: the world keeps

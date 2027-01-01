@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Vintagestory.API.Config;
 using Vintagestory.API.Server;
 using VSTerrainDiffusion.Core;
+using VSTerrainDiffusion.WorldGen;
 
 namespace VSTerrainDiffusion.Debug;
 
@@ -268,7 +269,7 @@ public sealed class WorldRender
         double[] shares = _map.Shares(_x0, _z0, _size);
         var text = new StringBuilder();
         text.Append(CultureInfo.InvariantCulture, $"{{\n  \"name\": \"{Name}\",\n  \"x0\": {_x0},\n  \"z0\": {_z0},\n");
-        text.Append(CultureInfo.InvariantCulture, $"  \"sizeBlocks\": {_size},\n  \"seed\": {_api.World.Seed},\n");
+        text.Append(CultureInfo.InvariantCulture, $"  \"sizeBlocks\": {_size},\n  \"seed\": {WorldgenSeed.Of(_api)},\n");
         text.Append(CultureInfo.InvariantCulture, $"  \"seconds\": {_clock.Elapsed.TotalSeconds:0.0},\n  \"share\": {{");
         SurfaceKind[] kinds = Enum.GetValues<SurfaceKind>();
         for (int k = 0; k < kinds.Length; k++)

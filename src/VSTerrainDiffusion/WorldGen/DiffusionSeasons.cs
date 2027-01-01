@@ -88,7 +88,8 @@ public class DiffusionSeasons : ModSystem
         if (!_config.SeasonalTemperature && !_config.SeasonalPrecipitation) return;
 
         // Noise seeds differ from vanilla's so the two do not add up to double the wobble on a
-        // world where both are somehow active.
+        // world where both are somehow active. Seed, not WorldgenSeed: clients only know this one,
+        // and vanilla's rain and temperature noise use it on both sides.
         _yearlyNoise = SimplexNoise.FromDefaultOctaves(3, 0.001, 0.95, api.World.Seed + 41221);
         _dailyNoise = SimplexNoise.FromDefaultOctaves(3, 1.0, 0.95, api.World.Seed + 41222);
 

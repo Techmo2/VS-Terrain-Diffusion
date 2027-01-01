@@ -73,7 +73,7 @@ public static class TileFingerprint
         {
             ["terrain version"] = TerrainTileStore.TerrainVersion.ToString(CultureInfo.InvariantCulture),
             ["models"] = ModelAssetManager.ModelIdentity,
-            ["seed"] = api.WorldManager.Seed.ToString(CultureInfo.InvariantCulture),
+            ["seed"] = WorldgenSeed.Of(api).ToString(CultureInfo.InvariantCulture),
             ["world settings"] = WorldSettings(api.WorldManager.SaveGame.WorldConfiguration),
             ["terrain config"] = TerrainConfig(),
             ["resolved settings"] = ResolvedSettings(api, settings),

@@ -44,7 +44,7 @@ public static class MapLayerInstaller
                 DiffusionPaths.ModId, genMaps.OwnerName);
         }
 
-        int seed = api.WorldManager.Seed;
+        int seed = WorldgenSeed.Of(api);
         InstallOcean(api, genMaps, seed, provider);
 
         if (settings.ClimateMode == DiffusionClimateMode.Off)

@@ -62,7 +62,7 @@ internal sealed class TalusDressing
     {
         _api = api;
         _scree = new ScreeBlocks(api);
-        _seed = api.WorldManager.Seed;
+        _seed = WorldgenSeed.Of(api);
         _mapHeight = api.WorldManager.MapSizeY;
     }
 
