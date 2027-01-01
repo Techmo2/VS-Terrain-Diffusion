@@ -237,6 +237,8 @@ public sealed partial class DiffusionWorldSettings
             // Pinned like WaterFill: a world from before box sizes had one-cell boxes.
             WaterBoxCells = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterBoxCells", "1").ToInt(1), 1, 2),
             WaterVersion = ReadWorldConfig(worldConfig, "terraindiffusionWaterVersion", "1").ToInt(1),
+            // New worlds get worldconfig.json's 120 written into their settings; a world without the
+            // setting was generated at the reference rate and keeps it.
             AltitudeCooling = Math.Clamp(
                 ReadWorldConfig(worldConfig, "terraindiffusionAltitudeCooling", "100").ToInt(100) / 100f, 0.1f, 5f),
             ForestDensity = Math.Clamp(
