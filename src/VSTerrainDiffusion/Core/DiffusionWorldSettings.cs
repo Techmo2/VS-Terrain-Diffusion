@@ -106,6 +106,19 @@ public sealed partial class DiffusionWorldSettings
     [Newtonsoft.Json.JsonIgnore]
     public int WaterBoxCells { get; private set; } = 1;
 
+    /// <summary><see cref="MinLakeColumns"/> where a world does not say: what every world had before it was a
+    /// setting, and <c>worldconfig.json</c>'s default.</summary>
+    public const int DefaultMinLakeColumns = 100;
+
+    /// <summary>
+    /// The fewest columns a body of water is laid over (columns holding water, 8-connected); smaller ones are left
+    /// dry, lakes (<c>WorldGen.WorldWater</c>) and land-locked hollows below sea level
+    /// (<c>WorldGen.ColumnSea.Puddle</c>) alike. 0 or 1 keeps every one. World setting
+    /// <c>terraindiffusionMinLakeColumns</c>.
+    /// </summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public int MinLakeColumns { get; private set; } = DefaultMinLakeColumns;
+
     /// <summary>The water library version this world's water is made with (<c>terraindiffusionWaterVersion</c>).</summary>
     [Newtonsoft.Json.JsonIgnore]
     public int WaterVersion { get; private set; } = 1;
@@ -236,6 +249,8 @@ public sealed partial class DiffusionWorldSettings
             // Pinned like WaterFill; the default equals worldconfig.json's.
             // Pinned like WaterFill: a world from before box sizes had one-cell boxes.
             WaterBoxCells = Math.Clamp(ReadWorldConfig(worldConfig, "terraindiffusionWaterBoxCells", "1").ToInt(1), 1, 2),
+            MinLakeColumns = Math.Max(0, ReadWorldConfig(
+                worldConfig, WorldValuePins.MinLakeColumnsCode, "").ToInt(DefaultMinLakeColumns)),
             WaterVersion = ReadWorldConfig(worldConfig, "terraindiffusionWaterVersion", "1").ToInt(1),
             // New worlds get worldconfig.json's 120 written into their settings; a world without the
             // setting was generated at the reference rate and keeps it.

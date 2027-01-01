@@ -37,6 +37,7 @@ Codes below omit the `terraindiffusion` prefix.
 | ------------ | ------- | ------ |
 | `WaterFill`  | on      | Lakes ([Lakes](how-it-works.md#lakes)). |
 | `WaterBoxCells` | 2    | Coarse cells along each edge of a lake box: 1 (768 blocks at 10 m/block) or 2 (1,536). A lake stays within its box, or two boxes across a seam. A chunk's first lakes wait for the terrain of its box and the four beside it, four times as much at 2. Worlds made before this setting keep 1. |
+| `MinLakeColumns` | 100 | Smallest lake surface kept, in blocks. Smaller lakes, and hollows below sea level, are left dry. 0 keeps every one. |
 
 Rivers come from other mods ([Other mods](other-mods.md)). Worlds created while this mod generated its
 own rivers keep their river settings (`RiverMode`, `RiverWidth`, `BasinLakeDepth`, `BasinCanyonDepth`,

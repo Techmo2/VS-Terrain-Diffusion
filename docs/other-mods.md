@@ -87,8 +87,7 @@ companion is needed.
   stands behind its own rim, a ring of ground; where the channel crosses it, the lake is drained. River Atlas
   lowers a river into water it finds standing when the river is at most a few blocks above it, so where a river
   comes down to a lake from above, it ends in the lake. Lakes at sea level, the large inland ones below 0 m, are
-  sea to River Atlas, and its rivers end in them. Joining rivers to lakes above sea level needs River Atlas to
-  read the lakes' levels.
+  sea to River Atlas, and its rivers end in them.
 - **Mouths.** River Atlas reads every column below 0 m as sea and salts its channels where they meet it, so a
   river ending in a fresh inland lake below sea level has a few salt columns at its mouth.
 

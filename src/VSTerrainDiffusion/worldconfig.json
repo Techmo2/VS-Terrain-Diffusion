@@ -326,6 +326,16 @@
     },
     {
       "category": "terraindiffusion",
+      "code": "terraindiffusionMinLakeColumns",
+      "dataType": "intrange",
+      "min": 0,
+      "max": 2000,
+      "step": 25,
+      "default": "100",
+      "onlyDuringWorldCreate": true
+    },
+    {
+      "category": "terraindiffusion",
       "code": "terraindiffusionInferenceDevice",
       "dataType": "dropdown",
       "values": [

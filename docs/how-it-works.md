@@ -208,7 +208,7 @@ lake size.
 - **Rivers.** With sneeze's Rivers, lakes are solved on the ground left by its valleys, with every channel
   treated as sea, so they drain into its rivers and never lie on one. With Algernon's Watersheds, lakes and
   streams are Watersheds'; this mod adds none.
-- **Small lakes.** A body of water (columns holding water, 8-connected) under 100 columns is left dry
+- **Small lakes.** A body of water (columns holding water, 8-connected) under `MinLakeColumns` (100) is left dry
   (`SmallLakes`, water version 9): the ground's small hollows hold puddles by the thousand. Hollows below sea
   level follow the same rule ([Salt and fresh water](#salt-and-fresh-water)). Each seam fill
   dries its own small bodies before the box takes it; a body of water in the result is one fill's, whole, so
@@ -235,8 +235,8 @@ blocks, which covers the model's wider river valleys) form 8-connected bodies:
   far end of a long inlet. Fresh, at sea level.
 - **Hollow.** A smaller body. Fresh. The lake solver reads it as land just above 0 m, so it fills to its
   spill level, or to sea level when that is lower. A hollow cut by the outer edge of the box, or pair of
-  boxes, it is filled over fills to sea level. A hollow whose water at sea level would cover under 100
-  columns (8-connected) is left dry, as small lakes are, unless a lake of 100 or more covers it.
+  boxes, it is filled over fills to sea level. A hollow whose water at sea level would cover under
+  `MinLakeColumns` columns (8-connected) is left dry, as small lakes are, unless a lake large enough covers it.
 - **River zones.** Fresh, except where most non-zone columns in the 385-block square around a column are
   open sea. Rivers turn salt at the coastline.
 
@@ -261,7 +261,7 @@ Every remaining spring is where vanilla puts it. Chunks generated earlier keep t
 | Created with | Result |
 | ------------ | ------ |
 | Salt for every body 128 blocks across (before 2026-12-28) | Generated chunks keep their salt lakes; new chunks follow the current rule. A lake crossing the edge of old ground can be half salt |
-| Water version 8 or earlier (before 2026-12-28) | Generated chunks keep their small lakes; new chunks have none under 100 columns. A small lake crossing the edge of old ground ends at that edge |
+| Water version 8 or earlier (before 2026-12-28) | Generated chunks keep their small lakes; new chunks have none under `MinLakeColumns`. A small lake crossing the edge of old ground ends at that edge |
 | Salt below every 0 m column (before 2026-12-22) | Generated chunks keep their salt ponds and rivers; new chunks follow the current rule. A pond crossing the edge of old ground can be half salt |
 | No lakes | Dry |
 | Earlier lake versions | Current lakes |

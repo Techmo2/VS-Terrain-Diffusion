@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using VSTerrainDiffusion.Core;
 using static VSTerrainDiffusion.Core.IntMath;
 
 namespace VSTerrainDiffusion.WorldGen;
@@ -25,8 +26,8 @@ public enum ColumnSea : byte
     Hollow,
 
     /// <summary>
-    /// A land-locked hollow whose water at sea level would cover fewer than <see cref="WorldWater.MinLakeColumns"/>
-    /// columns: left dry, as the lakes leave their small bodies of water (<see cref="TerrainDiffusion.Water.Valleys.SmallLakes"/>),
+    /// A land-locked hollow whose water at sea level would cover fewer than
+    /// <see cref="DiffusionWorldSettings.MinLakeColumns"/> columns: left dry, as the lakes leave their small bodies of water (<see cref="TerrainDiffusion.Water.Valleys.SmallLakes"/>),
     /// unless a lake large enough stands over it.
     /// </summary>
     Puddle
@@ -49,9 +50,10 @@ public enum ColumnSea : byte
 /// coastline.</para>
 ///
 /// <para><b>Puddles.</b> A hollow's water stands at sea level over the columns whose ground lies below the water's
-/// surface block. Where those columns, 8-connected, number fewer than <see cref="WorldWater.MinLakeColumns"/>, they
+/// surface block. Where those columns, 8-connected, number fewer than <see cref="DiffusionWorldSettings.MinLakeColumns"/>, they
 /// are a <see cref="ColumnSea.Puddle"/> and stay dry: the same rule the lakes follow, so that the coast is not
-/// strewn with one-block ponds. A hollow is narrower than the window's margin, so each is counted whole.</para>
+/// strewn with one-block ponds. A hollow is narrower than the window's margin, so each is counted whole,
+/// whatever the minimum. Bodies as wide as <see cref="HollowExtentBlocks"/> are never puddles.</para>
 ///
 /// <para><b>Why the coarse sea.</b> It is the one sea every river ends at, and the base model's coast follows it
 /// to within about a coarse cell (measured on 2026-12-19: a median 128 blocks apart, 90th percentile 590, at 768
@@ -162,7 +164,7 @@ public sealed class OpenSea
     /// <summary>Window flag: a hollow's column counted into its body of water (<see cref="MarkPuddles"/>).</summary>
     private const byte Counted = 64;
 
-    /// <summary>Window flag: the column's body of water is under <see cref="WorldWater.MinLakeColumns"/>.</summary>
+    /// <summary>Window flag: the column's body of water is under <see cref="DiffusionWorldSettings.MinLakeColumns"/>.</summary>
     private const byte Small = 128;
 
     /// <summary>The world's terrain tiles.</summary>
@@ -171,6 +173,9 @@ public sealed class OpenSea
     /// <summary>The highest ground block that water at sea level covers: the sea's surface block is one below the
     /// sea level, and water stands above the ground.</summary>
     private readonly int _highestFloodedGround;
+
+    /// <summary>The fewest columns a hollow's body of water keeps (<see cref="DiffusionWorldSettings.MinLakeColumns"/>).</summary>
+    private readonly int _minLakeColumns;
 
     /// <summary>Every tile's classification, for as long as the tile is held.</summary>
     private readonly ConditionalWeakTable<TerrainTile, TileSea> _tiles = new();
@@ -205,6 +210,7 @@ public sealed class OpenSea
     {
         _provider = provider;
         _highestFloodedGround = provider.Settings.SeaLevel - 2;
+        _minLakeColumns = provider.Settings.MinLakeColumns;
         SeaReachBlocks = SeaReachCells * provider.CoarseCellBlocks;
         MarginBlocks = Math.Max(HollowExtentBlocks, SeaReachBlocks) + MouthRadiusBlocks;
         _allOpen = new ColumnSea[provider.TileSize * provider.TileSize];
@@ -363,7 +369,7 @@ public sealed class OpenSea
             }
 
             if (anyWide) ReachFromSea(window, flags, queue, coarse ??= ReadCoarse(window), SeaReachBlocks);
-            if (anyHollow) MarkPuddles(window, flags, queue, size, margin);
+            if (anyHollow && _minLakeColumns > 1) MarkPuddles(window, flags, queue, size, margin);
             return new TileSea(Settle(window, flags, size, margin, inner0, inner1));
         }
         finally
@@ -644,7 +650,7 @@ public sealed class OpenSea
 
     /// <summary>
     /// Marks <see cref="Small"/> on the tile's hollow columns whose body of water (the hollow's <see cref="Deep"/>
-    /// columns, 8-connected) has fewer than <see cref="WorldWater.MinLakeColumns"/> columns. A hollow touching the
+    /// columns, 8-connected) has fewer than <see cref="DiffusionWorldSettings.MinLakeColumns"/> columns. A hollow touching the
     /// tile lies wholly inside the window, so its water is counted whole.
     /// </summary>
     /// <param name="window">The window.</param>
@@ -652,7 +658,7 @@ public sealed class OpenSea
     /// <param name="queue">Scratch, at least <see cref="Window.Cells"/> long.</param>
     /// <param name="size">The tile's side, blocks.</param>
     /// <param name="margin">The window's margin past the tile, blocks.</param>
-    private static void MarkPuddles(Window window, byte[] flags, int[] queue, int size, int margin)
+    private void MarkPuddles(Window window, byte[] flags, int[] queue, int size, int margin)
     {
         const byte test = Below | Zone | Wide | Deep | Counted, hollowWater = Below | Deep;
         int side = window.Side;
@@ -678,7 +684,7 @@ public sealed class OpenSea
                     queue[tail++] = next;
                 }
             }
-            if (tail >= WorldWater.MinLakeColumns) continue;
+            if (tail >= _minLakeColumns) continue;
             for (int i = 0; i < tail; i++) flags[queue[i]] |= Small;
         }
     }

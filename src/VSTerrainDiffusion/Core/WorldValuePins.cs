@@ -51,6 +51,11 @@ public static class WorldValuePins
     /// <summary>The box edge new worlds get, in coarse cells: lakes up to two coarse cells wide inside a box.</summary>
     public const int NewWorldWaterBoxCells = 2;
 
+    /// <summary>The fewest columns a body of water is laid over (<see cref="DiffusionWorldSettings.MinLakeColumns"/>).
+    /// A setting of the Customize screen, so not pinned here: a world without it reads the default, which is what it
+    /// was made with.</summary>
+    public const string MinLakeColumnsCode = "terraindiffusionMinLakeColumns";
+
     /// <summary>The water library version the world's water was made with.</summary>
     public const string WaterVersionCode = "terraindiffusionWaterVersion";
 
@@ -71,9 +76,10 @@ public static class WorldValuePins
     /// lake once the rivers were off.
     /// 8 (2026-12-27): the seam lakes again: each seam's hollows filled over its two boxes joined
     /// (<c>TerrainDiffusion.Water.Valleys.BoxLakes</c>), a lake larger than the two cut short at their outer edge.
-    /// 9 (2026-12-28): bodies of water under <see cref="WorldGen.WorldWater.MinLakeColumns"/> columns are left dry
+    /// 9 (2026-12-28): bodies of water under 100 columns are left dry
     /// (<c>TerrainDiffusion.Water.Valleys.SmallLakes</c>), and so are hollows below sea level whose water would
-    /// cover as few (<see cref="WorldGen.ColumnSea.Puddle"/>).
+    /// cover as few (<see cref="WorldGen.ColumnSea.Puddle"/>). The minimum became a setting of its own
+    /// (<see cref="MinLakeColumnsCode"/>) on 2027-01-01.
     /// </remarks>
     public const int CurrentWaterVersion = 9;
 
@@ -91,6 +97,7 @@ public static class WorldValuePins
         "terraindiffusionMeanderWavelength", "terraindiffusionMeanderSlope", "terraindiffusionMeanderRelief",
         "terraindiffusionMeanderConfinement", "terraindiffusionMeanderFreeRelief", "terraindiffusionRiverHorizon",
         "terraindiffusionRiverReach", "terraindiffusionRiverTributaries", "terraindiffusionWaterReach", WaterBoxCellsCode,
+        MinLakeColumnsCode,
         "terraindiffusionBasinLakeDepth", "terraindiffusionBasinCanyonDepth"
     };
 
