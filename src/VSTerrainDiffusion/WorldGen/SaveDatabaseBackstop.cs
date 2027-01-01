@@ -29,6 +29,12 @@ public static class SaveDatabaseBackstop
     /// <summary>The name of the server's chunk thread.</summary>
     private const string ChunkThreadName = "chunkdbthread";
 
+    /// <summary>
+    /// The save database's field for its open connection, null once closed: <c>connection</c> from 1.23,
+    /// <c>conn</c> before.
+    /// </summary>
+    private static readonly string[] ConnectionFields = { "connection", "conn" };
+
     /// <summary>How long to wait for the server to finish its final save and stop.</summary>
     private static readonly TimeSpan ExitWait = TimeSpan.FromMinutes(2);
 
@@ -99,7 +105,13 @@ public static class SaveDatabaseBackstop
                 .FirstOrDefault(s => s?.GetType().Name == "ServerSystemLoadAndSaveGame");
             object database = Field(Field(saveSystem, "chunkthread"), "gameDatabase");
             if (database == null) return;
-            if (Field(database, "conn") == null)
+            if (!HasField(database, ConnectionFields))
+            {
+                Log(logger, l => l.Warning("[{0}] Could not check whether the save was left open: the game's save " +
+                    "database no longer has the connection field this looks for.", Core.DiffusionPaths.ModId));
+                return;
+            }
+            if (ConnectionFields.All(name => Field(database, name) == null))
             {
                 Log(logger, l => l.VerboseDebug("[{0}] The save was closed normally.", Core.DiffusionPaths.ModId));
                 return;
@@ -118,12 +130,19 @@ public static class SaveDatabaseBackstop
     /// <summary>
     /// Reads a field by name from <paramref name="instance"/>'s type or a base type; null when missing.
     /// </summary>
-    private static object Field(object instance, string name)
+    private static object Field(object instance, string name) => FindField(instance, name)?.GetValue(instance);
+
+    /// <summary>Whether <paramref name="instance"/> has a field of any of these names, whatever it holds.</summary>
+    private static bool HasField(object instance, IEnumerable<string> names) =>
+        names.Any(name => FindField(instance, name) != null);
+
+    /// <summary>The field of this name on <paramref name="instance"/>'s type or a base type; null when missing.</summary>
+    private static FieldInfo FindField(object instance, string name)
     {
         for (Type type = instance?.GetType(); type != null; type = type.BaseType)
         {
             FieldInfo field = type.GetField(name, Any | BindingFlags.DeclaredOnly);
-            if (field != null) return field.GetValue(instance);
+            if (field != null) return field;
         }
         return null;
     }
