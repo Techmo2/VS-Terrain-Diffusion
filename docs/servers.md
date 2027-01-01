@@ -54,8 +54,8 @@ chunks in an area need, reports progress every 10 s, and resumes after a restart
 | Rectangle | `pregen rect <north/south> <east/west>`       | Within each radius on its axis |
 
 All accept an `x z` centre after the radii. Radii are capped at 100,000 blocks. Stored tiles extend
-800–1,300 blocks past the edge (~1,800 with lakes at water reach 3). A stopped job leaves a smaller copy
-of the shape.
+800–1,300 blocks past the edge (~1,600 with Interesting Ore Gen, ~1,800 with lakes at water reach 3). A
+stopped job leaves a smaller copy of the shape.
 
 Both machines need the same mod version, worldgen mods and configs (copy the server's `Mods` and
 `ModConfig`), and the same `WorldGen` section. Device, precision and tile size may differ.

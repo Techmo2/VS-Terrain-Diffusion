@@ -385,7 +385,11 @@ public static class TranslocatorSearchCompat
         const int reach = TerrainFootprint.NeighbourReachBlocks;
         TerrainFootprint.Regions(chunkX * 32 - reach, chunkZ * 32 - reach, (chunkX + 1) * 32 + reach,
             (chunkZ + 1) * 32 + reach, _api.WorldManager.RegionSize, out int minX, out int minZ, out int maxX, out int maxZ);
-        if (provider.HasTilesCovering(minX, minZ, maxX, maxZ)) return true;
+        // What other mods plan for those columns reads further still.
+        int planned = reach + TerrainFootprint.PlanningReachBlocks;
+        if (provider.HasTilesCovering(minX, minZ, maxX, maxZ) &&
+            provider.HasTilesCovering(chunkX * 32 - planned, chunkZ * 32 - planned,
+                (chunkX + 1) * 32 + planned, (chunkZ + 1) * 32 + planned)) return true;
 
         translocator.findNextChunk = true;
         Interlocked.Increment(ref _unstoredSkipped);

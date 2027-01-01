@@ -128,11 +128,13 @@ public sealed class TilePregenerator : IDisposable
     /// <summary>
     /// Every tile that finishing a chunk within the area can read (<see cref="TerrainFootprint"/>):
     /// the map regions within reach of it, neighbouring columns included, and their margins - 800 to
-    /// 1,300 blocks past the edge. With lakes, also every tile their solver reads for those
-    /// columns (<see cref="WorldWater.TerrainReadForArea"/>), about 1,800 blocks past the edge at
-    /// water reach 3. Nearest first in the area's own terms
-    /// (<see cref="PregenArea.Rank"/>), so that a job stopped part way leaves a solid, smaller copy of
-    /// the shape rather than scattered tiles - and consecutive tiles share the pipeline's cached windows.
+    /// 1,300 blocks past the edge. With a mod that plans across chunks, also every tile within its
+    /// reach of them (<see cref="TerrainFootprint.PlanningReachBlocks"/>), 1,600 blocks past the edge
+    /// for Interesting Ore Gen. With lakes, also every tile their solver reads for those columns
+    /// (<see cref="WorldWater.TerrainReadForArea"/>), about 1,800 blocks past the edge at water reach 3.
+    /// Nearest first in the area's own terms (<see cref="PregenArea.Rank"/>), so that a job stopped part
+    /// way leaves a solid, smaller copy of the shape rather than scattered tiles - and consecutive tiles
+    /// share the pipeline's cached windows.
     /// </summary>
     private static (int X, int Z)[] TilesFor(int tileSize, int regionSize, PregenArea area, WorldWater water)
     {
@@ -151,6 +153,9 @@ public sealed class TilePregenerator : IDisposable
                 regionSize, out int fromX, out int fromZ, out int toX, out int toZ);
             AddTiles(keys, tileSize, new BlockRect(fromX, fromZ, toX, toZ));
         }
+
+        if (TerrainFootprint.PlanningReachBlocks > 0)
+            AddTilesReadFrom(keys, tileSize, area, margin, TerrainFootprint.PlanningReachBlocks);
 
         if (water != null)
         {
@@ -172,6 +177,23 @@ public sealed class TilePregenerator : IDisposable
         tiles.Sort((a, b) => a.Rank != b.Rank ? a.Rank.CompareTo(b.Rank)
             : a.Z != b.Z ? a.Z.CompareTo(b.Z) : a.X.CompareTo(b.X));
         return tiles.ConvertAll(t => (t.X, t.Z)).ToArray();
+    }
+
+    /// <summary>
+    /// Adds every tile that lies within <paramref name="reach"/> blocks, along each axis, of some column within
+    /// <paramref name="margin"/> blocks of the area. A column reads a square around it, so past a circle's diagonals
+    /// this is wider than the circle grown by both.
+    /// </summary>
+    private static void AddTilesReadFrom(HashSet<(int X, int Z)> keys, int tileSize, PregenArea area, int margin, int reach)
+    {
+        int reachX = area.RadiusX + margin + reach, reachZ = area.RadiusZ + margin + reach;
+        for (int z = FloorDiv(area.CentreZ - reachZ, tileSize); z <= FloorDiv(area.CentreZ + reachZ, tileSize); z++)
+        for (int x = FloorDiv(area.CentreX - reachX, tileSize); x <= FloorDiv(area.CentreX + reachX, tileSize); x++)
+        {
+            long minX = (long)x * tileSize, minZ = (long)z * tileSize;
+            if (area.Reaches(minX - reach, minZ - reach, minX + tileSize - 1 + reach, minZ + tileSize - 1 + reach, margin))
+                keys.Add((x, z));
+        }
     }
 
     /// <summary>Adds the tiles overlapping a block rectangle.</summary>

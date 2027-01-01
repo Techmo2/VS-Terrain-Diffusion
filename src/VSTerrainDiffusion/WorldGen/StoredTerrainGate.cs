@@ -24,10 +24,11 @@ namespace VSTerrainDiffusion.WorldGen;
 ///
 /// <para><b>What counts as stored.</b> Everything generating the column's terrain reads: its map
 /// region, the ring around it, and the map layers' margin (<see cref="TerrainFootprint.Regions"/>),
-/// and with lakes every tile their solver reads for it
-/// (<see cref="WorldWater.TerrainReadForChunk"/>), which reaches kilometres. Finishing a column also needs its neighbours six chunks out to have terrain, and
-/// a neighbour that is held keeps it unfinished. Pregeneration covers exactly that much past its
-/// edge, so every column inside the pregenerated area finishes.</para>
+/// what other mods' planning reads (<see cref="TerrainFootprint.PlanningReachBlocks"/>), and with
+/// lakes every tile their solver reads for it (<see cref="WorldWater.TerrainReadForChunk"/>), which
+/// reaches kilometres. Finishing a column also needs its neighbours six chunks out to have terrain,
+/// and a neighbour that is held keeps it unfinished. Pregeneration covers at least that much past
+/// its edge, so every column inside the pregenerated area finishes.</para>
 ///
 /// <para><b>Releasing.</b> A held column is taken out of the generation queue, so it does not
 /// take up a place in the game's 2,000-request buffer. The game remembers that it asked for the
@@ -300,9 +301,9 @@ public static class StoredTerrainGate
     }
 
     /// <summary>
-    /// Whether everything generating the column reads is stored: its map regions
-    /// (<see cref="TerrainFootprint"/>), then its water's reads. Repeat questions are answered from
-    /// the provider's memory of absent tiles, without the file.
+    /// Whether everything generating the column reads is stored: its map regions and other mods'
+    /// planning (<see cref="TerrainFootprint"/>), then its water's reads. Repeat questions are
+    /// answered from the provider's memory of absent tiles, without the file.
     /// </summary>
     private static bool IsTerrainStored(TerrainDiffusionProvider provider, int chunkX, int chunkZ)
     {
@@ -310,6 +311,10 @@ public static class StoredTerrainGate
         TerrainFootprint.Regions(chunkX * ChunkSize, chunkZ * ChunkSize, (chunkX + 1) * ChunkSize,
             (chunkZ + 1) * ChunkSize, regionSize, out int minX, out int minZ, out int maxX, out int maxZ);
         if (!provider.HasTilesCovering(minX, minZ, maxX, maxZ)) return false;
+
+        int planning = TerrainFootprint.PlanningReachBlocks;
+        if (planning > 0 && !provider.HasTilesCovering(chunkX * ChunkSize - planning, chunkZ * ChunkSize - planning,
+                (chunkX + 1) * ChunkSize + planning, (chunkZ + 1) * ChunkSize + planning)) return false;
 
         WorldWater water = _water?.Invoke();
         if (water == null) return true;

@@ -53,7 +53,7 @@ Ores, caves, rock strata, structures and temporal stability are unchanged. **Lan
 | ------------------------------------------- | ----------------------------------------------------------- |
 | [World settings](docs/world-settings.md)    | Terrain Diffusion tab; interaction with vanilla settings    |
 | [How it works](docs/how-it-works.md)        | Height mapping, detail amplification, climate, seasons, talus, lakes |
-| [Other mods](docs/other-mods.md)            | Rivers, Terrain Sampler, Watersheds; climate API            |
+| [Other mods](docs/other-mods.md)            | Rivers, Terrain Sampler, Interesting Ore Gen, Watersheds; climate API |
 | [River base model](docs/river-control.md)   | `riveraware-fp16`: installation and cost                    |
 | [River inputs](docs/river-inputs.md)        | River input API; Rivers and Watersheds sources              |
 | [Terrain API](docs/terrain-api.md)          | Sea, coarse map, routing surface and terrain queries        |

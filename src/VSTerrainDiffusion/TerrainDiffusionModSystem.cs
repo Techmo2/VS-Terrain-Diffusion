@@ -425,6 +425,8 @@ public class TerrainDiffusionModSystem : ModSystem
     {
         TranslocatorSearchCompat.Install(_api, _provider);
         BlockingAreaLoadCompat.Install(_api);
+        // Before the gate and any pregeneration, which both cover what its planning reads.
+        InterestingOreGenCompat.Install(_api, _provider);
         StoredTerrainGate.Install(_api, _provider, () => _water);
         StoryTeleportCompat.Install(_api, _provider);
         DryShallowsCompat.Install(_settings.DryShallowsFill, _api.Logger);
@@ -790,6 +792,7 @@ public class TerrainDiffusionModSystem : ModSystem
             water?.Dispose();
             RiversCompat.Uninstall();
             TerrainSamplerCompat.Uninstall();
+            InterestingOreGenCompat.Uninstall();
             ChunkGenerationCaller.Uninstall();
             MapRegionTiles.Uninstall();
             StoryTeleportCompat.Uninstall();

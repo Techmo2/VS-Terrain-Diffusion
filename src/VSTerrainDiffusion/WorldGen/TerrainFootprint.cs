@@ -29,6 +29,13 @@ public static class TerrainFootprint
     public const int MapLayerMarginBlocks = 96;
 
     /// <summary>
+    /// How far past a column other mods' generation reads terrain to plan what crosses it: ore deposits
+    /// (<see cref="InterestingOreGenCompat.ReachBlocks"/>). 0 when none does. Past the column itself, on every side,
+    /// and not rounded out to map regions as <see cref="Regions"/> is.
+    /// </summary>
+    public static int PlanningReachBlocks => InterestingOreGenCompat.ReachBlocks;
+
+    /// <summary>
     /// The blocks, maximum exclusive, whose terrain generating terrain for any column in the given
     /// rectangle reads: every map region the rectangle overlaps and the ring of regions around them,
     /// plus <see cref="MapLayerMarginBlocks"/>. Widen the rectangle by <see cref="NeighbourReachBlocks"/>

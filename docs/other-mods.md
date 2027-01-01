@@ -38,6 +38,20 @@ redraw pages drawn from other terrain.
 | `stored` | Medium  | Full resolution from memory or the tile database; coarse model output otherwise |
 | `coarse` | Fastest | Coarse model output |
 
+## Interesting Ore Gen
+
+Deposits are planned for the model's terrain instead of vanilla's (Interesting Ore Gen 3.1.0). Before this, ores of
+sedimentary rock such as coal were scarce or missing. Coal is rare by Interesting Ore Gen's own design, about one
+large seam per 15 km².
+
+- Planning reads full-resolution terrain up to 1,408 blocks around each chunk, and is never cut off for
+  taking too long.
+- Chunk previews (translocator searches) skip ores.
+- With `ChunksStoredTerrainOnly`, chunks need this wider area stored. Run `/tdiff pregen` with Interesting Ore Gen
+  installed to include it.
+- Ore in chunks generated before this version stays as it is. A deposit crossing into new chunks can be
+  cut off at the edge.
+
 ## Algernon's Watersheds
 
 Requires the companion mod `vstdwatershedscompat` (server only), released with this mod. A world with
